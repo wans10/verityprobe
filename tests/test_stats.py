@@ -485,3 +485,75 @@ def test_attribution_abstains_on_sampling_mismatch_and_conflicting_id():
     assert d_mismatch.level == "unknown"
     assert d_mismatch.reason == "sampling_mismatch"
     assert d_mismatch.model_id is None
+
+    # N04: missing permutation_p must NOT emit a concrete model_id
+    m_no_p = m1.model_copy(update={"profile_id": "p-no-p", "model_id": "oai-a", "permutation_p": None, "composite_similarity": 0.96})
+    m_sib = m1.model_copy(update={"profile_id": "p-sib", "model_id": "oai-b", "composite_similarity": 0.50, "compatible": False})
+    m_other = m2.model_copy(update={"model_id": "ds-b"})
+    d_no_p = assess_identification([m_no_p, m_sib, m_other])
+    assert d_no_p.level == "family"
+    assert d_no_p.model_id is None
+    assert d_no_p.reason == "ambiguous_model"
+
+
+async def test_dynamic_error_and_queue_templates_rejected(tmp_path):
+    import json
+
+    from modelprint.engine import ModelPrintEngine
+    from modelprint.models import EndpointConfig
+    from modelprint.providers import UnifiedLLMClient
+    from modelprint.registry import FingerprintRegistry
+
+    counter = 0
+
+    def dyn_queue_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal counter
+        counter += 1
+        prompt = json.loads(request.content)["messages"][0]["content"]
+        # Healthy preflight response, dynamic queue messages during single-token sampling
+        if prompt == "Reply with ONLY the digit 7.":
+            txt = "7"
+        else:
+            sec = (counter % 9) + 1
+            txt = f"Please wait. 服务排队，请 {sec} 秒后再试。"
+        return httpx.Response(
+            200,
+            json={
+                "id": f"chatcmpl-{counter}",
+                "model": "gpt-6",
+                "choices": [{"message": {"content": txt}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 8},
+            },
+        )
+
+    def custom_dyn_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal counter
+        counter += 1
+        prompt = json.loads(request.content)["messages"][0]["content"]
+        if prompt == "Reply with ONLY the digit 7.":
+            txt = "7"
+        else:
+            txt = f"Proxy queue slot {(counter % 9) + 1} req-{counter:08x}"
+        return httpx.Response(
+            200,
+            json={
+                "id": f"chatcmpl-{counter}",
+                "model": "gpt-6",
+                "choices": [{"message": {"content": txt}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 8},
+            },
+        )
+
+    reg = FingerprintRegistry(tmp_path / "off", tmp_path / "usr")
+    for label, h in [("queue_zh", dyn_queue_handler), ("custom_dyn", custom_dyn_handler)]:
+        ep1 = EndpointConfig(base_url=f"https://{label}.test/v1", api_key="k", model="gpt-6", provider="openai_compat")
+        ep2 = EndpointConfig(base_url=f"https://{label}.test/v1", api_key="k", model="gpt-6-ref", provider="openai_compat")
+        async with UnifiedLLMClient(transport=httpx.MockTransport(h)) as client:
+            eng = ModelPrintEngine(registry=reg, client=client)
+            rep = await eng.verify_live_ab(ep1, ep2, depth="quick")
+            assert rep.verdict == "INCONCLUSIVE"
+            try:
+                await eng.enroll_official(ep1, family="openai", depth="quick")
+                raise AssertionError(f"{label} should have rejected enrollment")
+            except RuntimeError:
+                pass

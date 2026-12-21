@@ -224,15 +224,24 @@ _RE_INT = re.compile(r"-?\d+")
 _RE_FINAL_ANS_LINE = re.compile(r"^FINAL_ANSWER\s*:\s*(-?\d+)$", flags=re.IGNORECASE)
 
 
+def _no_dup_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        obj[key] = val
+    return obj
+
+
 def _parse_strict_json_obj(raw_text: str) -> dict[str, Any] | None:
-    """Parse only raw JSON object output with no surrounding prose or code fences."""
+    """Parse only raw JSON object output with no prose, fences, or duplicate keys."""
     stripped = (raw_text or "").strip()
     if not stripped.startswith("{") or not stripped.endswith("}") or "```" in stripped:
         return None
     try:
-        obj = json.loads(stripped)
+        obj = json.loads(stripped, object_pairs_hook=_no_dup_object_pairs)
         return obj if isinstance(obj, dict) else None
-    except (json.JSONDecodeError, TypeError):
+    except (json.JSONDecodeError, TypeError, ValueError):
         return None
 
 
@@ -415,13 +424,18 @@ def evaluate_hard_probe(
         else:
             failed_checks.append("missed_race_condition")
 
+        strict_bugs = (strict_obj or {}).get("bugs")
         explanations = (strict_obj or {}).get("explanations")
+        expected_bug_labels = {"mutable_default", "off_by_one", "race_condition"}
         strict_json_ok = bool(
             strict_obj is not None
             and set(strict_obj.keys()) == {"bugs", "explanations"}
-            and isinstance(strict_obj.get("bugs"), list)
+            and isinstance(strict_bugs, list)
+            and len(strict_bugs) == 3
+            and all(isinstance(b, str) for b in strict_bugs)
+            and set(strict_bugs) == expected_bug_labels
             and isinstance(explanations, list)
-            and len(explanations) >= 3
+            and len(explanations) == 3
             and all(isinstance(e, str) and bool(e.strip()) for e in explanations)
         )
         if strict_json_ok:
@@ -430,6 +444,13 @@ def evaluate_hard_probe(
         else:
             if strict_obj is None:
                 failed_checks.append("non_strict_json_format")
+            elif not (
+                isinstance(strict_bugs, list)
+                and len(strict_bugs) == 3
+                and all(isinstance(b, str) for b in strict_bugs)
+                and set(strict_bugs) == expected_bug_labels
+            ):
+                failed_checks.append("invalid_bug_labels")
             else:
                 failed_checks.append("invalid_or_missing_explanations")
             # Cap non-strict/incomplete answers strictly below 1.0 (passed=False)
@@ -444,11 +465,11 @@ def evaluate_hard_probe(
             failed_checks.append("wrapped_or_prose")
 
         try:
-            obj = json.loads(stripped)
+            obj = json.loads(stripped, object_pairs_hook=_no_dup_object_pairs)
             if not isinstance(obj, dict):
                 obj = None
-        except json.JSONDecodeError:
-            obj = _extract_json_obj(raw_text)
+        except (json.JSONDecodeError, ValueError):
+            obj = None
 
         if obj is not None:
             if set(obj.keys()) == {"order_id", "item_ids", "total_cny"}:

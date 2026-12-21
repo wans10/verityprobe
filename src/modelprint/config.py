@@ -11,7 +11,7 @@ import threading
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
 from modelprint.models import ModelFamily, ProviderType
 
@@ -53,22 +53,60 @@ def find_secret_value(text: str) -> str | None:
     return None
 
 
+_ENCODED_TOKEN_PATTERN = re.compile(r"[^\s\"'<>()\[\]{},;]+")
+
+
+def _segment_contains_secret(segment: str, explicit_secrets: tuple[str, ...]) -> bool:
+    if not segment:
+        return False
+    forms = (segment, unquote(segment), unquote_plus(segment))
+    for form in forms:
+        if any(sec in form for sec in explicit_secrets):
+            return True
+        if find_secret_value(form) is not None:
+            return True
+    return False
+
+
 def redact_secret_values(text: str, extra_secrets: Iterable[str] = ()) -> str:
-    """Replace explicit secrets, sensitive URL path segments, and key patterns."""
+    """Replace explicit secrets (including percent/form encodings), URL path secrets, and key patterns."""
     redacted = text
-    candidates: list[str] = []
+    explicit_list: list[str] = []
+    variant_list: list[str] = []
     for raw in extra_secrets:
         if not raw:
             continue
         cleaned = str(raw).strip()
         if len(cleaned) >= 6:
-            candidates.append(cleaned)
-            encoded = quote(cleaned, safe="")
-            if encoded != cleaned:
-                candidates.append(encoded)
-    for secret in sorted(set(candidates), key=len, reverse=True):
-        if secret in redacted:
+            explicit_list.append(cleaned)
+            variant_list.append(cleaned)
+            for enc in (quote(cleaned, safe=""), quote_plus(cleaned, safe="")):
+                if enc != cleaned:
+                    variant_list.append(enc)
+    explicit_secrets = tuple(sorted(set(explicit_list), key=len, reverse=True))
+    for secret in sorted(set(variant_list), key=len, reverse=True):
+        if "%" in secret or "+" in secret:
+            redacted = re.sub(re.escape(secret), "[REDACTED_SECRET]", redacted, flags=re.IGNORECASE)
+        elif secret in redacted:
             redacted = redacted.replace(secret, "[REDACTED_SECRET]")
+
+    if explicit_secrets or "%" in redacted or "+" in redacted:
+        def _redact_encoded_token(match: re.Match[str]) -> str:
+            tok = match.group(0)
+            if "%" not in tok and "+" not in tok:
+                return tok
+            if not _segment_contains_secret(tok, explicit_secrets):
+                return tok
+            if "/" in tok:
+                parts = tok.split("/")
+                return "/".join(
+                    "[REDACTED_SECRET]" if _segment_contains_secret(part, explicit_secrets) else part
+                    for part in parts
+                )
+            return "[REDACTED_SECRET]"
+
+        redacted = _ENCODED_TOKEN_PATTERN.sub(_redact_encoded_token, redacted)
+
     redacted = _SENSITIVE_URL_PATH_PATTERN.sub(r"\1[REDACTED_SECRET]", redacted)
     for _label, pattern in _SECRET_VALUE_PATTERNS:
         redacted = pattern.sub("[REDACTED_SECRET]", redacted)

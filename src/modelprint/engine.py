@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -65,6 +66,17 @@ ProgressCallback = Callable[[dict[str, Any]], None]
 def _emit(cb: ProgressCallback | None, event: dict[str, Any]) -> None:
     if cb is not None:
         cb(event)
+
+
+_RE_DYNAMIC_TEMPLATE = re.compile(r"\b[0-9a-f]{8,}(?:-[0-9a-f]{4,}){0,4}\b|\d+", re.IGNORECASE)
+
+
+def _canonical_template_key(text: str) -> str:
+    """Collapse dynamic countdowns, hex/UUID tokens, and request IDs into a template key."""
+    raw_key = " ".join(text.strip().lower().split())
+    if not raw_key:
+        return ""
+    return _RE_DYNAMIC_TEMPLATE.sub("<#>", raw_key)
 
 
 def _slug(value: str) -> str:
@@ -352,36 +364,45 @@ class ModelPrintEngine:
             official_models_set=official_models_set,
         )
 
-        # Reject cross-prompt constant raw templates (e.g., HTTP-200 error banners)
+        # Reject cross-prompt constant or dynamic raw templates (e.g., HTTP-200 error/queue banners)
         if st_raw_records:
             total_non_empty = len(st_raw_records)
-            raw_counts: dict[str, int] = {}
-            raw_probes: dict[str, set[str]] = {}
-            raw_types: dict[str, set[str]] = {}
-            for pid, raw_key, _ans in st_raw_records:
+            sig_counts: dict[str, int] = {}
+            sig_probes: dict[str, set[str]] = {}
+            sig_types: dict[str, set[str]] = {}
+            record_sigs: list[tuple[str, str, tuple[str, ...]]] = []
+            for pid, raw_key, ans in st_raw_records:
                 if not raw_key:
+                    record_sigs.append((pid, ans, ()))
                     continue
-                raw_counts[raw_key] = raw_counts.get(raw_key, 0) + 1
-                raw_probes.setdefault(raw_key, set()).add(pid)
+                canon_key = _canonical_template_key(raw_key)
+                sigs: list[str] = [f"exact:{raw_key}"]
+                if canon_key and canon_key != "<#>":
+                    sigs.append(f"dyn:{canon_key}")
+                sig_tuple = tuple(dict.fromkeys(sigs))
+                record_sigs.append((pid, ans, sig_tuple))
                 p_meta = PROBE_BY_ID.get(pid)
-                if p_meta is not None:
-                    raw_types.setdefault(raw_key, set()).add(p_meta.answer_type)
-            flagged_templates = {
-                raw_key
-                for raw_key, cnt in raw_counts.items()
-                if (len(raw_probes.get(raw_key, ())) >= 4 and cnt / total_non_empty >= 0.40)
-                or (len(raw_types.get(raw_key, ())) >= 3 and cnt / total_non_empty >= 0.30)
+                for sig in sig_tuple:
+                    sig_counts[sig] = sig_counts.get(sig, 0) + 1
+                    sig_probes.setdefault(sig, set()).add(pid)
+                    if p_meta is not None:
+                        sig_types.setdefault(sig, set()).add(p_meta.answer_type)
+            flagged_sigs = {
+                sig
+                for sig, cnt in sig_counts.items()
+                if (len(sig_probes.get(sig, ())) >= 4 and cnt / total_non_empty >= 0.40)
+                or (len(sig_types.get(sig, ())) >= 3 and cnt / total_non_empty >= 0.30)
             }
-            if flagged_templates:
+            if flagged_sigs:
                 protocol_dna.constant_template_suspect = True
-                for pid, raw_key, ans in st_raw_records:
-                    if raw_key in flagged_templates and ans:
+                for pid, ans, sig_tuple in record_sigs:
+                    if ans and any(sig in flagged_sigs for sig in sig_tuple):
                         st_counts[pid][ans] = st_counts[pid].get(ans, 0) - 1
                         if st_counts[pid][ans] <= 0:
                             st_counts[pid].pop(ans, None)
                         st_errors[pid] += 1
                 protocol_dna.red_flags.append(
-                    "检测到跨题重复固定回复（疑似网关错误页或模板），已拒绝将其计为有效模型指纹。"
+                    "检测到跨题重复固定/动态模板回复（疑似网关错误页或排队提示），已拒绝将其计为有效模型指纹。"
                 )
 
         st_distributions = {

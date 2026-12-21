@@ -20,11 +20,16 @@ def report_to_markdown(report: VerificationReport) -> str:
     verdict = VERDICT_LABELS[report.verdict]
     if report.mode == "identify":
         verdict = "家族与版本候选分析 / Attribution only"
+    similarity_line = (
+        f"- **综合相似度 (Similarity)** 不适用（核心短答证据不足；其余可用层参考均值 {report.composite_similarity:.1%}）"
+        if report.verdict == "INCONCLUSIVE" and report.mode != "identify"
+        else f"- **综合相似度 (Similarity)** {report.composite_similarity:.1%}（仅用于比较，未校准为身份概率）"
+    )
     lines: list[str] = [
         f"# ModelPrint 鉴定报告 (`{report.report_id}`)",
         "",
         f"- **结论 (Verdict)** {verdict}",
-        f"- **综合相似度 (Similarity)** {report.composite_similarity:.1%}（仅用于比较，未校准为身份概率）",
+        similarity_line,
         f"- **宣称模型 (Claimed Model)**: `{report.claimed_model}`",
         f"- **检测目标 (Target URL)**: `{report.target_base_url}`",
         f"- **检测模式 (Mode)**: `{report.mode}`",

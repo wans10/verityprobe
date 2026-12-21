@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any, Literal
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field, field_serializer
 
@@ -59,13 +59,27 @@ class EndpointConfig(BaseModel):
         return f"{value[:3]}...{value[-4:]}"
 
     def safe_url(self) -> str:
-        """Strip URL credentials, query strings, fragments, and secrets in path."""
-        from modelprint.config import redact_secret_values
+        """Strip URL credentials, query strings, fragments, and secrets (incl. encodings) in path."""
+        from modelprint.config import find_secret_value, redact_secret_values
 
         url = urlsplit(self.base_url)
+        raw_path = url.path.rstrip("/")
+        secret = self.api_key.strip() if self.api_key and len(self.api_key.strip()) >= 6 else ""
+        if raw_path:
+            cleaned_parts: list[str] = []
+            for seg in raw_path.split("/"):
+                if not seg:
+                    cleaned_parts.append(seg)
+                    continue
+                forms = (seg, unquote(seg), unquote_plus(seg))
+                if any((secret and secret in f) or (find_secret_value(f) is not None) for f in forms):
+                    cleaned_parts.append("[REDACTED_SECRET]")
+                else:
+                    cleaned_parts.append(seg)
+            raw_path = "/".join(cleaned_parts)
         safe_path = redact_secret_values(
-            url.path.rstrip("/"),
-            extra_secrets=(self.api_key,) if self.api_key else (),
+            raw_path,
+            extra_secrets=(secret,) if secret else (),
         )
         return urlunsplit((url.scheme, url.netloc.rsplit("@", 1)[-1], safe_path, "", ""))
 

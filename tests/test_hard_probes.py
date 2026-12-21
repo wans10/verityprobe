@@ -102,6 +102,19 @@ def test_subtle_code_bug_audit_evaluator():
     assert evaluate_hard_probe("subtle_code_bug_audit", '{"bugs":["mutable_default","off_by_one","race_condition"],"explanations":[]}').passed is False
     assert evaluate_hard_probe("strict_tool_call_schema", '{"order_id":"ORD-8841","item_ids":["A-05","A-19","B-12"],"total_cny":1140,"extra":1}').passed is False
 
+    # Audit Round-2 N03: extra/duplicate/invalid bug labels & duplicate JSON keys
+    for bad_bugs in (
+        '{"bugs":["mutable_default","off_by_one","race_condition","unknown_bug"],"explanations":["a","b","c"]}',
+        '{"bugs":["mutable_default","mutable_default","off_by_one","race_condition"],"explanations":["a","b","c"]}',
+        '{"bugs":["mutable_default","off_by_one","race_condition",""],"explanations":["a","b","c"]}',
+        '{"bugs":["mutable_default","off_by_one","race_condition",null],"explanations":["a","b","c"]}',
+        '{"bugs":["mutable_default","off_by_one","race_condition",123],"explanations":["a","b","c"]}',
+        '{"bugs":["mutable_default","off_by_one","race_condition",{}],"explanations":["a","b","c"]}',
+    ):
+        assert evaluate_hard_probe("subtle_code_bug_audit", bad_bugs).passed is False
+    assert evaluate_hard_probe("long_context_multi_needle", '{"codename":"KESTREL-9","net_rps":999,"net_rps":315}').passed is False
+    assert evaluate_hard_probe("strict_tool_call_schema", '{"order_id":"ORD-8841","item_ids":["A-05","A-19","B-12"],"total_cny":1,"total_cny":1140}').passed is False
+
 
 def test_strict_tool_call_schema_evaluator():
     good = evaluate_hard_probe(

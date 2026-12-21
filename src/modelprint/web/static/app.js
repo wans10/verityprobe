@@ -310,10 +310,13 @@ function renderReport(report, containerId, jobId) {
     : verdictText(report.verdict);
   const refId = report.reference_info?.model_id;
   const stats = report.layers?.find((l) => l.name === "single_token")?.details;
+  const sideRates = stats?.target_valid_rate != null && stats?.ref_valid_rate != null
+    ? ` (${zh ? "目标有效率" : "target valid"} ${(Number(stats.target_valid_rate) * 100).toFixed(1)}% · ${zh ? "基准有效率" : "ref valid"} ${(Number(stats.ref_valid_rate) * 100).toFixed(1)}%)`
+    : "";
   const evidence = stats?.permutation_p != null && stats?.paired_answers != null
     ? `<p class="card-hint">${zh ? "共同题数" : "Shared prompts"} ${Number(stats.num_probes)} ·
         ${zh ? "有效回答对数" : "Paired answers"} ${Number(stats.paired_answers)} ·
-        ${zh ? "覆盖率" : "Coverage"} ${(Number(stats.coverage) * 100).toFixed(1)}% ·
+        ${zh ? "有效覆盖率" : "Coverage"} ${(Number(stats.coverage) * 100).toFixed(1)}%${sideRates} ·
         ${Number(stats.n_permutations)} ${zh ? "次置换检验" : "permutations"} ·
         p = ${Number(stats.permutation_p).toPrecision(3)}</p>`
     : "";
@@ -523,9 +526,12 @@ function renderReport(report, containerId, jobId) {
       .map(([k, title]) => {
         const d = diag[k];
         const ok = Boolean(d.ok) && !(d.error_count > 0 && d.error_count === d.total_calls);
-        const chip = ok
-          ? `<span class="status-chip chip-pass">${state.lang === "zh" ? "正常" : "OK"}</span>`
-          : `<span class="status-chip chip-fail">${state.lang === "zh" ? "失败" : "FAIL"}</span>`;
+        const highErr = ok && d.error_count > 0 && ((d.total_calls > 0 && d.error_count / d.total_calls >= 0.15) || report.verdict === "INCONCLUSIVE");
+        const chip = !ok
+          ? `<span class="status-chip chip-fail">${state.lang === "zh" ? "失败" : "FAIL"}</span>`
+          : highErr
+            ? `<span class="status-chip chip-warn">${state.lang === "zh" ? "预检通过 · 采样大量失败" : "Preflight OK · High Errors"}</span>`
+            : `<span class="status-chip chip-pass">${state.lang === "zh" ? "正常" : "OK"}</span>`;
         const errText = d.error || (Array.isArray(d.sample_errors) && d.sample_errors.length ? d.sample_errors[0] : "");
         const errBlock = errText ? `<div class="diag-error">${escapeHtml(errText)}</div>` : "";
         const extraCounts =
@@ -579,8 +585,8 @@ function renderReport(report, containerId, jobId) {
       </div>
       <div class="verdict-metrics">
         <div class="metric-pill">
-          <div class="metric-val">${report.layers?.length || report.closest_models?.length ? (report.composite_similarity * 100).toFixed(1) + "%" : "—"}</div>
-          <div class="metric-lbl">${state.lang === "zh" ? "相似度" : "Similarity"}</div>
+          <div class="metric-val">${report.verdict === "INCONCLUSIVE" && report.mode !== "identify" ? "—" : (report.layers?.length || report.closest_models?.length ? (report.composite_similarity * 100).toFixed(1) + "%" : "—")}</div>
+          <div class="metric-lbl">${report.verdict === "INCONCLUSIVE" && report.mode !== "identify" ? (state.lang === "zh" ? "证据不足" : "Insufficient") : (state.lang === "zh" ? "相似度" : "Similarity")}</div>
         </div>
       </div>
     </div>

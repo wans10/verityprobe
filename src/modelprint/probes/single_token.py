@@ -294,11 +294,16 @@ _RE_ERROR_OR_REFUSAL = re.compile(
     r"try\s+again\s+later|"
     r"retry\s+in\s+\d+|"
     r"please\s+retry|"
+    r"please\s+wait|"
+    r"server\s+busy|"
+    r"system\s+busy|"
+    r"\boverloaded\b|"
+    r"\bin\s+queue\b|"
     r"\berror\s*(?:4\d\d|5\d\d)\b|"
     r"i\s+cannot\s+answer|"
     r"i\s+can['’]t\s+answer|"
     r"cannot\s+fulfill|"
-    r"服务繁忙|服务器繁忙|系统繁忙|请稍后再试|请稍后重试|无法回答|请求过于频繁|限流|"
+    r"服务繁忙|服务器繁忙|系统繁忙|服务排队|排队中|系统过载|请稍后再试|请稍后重试|请\s*\d+\s*秒后(?:再试|重试)|无法回答|请求过于频繁|限流|"
     r"<!doctype|<html\b"
     r")",
     flags=re.IGNORECASE,

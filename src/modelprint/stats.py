@@ -223,11 +223,28 @@ def compare_single_token_profiles(
         for pid in overlap_all
         if sum(target[pid].counts.values()) >= 3 and sum(reference[pid].counts.values()) >= 3
     ]
+    target_planned_all = sum(
+        max(d.total_trials, sum(d.counts.values()) + d.error_count)
+        for d in target.values()
+    )
+    ref_planned_all = sum(
+        max(d.total_trials, sum(d.counts.values()) + d.error_count)
+        for d in reference.values()
+    )
+    target_usable_all = sum(sum(d.counts.values()) for d in target.values())
+    ref_usable_all = sum(sum(d.counts.values()) for d in reference.values())
+    target_valid_rate = target_usable_all / max(target_planned_all, 1)
+    ref_valid_rate = ref_usable_all / max(ref_planned_all, 1)
+
     if not shared_ids:
         return {
             "available": False,
             "num_probes": 0,
             "paired_answers": 0,
+            "coverage": 0.0,
+            "paired_coverage": 0.0,
+            "target_valid_rate": round(target_valid_rate, 4),
+            "ref_valid_rate": round(ref_valid_rate, 4),
             "sufficient_data": False,
             "permutation_p": None,
             "mean_jsd": 0.0,
@@ -284,18 +301,6 @@ def compare_single_token_profiles(
         )
         for pid in target.keys() & reference.keys()
     )
-    target_planned_all = sum(
-        max(d.total_trials, sum(d.counts.values()) + d.error_count)
-        for d in target.values()
-    )
-    ref_planned_all = sum(
-        max(d.total_trials, sum(d.counts.values()) + d.error_count)
-        for d in reference.values()
-    )
-    target_usable_all = sum(sum(d.counts.values()) for d in target.values())
-    ref_usable_all = sum(sum(d.counts.values()) for d in reference.values())
-    target_valid_rate = target_usable_all / max(target_planned_all, 1)
-    ref_valid_rate = ref_usable_all / max(ref_planned_all, 1)
     paired_coverage = paired / max(planned, 1)
     coverage = min(paired_coverage, target_valid_rate, ref_valid_rate)
     # Uniform placeholders and empty/replayed completions carry no identity evidence.
@@ -1288,7 +1293,7 @@ def assess_identification(
     if (
         top.composite_similarity < 0.88 or result.model_margin < 0.10
         or any(m.compatible for m in valid[1:]) or top.paired_answers < 100
-        or (top.permutation_p is not None and top.permutation_p < 0.05)
+        or top.permutation_p is None or top.permutation_p < 0.05
     ):
         return explain(
             "ambiguous_model", prefix_zh + "现有证据不足以区分同家族版本。",
