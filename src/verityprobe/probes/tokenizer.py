@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from modelprint.models import TokenizerProfile
+from verityprobe.models import TokenizerProfile
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ TOKENIZER_PAYLOADS: dict[str, str] = {
     "special_delimiters": "marker=<|test_a|> bracket=[INST] hash=### angle=<<<>>> sep=|||--||| end=<end_test>",
     "urls_paths": (
         "https://api.example.com/v1/chat/completions?id=550e8400-e29b-41d4-a716-446655440000 "
-        "/usr/local/lib/python3.13/site-packages/modelprint/engine.py "
+        "/usr/local/lib/python3.13/site-packages/verityprobe/engine.py "
         "SGVsbG8gV29ybGQgTW9kZWxQcmludA=="
     ),
 }

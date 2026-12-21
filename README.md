@@ -1,12 +1,12 @@
-# ModelPrint
+# VerityProbe
 
 Compare an LLM relay with a direct provider endpoint, then look for candidate families and versions in an enrolled reference library.
 
-[中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/modelprint/issues)
+[中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
 
 ## What an audit can tell you
 
-A relay can rewrite self-descriptions, model IDs and usage fields. ModelPrint repeatedly submits the same prompts to two endpoints and measures differences in their replies. **A black-box comparison cannot prove which weights served a request.** A relay can recognize public probes or route other traffic differently.
+A relay can rewrite self-descriptions, model IDs and usage fields. VerityProbe repeatedly submits the same prompts to two endpoints and measures differences in their replies. **A black-box comparison cannot prove which weights served a request.** A relay can recognize public probes or route other traffic differently.
 
 | Stage | Capability | Limits |
 |---|---|---|
@@ -22,24 +22,24 @@ Use Python 3.11+ from the repository root. On macOS you can also open `start_mac
 
 ```bash
 uv sync --extra dev
-uv run modelprint web
+uv run verityprobe web
 ```
 
 The default address is `http://127.0.0.1:8765`. Run an offline demo without credentials in the UI or CLI.
 
 ```bash
-uv run modelprint demo --scenario gpt_as_deepseek
-uv run modelprint demo --scenario claude_as_kimi
-uv run modelprint demo --scenario partial_spoof_25pct
-uv run modelprint demo --scenario genuine_gpt
+uv run verityprobe demo --scenario gpt_as_deepseek
+uv run verityprobe demo --scenario claude_as_kimi
+uv run verityprobe demo --scenario partial_spoof_25pct
+uv run verityprobe demo --scenario genuine_gpt
 ```
 
 ### Compare two endpoints
 
-Set `MODELPRINT_RELAY_KEY` and `OPENAI_API_KEY` separately in your environment. Supply the relay's routing alias as `--model` and the direct provider's model ID as `--official-model`.
+Set `VERITYPROBE_RELAY_KEY` and `OPENAI_API_KEY` separately in your environment. Supply the relay's routing alias as `--model` and the direct provider's model ID as `--official-model`.
 
 ```bash
-uv run modelprint verify \
+uv run verityprobe verify \
   --base-url https://relay.example/v1 --model relay-alias \
   --official-provider openai --official-model gpt-6.2-sol \
   --depth quick --md-out report.md --json-out report.json
@@ -60,18 +60,18 @@ These totals exclude preflight, model listing, retries and parameter negotiation
 Use direct provider keys for enrollment. Set each model variable to an ID available to your account. The Web UI can query the provider's catalog.
 
 ```bash
-uv run modelprint enroll --provider qwen --model "$QWEN_MODEL" --depth standard
-uv run modelprint enroll --provider kimi --model "$KIMI_MODEL" --depth standard
-uv run modelprint enroll --provider glm --model "$GLM_MODEL" --depth standard
-uv run modelprint enroll --provider doubao --model "$DOUBAO_MODEL" --depth standard
-uv run modelprint enroll --provider deepseek --model "$DEEPSEEK_MODEL" --depth standard
-uv run modelprint list
+uv run verityprobe enroll --provider qwen --model "$QWEN_MODEL" --depth standard
+uv run verityprobe enroll --provider kimi --model "$KIMI_MODEL" --depth standard
+uv run verityprobe enroll --provider glm --model "$GLM_MODEL" --depth standard
+uv run verityprobe enroll --provider doubao --model "$DOUBAO_MODEL" --depth standard
+uv run verityprobe enroll --provider deepseek --model "$DEEPSEEK_MODEL" --depth standard
+uv run verityprobe list
 
-uv run modelprint identify --base-url https://relay.example/v1 \
+uv run verityprobe identify --base-url https://relay.example/v1 \
   --model relay-alias --depth standard --json-out identity.json
 ```
 
-To distinguish versions, enroll more than one ID from the same family. The default directory is `~/.modelprint/fingerprints/`. Repeating the same family, ID and depth updates a file. Use a separate `--save-dir` for independent replication. Duplicate profiles for one ID do not add extra family votes.
+To distinguish versions, enroll more than one ID from the same family. The default directory is `~/.verityprobe/fingerprints/`. Repeating the same family, ID and depth updates a file. Use a separate `--save-dir` for independent replication. Duplicate profiles for one ID do not add extra family votes.
 
 ## Evidence and interpretation
 
@@ -91,7 +91,7 @@ The `verdict` field keeps legacy codes. `VERIFIED_GENUINE` means no substantial 
 
 ## Privacy and research
 
-The Web UI binds to localhost by default. Keys explicitly saved through the UI are plaintext in `~/.modelprint/keys.json` with mode `0600`. Reports persist in local history. Review URLs, diagnostics and sample outputs before sharing. A checksum detects changes to data and cannot authenticate the contributor. Only query endpoints you are authorized to use.
+The Web UI binds to localhost by default. Keys explicitly saved through the UI are plaintext in `~/.verityprobe/keys.json` with mode `0600`. Reports persist in local history. Review URLs, diagnostics and sample outputs before sharing. A checksum detects changes to data and cannot authenticate the contributor. Only query endpoints you are authorized to use.
 
 - [One Token Is Enough, Bruckner](https://arxiv.org/abs/2607.10252) and [public data](https://doi.org/10.5281/zenodo.21278557)
 - [Real Money, Fake Models, Zhang et al.](https://arxiv.org/abs/2603.01919)

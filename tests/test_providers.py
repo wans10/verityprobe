@@ -7,10 +7,10 @@ from pathlib import Path
 
 import httpx
 
-from modelprint.engine import ModelPrintEngine
-from modelprint.models import EndpointConfig
-from modelprint.providers import UnifiedLLMClient
-from modelprint.registry import FingerprintRegistry
+from verityprobe.engine import VerityProbeEngine
+from verityprobe.models import EndpointConfig
+from verityprobe.providers import UnifiedLLMClient
+from verityprobe.registry import FingerprintRegistry
 
 
 async def test_openai_reasoning_model_negotiates_and_caches():
@@ -156,7 +156,7 @@ async def test_fail_fast_preflight_in_live_ab(tmp_path: Path):
     transport = httpx.MockTransport(handler)
     reg = FingerprintRegistry(official_dir=tmp_path / "off", user_dir=tmp_path / "usr")
     async with UnifiedLLMClient(transport=transport) as client:
-        engine = ModelPrintEngine(registry=reg, client=client)
+        engine = VerityProbeEngine(registry=reg, client=client)
         target_ep = EndpointConfig(
             base_url="https://relay.invalid/v1", api_key="sk-bad", model="gpt-6-luna", provider="openai_compat"
         )
@@ -284,7 +284,7 @@ async def test_concurrent_400_temperature_rejection_all_recover():
 
 
 def test_openai_endpoint_url_normalizes_full_resource_paths():
-    from modelprint.providers import _openai_endpoint_url
+    from verityprobe.providers import _openai_endpoint_url
 
     assert (
         _openai_endpoint_url("https://api.openai.com/v1/chat/completions", "chat/completions")

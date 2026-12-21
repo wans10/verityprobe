@@ -1,4 +1,4 @@
-"""Persistent, secret-free local history store for ModelPrint verification reports."""
+"""Persistent, secret-free local history store for VerityProbe verification reports."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from modelprint.config import DEFAULT_HOME, find_secret_value, sanitize_payload
-from modelprint.models import VerificationReport
+from verityprobe.config import DEFAULT_HOME, find_secret_value, sanitize_payload
+from verityprobe.models import VerificationReport
 
 DEFAULT_HISTORY_FILE = DEFAULT_HOME / "history.json"
 _FORBIDDEN_MARKERS = ('"api_key"', '"x-api-key"', '"authorization"')

@@ -1,7 +1,7 @@
 """Offline benchmark on Bruckner's CC BY 4.0 Zenodo record 21278557.
 
 Use the downloaded ZIP or its data/derived/normalized.jsonl. These are
-OpenRouter request labels. Never put them in a trusted ModelPrint registry.
+OpenRouter request labels. Never put them in a trusted VerityProbe registry.
 """
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from zipfile import ZipFile, is_zipfile
 
-from modelprint.models import FingerprintProfile, ModelFamily, SingleTokenDistribution
-from modelprint.stats import assess_identification, rank_candidate_models
+from verityprobe.models import FingerprintProfile, ModelFamily, SingleTokenDistribution
+from verityprobe.stats import assess_identification, rank_candidate_models
 
 FAMILIES: dict[str, ModelFamily] = {
     "openai": "openai",

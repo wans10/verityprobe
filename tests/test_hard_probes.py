@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from modelprint.engine import ModelPrintEngine
-from modelprint.models import HardProbeProfile, HardProbeResult, ProtocolDNA
-from modelprint.probes.hard_probes import (
+from verityprobe.engine import VerityProbeEngine
+from verityprobe.models import HardProbeProfile, HardProbeResult, ProtocolDNA
+from verityprobe.probes.hard_probes import (
     HARD_PROBES,
     evaluate_hard_probe,
     get_hard_probes_for_depth,
 )
-from modelprint.stats import compare_hard_probe_profiles, fuse_verification_verdict
+from verityprobe.stats import compare_hard_probe_profiles, fuse_verification_verdict
 
 
 def test_hard_probe_depth_scaling():
@@ -162,7 +162,7 @@ def test_long_context_routing_suspect_upgrades_verdict():
 
 
 async def test_demo_includes_layer_4_hard_probes():
-    engine = ModelPrintEngine()
+    engine = VerityProbeEngine()
     report = await engine.run_demo(scenario="gpt_as_deepseek", depth="standard")
     layer_names = [layer.name for layer in report.layers]
     assert "hard_probes" in layer_names

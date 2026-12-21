@@ -1,4 +1,4 @@
-# ModelPrint 离线评测
+# VerityProbe 离线评测
 
 这项实验检验短答分布能否区分不同的**请求标签**。数据来自 Tomáš Bruckner 发布的 [Zenodo 21278557](https://doi.org/10.5281/zenodo.21278557)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 授权。样本经过 OpenRouter，标签不代表可独立验证的后端权重。本项目对公开记录进行筛选、拆分和统计，没有把它们加入官方参考库。
 
@@ -55,4 +55,4 @@ uv run python benchmarks/public_fingerprints.py /path/to/pamela-publish-data.zip
 
 这些有向比较反复使用同一批参考和测试数据，彼此相关。两组各有 7 个 ID 缺少足够的同 ID 样本。不能从“0 次误报”推出真实误报率为零，也不能只统计给出候选的查询并宣称准确率 100%。
 
-这份语料使用作者的提示词和归一化规则，只检验短答统计与候选决策。它没有测量 ModelPrint 的整套在线流程，也没有覆盖用户举例的 GPT-6.2 Sol 和 Claude Opus 5.5。应用于中转站前，还需跨日期、不同采样设置、提示模板和长短请求的直连对照。
+这份语料使用作者的提示词和归一化规则，只检验短答统计与候选决策。它没有测量 VerityProbe 的整套在线流程，也没有覆盖用户举例的 GPT-6.2 Sol 和 Claude Opus 5.5。应用于中转站前，还需跨日期、不同采样设置、提示模板和长短请求的直连对照。

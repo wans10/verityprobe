@@ -1,4 +1,4 @@
-"""Typer + Rich command-line interface for ModelPrint."""
+"""Typer + Rich command-line interface for VerityProbe."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
-from modelprint.config import PROVIDER_PRESETS, get_provider_type, resolve_provider_key
-from modelprint.engine import ModelPrintEngine
-from modelprint.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
-from modelprint.registry import FingerprintRegistry
-from modelprint.report import (
+from verityprobe.config import PROVIDER_PRESETS, get_provider_type, resolve_provider_key
+from verityprobe.engine import VerityProbeEngine
+from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
+from verityprobe.registry import FingerprintRegistry
+from verityprobe.report import (
     report_to_json,
     report_to_markdown,
     short_answer_evidence,
@@ -28,8 +28,8 @@ from modelprint.report import (
 )
 
 app = typer.Typer(
-    name="modelprint",
-    help="ModelPrint — 黑盒 LLM API 模型真伪鉴定与指纹溯源工具",
+    name="verityprobe",
+    help="VerityProbe — 黑盒 LLM API 模型真伪鉴定与指纹溯源工具",
     no_args_is_help=True,
 )
 console = Console()
@@ -144,13 +144,13 @@ def web(
 ) -> None:
     """启动本地可视化 Web 鉴定界面。"""
     url = f"http://{host}:{port}"
-    console.print(f"[bold green]ModelPrint Web 界面已启动:[/] {url}")
+    console.print(f"[bold green]VerityProbe Web 界面已启动:[/] {url}")
     if not no_browser:
         def _open() -> None:
             time.sleep(0.8)
             webbrowser.open(url)
         threading.Thread(target=_open, daemon=True).start()
-    uvicorn.run("modelprint.web.app:app", host=host, port=port, log_level="warning")
+    uvicorn.run("verityprobe.web.app:app", host=host, port=port, log_level="warning")
 
 
 @app.command()
@@ -163,7 +163,7 @@ def demo(
     json_out: Path | None = typer.Option(None, "--json-out", help="导出 JSON 报告路径"),
 ) -> None:
     """运行完全离线的模拟鉴定演示（无需任何 API Key）。"""
-    engine = ModelPrintEngine()
+    engine = VerityProbeEngine()
     report = asyncio.run(engine.run_demo(scenario=scenario, depth=depth))
     _render_report(report)
     _save_report_if_requested(report, json_out, None)
@@ -172,7 +172,7 @@ def demo(
 @app.command()
 def verify(
     base_url: str = typer.Option(..., "--base-url", help="待检测中转站的 Base URL"),
-    api_key: str = typer.Option(..., "--api-key", envvar="MODELPRINT_RELAY_KEY", help="中转站 API Key"),
+    api_key: str = typer.Option(..., "--api-key", envvar="VERITYPROBE_RELAY_KEY", help="中转站 API Key"),
     model: str = typer.Option(..., "--model", help="中转站宣称的模型 ID"),
     provider: str = typer.Option("openai_compat", help="中转站协议: openai_compat | anthropic | gemini"),
     official_provider: str | None = typer.Option(None, "--official-provider", help="官方提供商（启用实时 A/B 对照）"),
@@ -189,7 +189,7 @@ def verify(
         model=model,
         provider=provider,  # type: ignore[arg-type]
     )
-    engine = ModelPrintEngine()
+    engine = VerityProbeEngine()
 
     async def _run() -> VerificationReport:
         with Progress(
@@ -249,7 +249,7 @@ def enroll(
         provider=get_provider_type(provider),
     )
     family: ModelFamily = preset["family"]
-    engine = ModelPrintEngine()
+    engine = VerityProbeEngine()
 
     async def _run() -> Path:
         with Progress(SpinnerColumn(), TextColumn("{task.description}"), BarColumn(), console=console) as progress:
@@ -276,7 +276,7 @@ def enroll(
 @app.command()
 def identify(
     base_url: str = typer.Option(..., "--base-url", help="待溯源接口的 Base URL"),
-    api_key: str = typer.Option(..., "--api-key", envvar="MODELPRINT_RELAY_KEY", help="中转站 API Key"),
+    api_key: str = typer.Option(..., "--api-key", envvar="VERITYPROBE_RELAY_KEY", help="中转站 API Key"),
     model: str = typer.Option(..., "--model", help="接口使用的模型参数名"),
     provider: str = typer.Option("openai_compat", help="协议类型: openai_compat | anthropic | gemini"),
     depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
@@ -289,7 +289,7 @@ def identify(
         model=model,
         provider=provider,  # type: ignore[arg-type]
     )
-    engine = ModelPrintEngine()
+    engine = VerityProbeEngine()
     report = asyncio.run(engine.identify(ep, depth=depth))
     _render_report(report)
     _save_report_if_requested(report, json_out, None)
@@ -306,7 +306,7 @@ def list_profiles(
         console.print(json.dumps([p.model_dump() for p in profiles], indent=2, ensure_ascii=False))
         return
     if not profiles:
-        console.print("[yellow]当前本地指纹库为空。[/] 请运行 `modelprint web` 或 `modelprint enroll` 采集官方模型指纹，或运行 `modelprint demo` 体验离线模拟。")
+        console.print("[yellow]当前本地指纹库为空。[/] 请运行 `verityprobe web` 或 `verityprobe enroll` 采集官方模型指纹，或运行 `verityprobe demo` 体验离线模拟。")
         return
     table = Table(title="已录入的模型指纹库")
     table.add_column("指纹 ID", style="cyan")

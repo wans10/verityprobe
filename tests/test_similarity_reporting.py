@@ -11,12 +11,12 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from modelprint import cli
-from modelprint.engine import ModelPrintEngine
-from modelprint.history import HistoryStore
-from modelprint.models import EndpointConfig, VerificationReport
-from modelprint.registry import FingerprintRegistry
-from modelprint.report import report_to_json, report_to_markdown
+from verityprobe import cli
+from verityprobe.engine import VerityProbeEngine
+from verityprobe.history import HistoryStore
+from verityprobe.models import EndpointConfig, VerificationReport
+from verityprobe.registry import FingerprintRegistry
+from verityprobe.report import report_to_json, report_to_markdown
 
 
 def render_cli(report, monkeypatch):
@@ -27,7 +27,7 @@ def render_cli(report, monkeypatch):
 
 
 async def test_empty_identification_is_unmeasured_even_in_old_history(tmp_path, monkeypatch):
-    engine = ModelPrintEngine(registry=FingerprintRegistry(tmp_path / "o", tmp_path / "u"))
+    engine = VerityProbeEngine(registry=FingerprintRegistry(tmp_path / "o", tmp_path / "u"))
     ep = EndpointConfig(base_url="mock://official-glm", model="alias", provider="mock")
     report = await engine.identify(ep, candidate_profiles=[])
     assert report.probe_stats["total_calls"] == 0
@@ -52,7 +52,7 @@ async def test_empty_identification_is_unmeasured_even_in_old_history(tmp_path, 
 
 @pytest.mark.parametrize("live", [True, False])
 async def test_sampler_mismatch_has_its_own_reason(tmp_path, monkeypatch, live):
-    engine = ModelPrintEngine(registry=FingerprintRegistry(tmp_path / "o", tmp_path / "u"))
+    engine = VerityProbeEngine(registry=FingerprintRegistry(tmp_path / "o", tmp_path / "u"))
     ep = EndpointConfig(
         base_url="mock://genuine-relay-gpt", model="sim-gpt-flagship", provider="mock"
     )
@@ -83,7 +83,7 @@ async def test_sampler_mismatch_has_its_own_reason(tmp_path, monkeypatch, live):
 
 
 async def test_no_candidates_and_measured_zero_in_history(tmp_path, monkeypatch):
-    engine = ModelPrintEngine(registry=FingerprintRegistry(tmp_path / "o", tmp_path / "u"))
+    engine = VerityProbeEngine(registry=FingerprintRegistry(tmp_path / "o", tmp_path / "u"))
     ep = EndpointConfig(base_url="mock://official-glm", model="alias", provider="mock")
     profiles = await engine.build_demo_candidates()
     measured = await engine.identify(ep, candidate_profiles=profiles)

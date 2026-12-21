@@ -11,8 +11,8 @@ import tempfile
 import threading
 from pathlib import Path
 
-from modelprint.config import USER_FINGERPRINTS_DIR, find_secret_value
-from modelprint.models import FingerprintProfile
+from verityprobe.config import USER_FINGERPRINTS_DIR, find_secret_value
+from verityprobe.models import FingerprintProfile
 
 _REPO_OFFICIAL_DIR = Path(__file__).resolve().parents[2] / "fingerprints" / "official"
 _SAFE_SLUG = re.compile(r"[^a-zA-Z0-9._-]+")

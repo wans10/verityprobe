@@ -13,9 +13,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
-from modelprint.models import ModelFamily, ProviderType
+from verityprobe.models import ModelFamily, ProviderType
 
-DEFAULT_HOME = Path.home() / ".modelprint"
+DEFAULT_HOME = Path.home() / ".verityprobe"
 KEYS_FILE = DEFAULT_HOME / "keys.json"
 USER_FINGERPRINTS_DIR = DEFAULT_HOME / "fingerprints"
 
@@ -275,7 +275,7 @@ def _read_dotenv(dotenv_path: Path | None = None) -> dict[str, str]:
 
 
 def load_saved_keys(keys_file: Path | None = None) -> dict[str, str]:
-    """Load locally persisted provider keys from ~/.modelprint/keys.json."""
+    """Load locally persisted provider keys from ~/.verityprobe/keys.json."""
     target = keys_file or KEYS_FILE
     if not target.is_file():
         return {}

@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import httpx
 
-from modelprint.models import (
+from verityprobe.models import (
     FingerprintProfile,
     ProtocolDNA,
     SingleTokenDistribution,
     StylometryProfile,
     TokenizerProfile,
 )
-from modelprint.stats import (
+from verityprobe.stats import (
     compare_single_token_profiles,
     compare_stylometry_profiles,
     compare_tokenizer_profiles,
@@ -274,8 +274,8 @@ def test_corroborated_st_and_style_failure_triggers_fake_spoofed():
 def test_history_store_concurrent_writes_and_secret_redaction(tmp_path):
     import threading
 
-    from modelprint.history import HistoryStore
-    from modelprint.models import VerificationReport
+    from verityprobe.history import HistoryStore
+    from verityprobe.models import VerificationReport
 
     store = HistoryStore(tmp_path / "history.json")
     errors: list[Exception] = []
@@ -335,7 +335,7 @@ def test_history_store_concurrent_writes_and_secret_redaction(tmp_path):
 def test_registry_rejects_raw_api_key_values_in_notes(tmp_path):
     import pytest
 
-    from modelprint.registry import FingerprintRegistry
+    from verityprobe.registry import FingerprintRegistry
 
     reg = FingerprintRegistry(tmp_path / "off", tmp_path / "user")
     fp = FingerprintProfile(
@@ -353,7 +353,7 @@ def test_registry_rejects_raw_api_key_values_in_notes(tmp_path):
 def test_registry_concurrent_same_id_save_profile(tmp_path):
     import threading
 
-    from modelprint.registry import FingerprintRegistry
+    from verityprobe.registry import FingerprintRegistry
 
     reg = FingerprintRegistry(tmp_path / "off", tmp_path / "user")
     errors: list[Exception] = []
@@ -407,7 +407,7 @@ def test_cross_depth_low_target_valid_rate_is_insufficient():
 
 
 def test_error_template_rejected_by_normalizer_and_engine():
-    from modelprint.probes.single_token import normalize_single_token_answer
+    from verityprobe.probes.single_token import normalize_single_token_answer
 
     banner = "Service temporarily unavailable. Retry in 7 seconds. 服务繁忙，请稍后再试。"
     for pid in ("num_1_100_en", "color_en", "city_cn_zh", "surname_zh", "prog_lang_en"):
@@ -415,8 +415,8 @@ def test_error_template_rejected_by_normalizer_and_engine():
 
 
 async def test_truncated_short_answers_rejected_across_protocols():
-    from modelprint.models import EndpointConfig
-    from modelprint.providers import UnifiedLLMClient
+    from verityprobe.models import EndpointConfig
+    from verityprobe.providers import UnifiedLLMClient
 
     def openai_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -463,8 +463,8 @@ async def test_truncated_short_answers_rejected_across_protocols():
 
 
 def test_attribution_abstains_on_sampling_mismatch_and_conflicting_id():
-    from modelprint.models import IdentificationMatch
-    from modelprint.stats import assess_identification
+    from verityprobe.models import IdentificationMatch
+    from verityprobe.stats import assess_identification
 
     m1 = IdentificationMatch(
         profile_id="p1", family="openai", model_id="same-id", display_name="same-id",
@@ -511,10 +511,10 @@ def test_attribution_abstains_on_sampling_mismatch_and_conflicting_id():
 async def test_dynamic_error_and_queue_templates_rejected(tmp_path):
     import json
 
-    from modelprint.engine import ModelPrintEngine
-    from modelprint.models import EndpointConfig
-    from modelprint.providers import UnifiedLLMClient
-    from modelprint.registry import FingerprintRegistry
+    from verityprobe.engine import VerityProbeEngine
+    from verityprobe.models import EndpointConfig
+    from verityprobe.providers import UnifiedLLMClient
+    from verityprobe.registry import FingerprintRegistry
 
     counter = 0
 
@@ -561,7 +561,7 @@ async def test_dynamic_error_and_queue_templates_rejected(tmp_path):
         ep1 = EndpointConfig(base_url=f"https://{label}.test/v1", api_key="k", model="gpt-6", provider="openai_compat")
         ep2 = EndpointConfig(base_url=f"https://{label}.test/v1", api_key="k", model="gpt-6-ref", provider="openai_compat")
         async with UnifiedLLMClient(transport=httpx.MockTransport(h)) as client:
-            eng = ModelPrintEngine(registry=reg, client=client)
+            eng = VerityProbeEngine(registry=reg, client=client)
             rep = await eng.verify_live_ab(ep1, ep2, depth="quick")
             assert rep.verdict == "INCONCLUSIVE"
             try:
@@ -574,10 +574,10 @@ async def test_dynamic_error_and_queue_templates_rejected(tmp_path):
 async def test_round3_dynamic_ticket_and_node_templates_rejected(tmp_path):
     import json
 
-    from modelprint.engine import ModelPrintEngine
-    from modelprint.models import EndpointConfig
-    from modelprint.providers import UnifiedLLMClient
-    from modelprint.registry import FingerprintRegistry
+    from verityprobe.engine import VerityProbeEngine
+    from verityprobe.models import EndpointConfig
+    from verityprobe.providers import UnifiedLLMClient
+    from verityprobe.registry import FingerprintRegistry
 
     tickets = ["ABCDEFGH", "KLMNOPQR", "STUVWXYZ", "QWERTYUI", "ASDFGHJK", "ZXCVBNMQ"]
     nodes = ["node-east", "node-west", "node-north", "node-south", "node-core", "node-edge"]
@@ -614,7 +614,7 @@ async def test_round3_dynamic_ticket_and_node_templates_rejected(tmp_path):
         ep1 = EndpointConfig(base_url=f"https://{variant}.test/v1", api_key="k", model="gpt-6", provider="openai_compat")
         ep2 = EndpointConfig(base_url=f"https://{variant}.test/v1", api_key="k", model="gpt-6-ref", provider="openai_compat")
         async with UnifiedLLMClient(transport=httpx.MockTransport(make_handler(variant))) as client:
-            eng = ModelPrintEngine(registry=reg, client=client)
+            eng = VerityProbeEngine(registry=reg, client=client)
             rep = await eng.verify_live_ab(ep1, ep2, depth="quick")
             assert rep.verdict == "INCONCLUSIVE", f"{variant} got {rep.verdict}"
             try:
@@ -627,8 +627,8 @@ async def test_round3_dynamic_ticket_and_node_templates_rejected(tmp_path):
 def test_cli_inconclusive_hides_raw_100pct_similarity(monkeypatch):
     from rich.console import Console
 
-    import modelprint.cli as mp_cli
-    from modelprint.models import VerificationReport
+    import verityprobe.cli as mp_cli
+    from verityprobe.models import VerificationReport
 
     buf = Console(record=True, width=120)
     monkeypatch.setattr(mp_cli, "console", buf)

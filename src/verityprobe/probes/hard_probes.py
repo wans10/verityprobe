@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from modelprint.models import HardProbeResult, ScanDepth
+from verityprobe.models import HardProbeResult, ScanDepth
 
 
 @dataclass(frozen=True)

@@ -6,7 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from modelprint.models import ScanDepth
+from verityprobe.models import ScanDepth
 
 
 @dataclass(frozen=True)

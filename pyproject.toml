@@ -3,13 +3,13 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "modelprint"
+name = "verityprobe"
 version = "0.1.0"
 description = "Open-source black-box LLM API fingerprinting, authenticity verification, family classification, and model ID identification."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
-authors = [{ name = "ModelPrint Contributors" }]
+authors = [{ name = "VerityProbe Contributors" }]
 keywords = [
     "llm",
     "fingerprinting",
@@ -49,15 +49,15 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/wans10/modelprint"
-Repository = "https://github.com/wans10/modelprint"
-Issues = "https://github.com/wans10/modelprint/issues"
+Homepage = "https://github.com/wans10/verityprobe"
+Repository = "https://github.com/wans10/verityprobe"
+Issues = "https://github.com/wans10/verityprobe/issues"
 
 [project.scripts]
-modelprint = "modelprint.cli:app"
+verityprobe = "verityprobe.cli:app"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/modelprint"]
+packages = ["src/verityprobe"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

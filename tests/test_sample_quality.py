@@ -8,16 +8,16 @@ from itertools import cycle
 import httpx
 import pytest
 
-from modelprint.engine import ModelPrintEngine
-from modelprint.models import EndpointConfig, SingleTokenDistribution
-from modelprint.probes.single_token import (
+from verityprobe.engine import VerityProbeEngine
+from verityprobe.models import EndpointConfig, SingleTokenDistribution
+from verityprobe.probes.single_token import (
     SINGLE_TOKEN_PROBES,
     get_probes_for_depth,
     normalize_single_token_answer,
 )
-from modelprint.providers import MOCK_PERSONAS, UnifiedLLMClient
-from modelprint.registry import FingerprintRegistry
-from modelprint.stats import compare_single_token_profiles
+from verityprobe.providers import MOCK_PERSONAS, UnifiedLLMClient
+from verityprobe.registry import FingerprintRegistry
+from verityprobe.stats import compare_single_token_profiles
 
 STATES = (
     "Accepted / 任务已受理",
@@ -148,7 +148,7 @@ async def test_rotating_statuses_cannot_verify_or_overwrite_reference(depth, tmp
     ep = EndpointConfig(base_url="https://relay.test", model="fixture")
     ref = EndpointConfig(base_url="https://ref.test", model="fixture")
     async with UnifiedLLMClient(transport=httpx.MockTransport(handler)) as client:
-        engine = ModelPrintEngine(client=client, registry=registry)
+        engine = VerityProbeEngine(client=client, registry=registry)
         _, path = await engine.enroll_official(ep, family="openai", depth=depth)
         original = path.read_bytes()
         affected.add("relay.test")

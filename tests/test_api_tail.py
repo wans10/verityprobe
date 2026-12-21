@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from modelprint.engine import ModelPrintEngine
-from modelprint.models import SingleTokenDistribution
-from modelprint.stats import compute_api_tail_audit
+from verityprobe.engine import VerityProbeEngine
+from verityprobe.models import SingleTokenDistribution
+from verityprobe.stats import compute_api_tail_audit
 
 
 def _build_dist(probe_id: str, counts: dict[str, int]) -> SingleTokenDistribution:
@@ -98,7 +98,7 @@ def test_api_tail_peaked_genuine_stays_near_t1():
 
 
 async def test_demo_partial_spoof_25pct_end_to_end():
-    engine = ModelPrintEngine()
+    engine = VerityProbeEngine()
     report = await engine.run_demo(scenario="partial_spoof_25pct", depth="standard")
     assert report.api_tail.get("available") is True
     layer_names = [layer.name for layer in report.layers]

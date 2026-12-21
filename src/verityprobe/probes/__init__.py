@@ -1,23 +1,23 @@
-"""Probe modules for ModelPrint's three-layer black-box fingerprinting."""
+"""Probe modules for VerityProbe's three-layer black-box fingerprinting."""
 
-from modelprint.probes.behavioral import (
+from verityprobe.probes.behavioral import (
     BEHAVIORAL_PROBES,
     extract_protocol_dna,
     extract_stylometry_features,
 )
-from modelprint.probes.hard_probes import (
+from verityprobe.probes.hard_probes import (
     HARD_PROBES,
     HardProbe,
     evaluate_hard_probe,
     get_hard_probes_for_depth,
 )
-from modelprint.probes.single_token import (
+from verityprobe.probes.single_token import (
     SINGLE_TOKEN_PROBES,
     SingleTokenProbe,
     get_probes_for_depth,
     normalize_single_token_answer,
 )
-from modelprint.probes.tokenizer import (
+from verityprobe.probes.tokenizer import (
     BASELINE_PROMPT,
     TOKENIZER_PAYLOADS,
     build_tokenizer_prompt,

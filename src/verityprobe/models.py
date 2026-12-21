@@ -1,4 +1,4 @@
-"""Core Pydantic schemas for ModelPrint."""
+"""Core Pydantic schemas for VerityProbe."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ class EndpointConfig(BaseModel):
 
     def safe_url(self) -> str:
         """Redact full known secrets BEFORE urlsplit, then strip credentials/query/fragment."""
-        from modelprint.config import find_secret_value, redact_secret_values
+        from verityprobe.config import find_secret_value, redact_secret_values
 
         secret = self.api_key.strip() if self.api_key and len(self.api_key.strip()) >= 6 else ""
         # Use a bracket-free placeholder before urlsplit so userinfo redaction
@@ -72,9 +72,9 @@ class EndpointConfig(BaseModel):
         pre_redacted = redact_secret_values(
             self.base_url,
             extra_secrets=(secret,) if secret else (),
-        ).replace("[REDACTED_SECRET]", "__MODELPRINT_REDACTED__")
+        ).replace("[REDACTED_SECRET]", "__VERITYPROBE_REDACTED__")
         url = urlsplit(pre_redacted)
-        raw_path = url.path.replace("__MODELPRINT_REDACTED__", "[REDACTED_SECRET]").rstrip("/")
+        raw_path = url.path.replace("__VERITYPROBE_REDACTED__", "[REDACTED_SECRET]").rstrip("/")
         if raw_path:
             cleaned_parts: list[str] = []
             for seg in raw_path.split("/"):
@@ -91,7 +91,7 @@ class EndpointConfig(BaseModel):
             raw_path,
             extra_secrets=(secret,) if secret else (),
         )
-        host = url.netloc.rsplit("@", 1)[-1].replace("__MODELPRINT_REDACTED__", "[REDACTED_SECRET]")
+        host = url.netloc.rsplit("@", 1)[-1].replace("__VERITYPROBE_REDACTED__", "[REDACTED_SECRET]")
         return urlunsplit((url.scheme, host, safe_path, "", ""))
 
 

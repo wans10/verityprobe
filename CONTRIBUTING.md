@@ -1,4 +1,4 @@
-# Contributing Official Fingerprints to ModelPrint
+# Contributing Official Fingerprints to VerityProbe
 
 Community-verified official fingerprints are what power Stage 2 (Family ID) and Stage 3 (Exact Model ID) detection.
 
@@ -7,7 +7,7 @@ Community-verified official fingerprints are what power Stage 2 (Family ID) and 
 1. Obtain an **official, direct** API key from the model provider (do **not** collect baselines through a third-party relay!).
 2. Run enrollment with `standard` or `deep` depth:
    ```bash
-   uv run modelprint enroll --provider deepseek --model deepseek-chat --depth deep
+   uv run verityprobe enroll --provider deepseek --model deepseek-chat --depth deep
    ```
    Or enroll using the **官Key指纹采集** tab in the Web UI and click **导出 JSON**.
 3. Double-check the JSON file contains:

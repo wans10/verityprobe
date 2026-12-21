@@ -6,9 +6,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-import modelprint.config as mp_config
-import modelprint.web.app as web_app
-from modelprint.web.app import app
+import verityprobe.config as mp_config
+import verityprobe.web.app as web_app
+from verityprobe.web.app import app
 
 client = TestClient(app)
 
@@ -25,7 +25,7 @@ def _isolate_user_state(tmp_path, monkeypatch):
 def test_index_and_health():
     r = client.get("/")
     assert r.status_code == 200
-    assert "ModelPrint" in r.text
+    assert "VerityProbe" in r.text
 
     h = client.get("/api/health")
     assert h.status_code == 200
@@ -53,7 +53,7 @@ def test_demo_and_export_markdown_and_json():
 
     md = client.get(f"/api/jobs/{job_id}/export?format=markdown")
     assert md.status_code == 200
-    assert "ModelPrint 鉴定报告" in md.text
+    assert "VerityProbe 鉴定报告" in md.text
     assert "FAKE SPOOFED" in md.text
 
     js = client.get(f"/api/jobs/{job_id}/export?format=json")
@@ -99,7 +99,7 @@ async def test_verify_job_with_mock_route_and_sse():
 
 
 def test_history_api_persistence_export_and_delete(tmp_path, monkeypatch):
-    import modelprint.web.app as web_app
+    import verityprobe.web.app as web_app
 
     hist_file = tmp_path / "history.json"
     monkeypatch.setattr(web_app, "HISTORY_FILE", hist_file)
@@ -122,7 +122,7 @@ def test_history_api_persistence_export_and_delete(tmp_path, monkeypatch):
 
         md = tc.get(f"/api/history/{report_id}/export?format=markdown")
         assert md.status_code == 200
-        assert "ModelPrint 鉴定报告" in md.text
+        assert "VerityProbe 鉴定报告" in md.text
 
         dele = tc.delete(f"/api/history/{report_id}")
         assert dele.status_code == 200

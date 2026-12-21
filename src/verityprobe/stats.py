@@ -7,8 +7,8 @@ from typing import Any
 
 import numpy as np
 
-from modelprint.config import FAMILY_LABELS
-from modelprint.models import (
+from verityprobe.config import FAMILY_LABELS
+from verityprobe.models import (
     FingerprintProfile,
     HardProbeProfile,
     IdentificationDecision,
@@ -20,12 +20,12 @@ from modelprint.models import (
     TokenizerProfile,
     Verdict,
 )
-from modelprint.probes.single_token import (
+from verityprobe.probes.single_token import (
     CONSTRAINED_PROBES,
     PROBE_BY_ID,
     normalize_single_token_answer,
 )
-from modelprint.probes.tokenizer import TOKENIZER_LABELS
+from verityprobe.probes.tokenizer import TOKENIZER_LABELS
 
 
 def _to_probs(counts: dict[str, int], vocab: list[str], alpha: float) -> np.ndarray:

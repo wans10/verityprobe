@@ -6,16 +6,16 @@ from unittest.mock import patch
 
 import pytest
 
-from modelprint.models import EndpointConfig, LLMResponse
-from modelprint.probes.behavioral import extract_protocol_dna, extract_stylometry_features
-from modelprint.probes.single_token import get_probes_for_depth, normalize_single_token_answer
-from modelprint.probes.tokenizer import (
+from verityprobe.models import EndpointConfig, LLMResponse
+from verityprobe.probes.behavioral import extract_protocol_dna, extract_stylometry_features
+from verityprobe.probes.single_token import get_probes_for_depth, normalize_single_token_answer
+from verityprobe.probes.tokenizer import (
     BASELINE_PROMPT,
     TOKENIZER_PAYLOADS,
     build_tokenizer_prompt,
     compute_local_tiktoken_profile,
 )
-from modelprint.providers import MockLLMBackend
+from verityprobe.providers import MockLLMBackend
 
 
 @pytest.mark.parametrize(

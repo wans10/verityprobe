@@ -30,10 +30,10 @@ jobs:
           from pathlib import Path
 
           required = {
-              "modelprint/web/static/app.js",
-              "modelprint/web/static/favicon.svg",
-              "modelprint/web/static/index.html",
-              "modelprint/web/static/styles.css",
+              "verityprobe/web/static/app.js",
+              "verityprobe/web/static/favicon.svg",
+              "verityprobe/web/static/index.html",
+              "verityprobe/web/static/styles.css",
           }
           for whl in (*Path("dist-ci").glob("*.whl"), *Path("dist-from-sdist/out").glob("*.whl")):
               with zipfile.ZipFile(whl) as zf:

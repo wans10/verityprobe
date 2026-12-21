@@ -1,4 +1,4 @@
-"""FastAPI local web server for ModelPrint with SSE progress streaming."""
+"""FastAPI local web server for VerityProbe with SSE progress streaming."""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
-from modelprint import __version__
-from modelprint.config import (
+from verityprobe import __version__
+from verityprobe.config import (
     PROVIDER_PRESETS,
     get_preset_status,
     get_provider_type,
@@ -24,17 +24,17 @@ from modelprint.config import (
     resolve_provider_key,
     save_keys,
 )
-from modelprint.engine import ModelPrintEngine
-from modelprint.history import DEFAULT_HISTORY_FILE, HistoryStore
-from modelprint.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
-from modelprint.probes.single_token import DEPTH_CONFIG
-from modelprint.providers import UnifiedLLMClient
-from modelprint.registry import FingerprintRegistry
-from modelprint.report import report_to_json, report_to_markdown
+from verityprobe.engine import VerityProbeEngine
+from verityprobe.history import DEFAULT_HISTORY_FILE, HistoryStore
+from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
+from verityprobe.probes.single_token import DEPTH_CONFIG
+from verityprobe.providers import UnifiedLLMClient
+from verityprobe.registry import FingerprintRegistry
+from verityprobe.report import report_to_json, report_to_markdown
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-app = FastAPI(title="ModelPrint API", version=__version__)
+app = FastAPI(title="VerityProbe API", version=__version__)
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -165,7 +165,7 @@ class DemoRequest(BaseModel):
 async def index() -> HTMLResponse:
     index_file = STATIC_DIR / "index.html"
     if not index_file.is_file():
-        return HTMLResponse("<h1>ModelPrint UI assets not found.</h1>", status_code=404)
+        return HTMLResponse("<h1>VerityProbe UI assets not found.</h1>", status_code=404)
     return HTMLResponse(index_file.read_text(encoding="utf-8"))
 
 
@@ -266,7 +266,7 @@ async def delete_profile(profile_id: str) -> dict[str, Any]:
 
 @app.post("/api/demo")
 async def run_demo(req: DemoRequest) -> dict[str, Any]:
-    engine = ModelPrintEngine(registry=_get_registry())
+    engine = VerityProbeEngine(registry=_get_registry())
     report = await engine.run_demo(scenario=req.scenario, depth=req.depth)
     with contextlib.suppress(Exception):
         _get_history().add_report(report)
@@ -300,7 +300,7 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                 provider=req.target_provider,  # type: ignore[arg-type]
             )
             async with UnifiedLLMClient() as client:
-                engine = ModelPrintEngine(registry=_get_registry(), client=client)
+                engine = VerityProbeEngine(registry=_get_registry(), client=client)
                 if req.mode == "live_ab":
                     preset = PROVIDER_PRESETS.get(req.official_preset)
                     if not preset:
@@ -370,7 +370,7 @@ async def start_enroll_job(req: EnrollJobRequest) -> dict[str, Any]:
             )
             family: ModelFamily = preset["family"]
             async with UnifiedLLMClient() as client:
-                engine = ModelPrintEngine(registry=_get_registry(), client=client)
+                engine = VerityProbeEngine(registry=_get_registry(), client=client)
                 profile, path = await engine.enroll_official(
                     ep,
                     family=family,
@@ -421,7 +421,7 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
                 provider=req.target_provider,  # type: ignore[arg-type]
             )
             async with UnifiedLLMClient() as client:
-                engine = ModelPrintEngine(registry=_get_registry(), client=client)
+                engine = VerityProbeEngine(registry=_get_registry(), client=client)
                 report = await engine.identify(
                     ep,
                     depth=req.depth,

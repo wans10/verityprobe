@@ -10,8 +10,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from modelprint.config import find_secret_value, infer_family_from_model_name, sanitize_payload
-from modelprint.models import (
+from verityprobe.config import find_secret_value, infer_family_from_model_name, sanitize_payload
+from verityprobe.models import (
     PROBE_PACK_VERSION,
     EndpointConfig,
     FingerprintProfile,
@@ -27,27 +27,27 @@ from modelprint.models import (
     TokenizerProfile,
     VerificationReport,
 )
-from modelprint.probes.behavioral import (
+from verityprobe.probes.behavioral import (
     BEHAVIORAL_PROBES,
     extract_protocol_dna,
     extract_stylometry_features,
 )
-from modelprint.probes.hard_probes import evaluate_hard_probe, get_hard_probes_for_depth
-from modelprint.probes.single_token import (
+from verityprobe.probes.hard_probes import evaluate_hard_probe, get_hard_probes_for_depth
+from verityprobe.probes.single_token import (
     PROBE_BY_ID,
     get_probes_for_depth,
     is_service_message,
     normalize_single_token_answer,
 )
-from modelprint.probes.tokenizer import (
+from verityprobe.probes.tokenizer import (
     BASELINE_PROMPT,
     TOKENIZER_PAYLOADS,
     build_tokenizer_prompt,
     compute_local_tiktoken_profile,
 )
-from modelprint.providers import MOCK_PERSONAS, MockLLMBackend, UnifiedLLMClient
-from modelprint.registry import FingerprintRegistry
-from modelprint.stats import (
+from verityprobe.providers import MOCK_PERSONAS, MockLLMBackend, UnifiedLLMClient
+from verityprobe.registry import FingerprintRegistry
+from verityprobe.stats import (
     assess_identification,
     compare_hard_probe_profiles,
     compare_single_token_profiles,
@@ -113,7 +113,7 @@ def _compare_layers(
     return short, tokenizer, style, hard, tail
 
 
-class ModelPrintEngine:
+class VerityProbeEngine:
     """Collect and compare fingerprints for verification and attribution."""
 
     def __init__(
@@ -867,7 +867,7 @@ class ModelPrintEngine:
     async def build_demo_candidates(self, depth: ScanDepth = "standard") -> list[FingerprintProfile]:
         """Build ephemeral in-memory synthetic profiles for Demo Mode (never written to disk!)."""
         demo_client = UnifiedLLMClient(mock_backend=MockLLMBackend(seed=1001))
-        demo_engine = ModelPrintEngine(registry=self.registry, client=demo_client, concurrency=16)
+        demo_engine = VerityProbeEngine(registry=self.registry, client=demo_client, concurrency=16)
         profiles: list[FingerprintProfile] = []
         for persona_id, meta in MOCK_PERSONAS.items():
             ep = EndpointConfig(
@@ -896,7 +896,7 @@ class ModelPrintEngine:
         """Run a fully offline, clearly labeled simulation demonstrating all 3 stages."""
         candidates = await self.build_demo_candidates(depth=depth)
         demo_client = UnifiedLLMClient(mock_backend=MockLLMBackend(seed=2026))
-        demo_engine = ModelPrintEngine(registry=self.registry, client=demo_client, concurrency=16)
+        demo_engine = VerityProbeEngine(registry=self.registry, client=demo_client, concurrency=16)
 
         scenario_map = {
             "gpt_as_deepseek": (

@@ -8,19 +8,19 @@ from pathlib import Path
 import httpx
 import pytest
 
-from modelprint.engine import ModelPrintEngine
-from modelprint.models import (
+from verityprobe.engine import VerityProbeEngine
+from verityprobe.models import (
     EndpointConfig,
     FingerprintProfile,
     ModelFamily,
     ProtocolDNA,
     SingleTokenDistribution,
 )
-from modelprint.probes.single_token import normalize_single_token_answer
-from modelprint.providers import UnifiedLLMClient
-from modelprint.registry import FingerprintRegistry
-from modelprint.report import report_to_markdown
-from modelprint.stats import (
+from verityprobe.probes.single_token import normalize_single_token_answer
+from verityprobe.providers import UnifiedLLMClient
+from verityprobe.registry import FingerprintRegistry
+from verityprobe.report import report_to_markdown
+from verityprobe.stats import (
     assess_identification,
     compare_single_token_profiles,
     fuse_verification_verdict,
@@ -148,7 +148,7 @@ async def test_empty_or_single_family_abstains_without_billing(tmp_path: Path):
 
     ep = EndpointConfig(base_url="https://relay.invalid/v1", model="alias")
     async with UnifiedLLMClient(transport=httpx.MockTransport(unexpected)) as client:
-        engine = ModelPrintEngine(client=client, registry=_registry(tmp_path))
+        engine = VerityProbeEngine(client=client, registry=_registry(tmp_path))
         for candidates in ([], [_fp("kimi", "one", "k")]):
             report = await engine.identify(ep, candidate_profiles=candidates)
             assert report.identification.level == "unknown"
@@ -157,7 +157,7 @@ async def test_empty_or_single_family_abstains_without_billing(tmp_path: Path):
 
 
 async def test_alias_comparison_and_progress(tmp_path: Path):
-    engine = ModelPrintEngine(registry=_registry(tmp_path))
+    engine = VerityProbeEngine(registry=_registry(tmp_path))
     alias = EndpointConfig(base_url="mock://genuine-relay-gpt", model="alias", provider="mock")
     direct = EndpointConfig(
         base_url="mock://official-gpt", model="sim-gpt-flagship", provider="mock"
@@ -174,7 +174,7 @@ async def test_alias_comparison_and_progress(tmp_path: Path):
 
 
 async def test_identification_does_not_verify_a_claim(tmp_path: Path):
-    engine = ModelPrintEngine(registry=_registry(tmp_path))
+    engine = VerityProbeEngine(registry=_registry(tmp_path))
     profiles = await engine.build_demo_candidates()
     ep = EndpointConfig(base_url="mock://official-glm", model="gpt-pose", provider="mock")
     report = await engine.identify(ep, candidate_profiles=profiles)
@@ -225,8 +225,8 @@ async def test_reasoning_and_error_reflections_are_not_answers():
 async def test_live_alias_keeps_credentials_separate_and_interleaves_samples(tmp_path: Path):
     import asyncio
 
-    from modelprint.probes.single_token import get_probes_for_depth
-    from modelprint.providers import MOCK_PERSONAS
+    from verityprobe.probes.single_token import get_probes_for_depth
+    from verityprobe.providers import MOCK_PERSONAS
 
     probes, repeats = get_probes_for_depth("quick")
     by_prompt = {probe.prompt: probe.probe_id for probe in probes}
@@ -273,7 +273,7 @@ async def test_live_alias_keeps_credentials_separate_and_interleaves_samples(tmp
         api_key=secrets["api.openai.com"],
     )
     async with UnifiedLLMClient(transport=httpx.MockTransport(handler)) as client:
-        engine = ModelPrintEngine(registry=_registry(tmp_path), client=client)
+        engine = VerityProbeEngine(registry=_registry(tmp_path), client=client)
         report = await engine.verify_live_ab(alias, direct, depth="quick")
     assert report.verdict == "VERIFIED_GENUINE"
     assert report.reference_info["listed_for_account"] is False
@@ -314,13 +314,13 @@ async def test_native_claude_route_omits_unsupported_temperature_and_retries_tru
 
 @pytest.mark.parametrize("depth", ["quick", "standard", "deep"])
 async def test_same_model_demo_is_consistent_across_depths(depth):
-    report = await ModelPrintEngine().run_demo("genuine_gpt", depth=depth)
+    report = await VerityProbeEngine().run_demo("genuine_gpt", depth=depth)
     assert report.verdict == "VERIFIED_GENUINE"
     assert report.identification.family == "openai"
 
 
 async def test_registry_alias_preserves_the_requested_name(tmp_path: Path):
-    engine = ModelPrintEngine(registry=_registry(tmp_path))
+    engine = VerityProbeEngine(registry=_registry(tmp_path))
     direct = EndpointConfig(
         base_url="mock://official-gpt", model="sim-gpt-flagship", provider="mock"
     )

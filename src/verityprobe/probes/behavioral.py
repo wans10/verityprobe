@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from modelprint.models import LLMResponse, ProtocolDNA
+from verityprobe.models import LLMResponse, ProtocolDNA
 
 
 @dataclass(frozen=True)

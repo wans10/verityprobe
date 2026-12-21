@@ -1,12 +1,12 @@
-# ModelPrint
+# VerityProbe
 
 用可信直连接口核验中转站的模型声明，再与本地指纹库比较，寻找候选家族和模型 ID。
 
-[English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/modelprint/issues)
+[English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
 
 ## 能查到什么
 
-中转站可以修改系统提示词、输出文本、模型名和用量字段。问“你是谁”只能得到一段自我介绍。ModelPrint 让两端重复回答相同问题，比较回答分布和其他可观察信号。它能发现与参考服务不一致的现象，**无法单凭黑盒输出证明某次请求调用了哪一份权重**。尤其当服务会识别公开探针、重放结果或按流量分流时，抽测结论只适用于本批请求。
+中转站可以修改系统提示词、输出文本、模型名和用量字段。问“你是谁”只能得到一段自我介绍。VerityProbe 让两端重复回答相同问题，比较回答分布和其他可观察信号。它能发现与参考服务不一致的现象，**无法单凭黑盒输出证明某次请求调用了哪一份权重**。尤其当服务会识别公开探针、重放结果或按流量分流时，抽测结论只适用于本批请求。
 
 | 阶段 | 可用能力 | 判读边界 |
 |---|---|---|
@@ -22,24 +22,24 @@
 
 ```bash
 uv sync --extra dev
-uv run modelprint web
+uv run verityprobe web
 ```
 
 默认打开 `http://127.0.0.1:8765`。不填密钥即可试跑四个离线场景。
 
 ```bash
-uv run modelprint demo --scenario gpt_as_deepseek
-uv run modelprint demo --scenario claude_as_kimi
-uv run modelprint demo --scenario partial_spoof_25pct
-uv run modelprint demo --scenario genuine_gpt
+uv run verityprobe demo --scenario gpt_as_deepseek
+uv run verityprobe demo --scenario claude_as_kimi
+uv run verityprobe demo --scenario partial_spoof_25pct
+uv run verityprobe demo --scenario genuine_gpt
 ```
 
 ### 实时对照
 
-先通过安全方式设置环境变量 `MODELPRINT_RELAY_KEY` 和 `OPENAI_API_KEY`，两者分开使用。下面的 `relay-alias` 要换成中转站真正接受的请求名称。即使路由名不同，也能通过 `--official-model` 指定比较对象。
+先通过安全方式设置环境变量 `VERITYPROBE_RELAY_KEY` 和 `OPENAI_API_KEY`，两者分开使用。下面的 `relay-alias` 要换成中转站真正接受的请求名称。即使路由名不同，也能通过 `--official-model` 指定比较对象。
 
 ```bash
-uv run modelprint verify \
+uv run verityprobe verify \
   --base-url https://relay.example/v1 --model relay-alias \
   --official-provider openai --official-model gpt-6.2-sol \
   --depth quick --md-out report.md --json-out report.json
@@ -60,18 +60,18 @@ Claude 对照可配置 `ANTHROPIC_API_KEY`，把末两项官方参数换成 `--o
 每个厂商使用独立配置的官方密钥。下例中的模型 ID 变量应设置为当前账号可用的版本。也可以在网页的指纹采集页查询。
 
 ```bash
-uv run modelprint enroll --provider qwen --model "$QWEN_MODEL" --depth standard
-uv run modelprint enroll --provider kimi --model "$KIMI_MODEL" --depth standard
-uv run modelprint enroll --provider glm --model "$GLM_MODEL" --depth standard
-uv run modelprint enroll --provider doubao --model "$DOUBAO_MODEL" --depth standard
-uv run modelprint enroll --provider deepseek --model "$DEEPSEEK_MODEL" --depth standard
-uv run modelprint list
+uv run verityprobe enroll --provider qwen --model "$QWEN_MODEL" --depth standard
+uv run verityprobe enroll --provider kimi --model "$KIMI_MODEL" --depth standard
+uv run verityprobe enroll --provider glm --model "$GLM_MODEL" --depth standard
+uv run verityprobe enroll --provider doubao --model "$DOUBAO_MODEL" --depth standard
+uv run verityprobe enroll --provider deepseek --model "$DEEPSEEK_MODEL" --depth standard
+uv run verityprobe list
 
-uv run modelprint identify --base-url https://relay.example/v1 \
+uv run verityprobe identify --base-url https://relay.example/v1 \
   --model relay-alias --depth standard --json-out identity.json
 ```
 
-若要区分两个版本，请分别录入它们并保留采集日期。指纹默认写入 `~/.modelprint/fingerprints/`，同一家族、ID 和深度重新采集会更新本地文件。要保留独立复测样本，可指定 `--save-dir`。重复录入同一 ID 不会为家族增加票数。
+若要区分两个版本，请分别录入它们并保留采集日期。指纹默认写入 `~/.verityprobe/fingerprints/`，同一家族、ID 和深度重新采集会更新本地文件。要保留独立复测样本，可指定 `--save-dir`。重复录入同一 ID 不会为家族增加票数。
 
 ## 结果怎么读
 
@@ -91,7 +91,7 @@ uv run modelprint identify --base-url https://relay.example/v1 \
 
 ## 隐私与复核
 
-网页默认仅监听本机。主动保存的官方密钥在 `~/.modelprint/keys.json` 中以明文存储，文件权限为 `0600`。网页报告写入本地历史。报告可能包含服务地址和诊断信息，指纹还可能包含回答片段。分享前请检查。内容校验和可识别文件变化，无法证明采集者身份或来源可信。只使用自己获准调用的接口。
+网页默认仅监听本机。主动保存的官方密钥在 `~/.verityprobe/keys.json` 中以明文存储，文件权限为 `0600`。网页报告写入本地历史。报告可能包含服务地址和诊断信息，指纹还可能包含回答片段。分享前请检查。内容校验和可识别文件变化，无法证明采集者身份或来源可信。只使用自己获准调用的接口。
 
 ## 研究资料
 

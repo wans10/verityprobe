@@ -12,8 +12,8 @@ from typing import Any, Literal
 
 import httpx
 
-from modelprint.models import EndpointConfig, FingerprintProfile, LLMResponse, ModelFamily
-from modelprint.probes.tokenizer import BASELINE_PROMPT
+from verityprobe.models import EndpointConfig, FingerprintProfile, LLMResponse, ModelFamily
+from verityprobe.probes.tokenizer import BASELINE_PROMPT
 
 # ---------------------------------------------------------------------------
 # Deterministic Synthetic Mock Personas (used ONLY for tests & Demo Mode)

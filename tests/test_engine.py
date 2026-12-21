@@ -5,19 +5,19 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from modelprint.engine import ModelPrintEngine
-from modelprint.models import EndpointConfig
-from modelprint.providers import MockLLMBackend, UnifiedLLMClient
-from modelprint.registry import FingerprintRegistry
+from verityprobe.engine import VerityProbeEngine
+from verityprobe.models import EndpointConfig
+from verityprobe.providers import MockLLMBackend, UnifiedLLMClient
+from verityprobe.registry import FingerprintRegistry
 
 
-def _make_engine(tmp_path: Path) -> ModelPrintEngine:
+def _make_engine(tmp_path: Path) -> VerityProbeEngine:
     reg = FingerprintRegistry(
         official_dir=tmp_path / "official",
         user_dir=tmp_path / "user",
     )
     client = UnifiedLLMClient(mock_backend=MockLLMBackend(seed=2026))
-    return ModelPrintEngine(registry=reg, client=client, concurrency=16)
+    return VerityProbeEngine(registry=reg, client=client, concurrency=16)
 
 
 async def test_enroll_and_verify_genuine_no_secrets(tmp_path: Path):
