@@ -20,7 +20,11 @@ from modelprint.models import (
     TokenizerProfile,
     Verdict,
 )
-from modelprint.probes.single_token import PROBE_BY_ID
+from modelprint.probes.single_token import (
+    CONSTRAINED_PROBES,
+    PROBE_BY_ID,
+    normalize_single_token_answer,
+)
 from modelprint.probes.tokenizer import TOKENIZER_LABELS
 
 
@@ -315,9 +319,23 @@ def compare_single_token_profiles(
         < target_trials[pid] + sum(ref_counts[pid].values())
         for pid in shared_ids
     )
+    # Older profiles can pass aggregate coverage on open-ended answers alone.
+    # For packs with checkable prompts, require at least one shared, usable
+    # integer or fixed-choice question. Other/custom packs keep their own IDs.
+    constrained = CONSTRAINED_PROBES & target.keys() & reference.keys()
+    controls_ok = not constrained or any(
+        all(
+            sum(
+                count for answer, count in side[pid].counts.items()
+                if normalize_single_token_answer(pid, answer)
+            ) >= 3
+            for side in (target, reference)
+        )
+        for pid in constrained
+    )
     sufficient = (
         len(shared_ids) >= 6 and paired >= 30 and coverage >= 0.6
-        and diverse and repeated_probes >= 3
+        and diverse and repeated_probes >= 3 and controls_ok
     )
     # Both live and registry comparisons account for sampling uncertainty on both sides.
     _ = is_live_ab
@@ -339,6 +357,7 @@ def compare_single_token_profiles(
         "ref_valid_rate": round(ref_valid_rate, 4),
         "diverse_answers": diverse,
         "repeated_probes": repeated_probes,
+        "constrained_answers_ok": controls_ok,
         "sufficient_data": sufficient,
         "permutation_p": p_value,
         "n_permutations": n_permutations,
@@ -1061,6 +1080,12 @@ def fuse_verification_verdict(
         confidence = 0.0
         summary_zh = "有效短答不足，无法核验。至少需要 6 道共同题、30 对有效回答、60% 覆盖率及足够的回答多样性。"
         summary_en = "Inconclusive. Need 6 shared prompts, 30 paired usable answers, 60% coverage and diverse answers."
+        if st_cmp.get("template_suspect"):
+            summary_zh = "多题重复出现服务状态或模板回复，无法核验。请确认两端都能正常作答后复测。"
+            summary_en = "Repeated service messages or templates prevented verification. Check both endpoints and retry."
+        elif st_cmp.get("constrained_answers_ok") is False:
+            summary_zh = "两端没有可比较的整数题或限定选项题，仅凭开放式回答无法核验。"
+            summary_en = "No usable shared integer or fixed-choice prompts. Open-ended replies alone are insufficient."
     elif sampling_mismatch:
         verdict = "INCONCLUSIVE"
         confidence = 0.0
@@ -1114,7 +1139,7 @@ def select_references(
             continue
         if simulated != (cand.provider == "mock" or cand.source == "demo"):
             continue
-        if cand.protocol_dna.mixed_backend_suspect or not cand.model_id.strip():
+        if cand.protocol_dna.mixed_backend_suspect or cand.protocol_dna.constant_template_suspect or not cand.model_id.strip():
             continue
         key = (cand.family, cand.model_id.strip().casefold())
         if key not in selected or priority(cand) > priority(selected[key]):
@@ -1146,6 +1171,8 @@ def rank_candidate_models(
     temperature: float = 0.14,
 ) -> tuple[list[dict[str, Any]], list[IdentificationMatch]]:
     """Rank by best similarity per ID and per family, independently of enrollment count."""
+    if target_profile.protocol_dna.constant_template_suspect:
+        return [], []
     references = select_references(
         candidates,
         probe_pack_version=target_profile.probe_pack_version,

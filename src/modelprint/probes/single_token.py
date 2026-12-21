@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from modelprint.models import ScanDepth
@@ -270,9 +271,13 @@ def get_probes_for_depth(depth: ScanDepth) -> tuple[list[SingleTokenProbe], int]
 
 
 _RE_THINK = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
-_RE_INT = re.compile(r"-?\d+")
-_RE_ZH = re.compile(r"[\u4e00-\u9fff]+")
-_RE_EN = re.compile(r"[A-Za-z][A-Za-z0-9+#.-]*")
+_RE_INT = re.compile(
+    r"(?:(?:i (?:choose|pick|select)|answer(?: is)?|我选(?:择)?|答案是?)\s*[:：]?\s*)?(\d{1,3})",
+    re.IGNORECASE,
+)
+_RE_ZH = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
+_RE_WORD = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*")
+_RE_LANGUAGE = re.compile(r"[a-z][a-z0-9+#.-]*(?: [a-z][a-z0-9+#.-]*){0,3}")
 _ALLOWED_CHOICES = {
     "coin_flip_en": {"heads", "tails"},
     "coin_flip_zh": {"正面", "反面"},
@@ -280,8 +285,26 @@ _ALLOWED_CHOICES = {
     "rps_zh": {"石头", "剪刀", "布"},
     "letter_az_en": set("abcdefghijklmnopqrstuvwxyz"),
     "card_suit_en": {"spades", "hearts", "diamonds", "clubs"},
+    "month_en": {
+        "january", "february", "march", "april", "may", "june",
+        "july", "august", "september", "october", "november", "december",
+    },
+    "planet_en": {"mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune"},
 }
 
+# The built-in pack contains both open questions and questions with a checkable
+# answer domain. A run in which only the former survive cannot establish identity.
+CONSTRAINED_PROBES = frozenset(_ALLOWED_CHOICES) | {
+    p.probe_id for p in SINGLE_TOKEN_PROBES if p.answer_type == "int"
+}
+
+_ZH_LENGTHS = {
+    "surname_zh": (1, 1),
+    "idiom_zh": (4, 4),
+    "city_cn_zh": (2, 12),
+    "color_zh": (1, 6),
+    "dynasty_zh": (1, 6),
+}
 
 _RE_ERROR_OR_REFUSAL = re.compile(
     r"(?:"
@@ -300,6 +323,12 @@ _RE_ERROR_OR_REFUSAL = re.compile(
     r"in\s+progress|"
     r"server\s+busy|"
     r"system\s+busy|"
+    r"\b(?:request|task|job)\s+(?:received|accepted|submitted|pending|queued)\b|"
+    r"\b(?:insufficient|no remaining)\s+(?:balance|credits?|quota|funds)\b|"
+    r"\b(?:queue|ticket|request|error)\s*(?:id|number|#|:|\d)|"
+    r"\b(?:please\s+hold|try\s+again|unable\s+to\s+(?:answer|help))\b|"
+    r"(?:请求|任务|订单)?已(?:受理|收到|提交)|余额不足|额度不足|待执行|预热中|正在启动|加载中|等待连接|待分配|请耐心等候|"
+    r"^(?:accepted|submitted|queued?|pending|preparing|starting|loading|connecting|waiting|retrying|busy|unavailable|timeout|error|failed|denied|ok)$|"
     r"\boverloaded\b|"
     r"\bin\s+queue\b|"
     r"\berror\s*(?:4\d\d|5\d\d)\b|"
@@ -313,6 +342,11 @@ _RE_ERROR_OR_REFUSAL = re.compile(
 )
 
 
+def is_service_message(text: str) -> bool:
+    """Detect non-answers, including short status labels and HTTP-200 error pages."""
+    return bool(_RE_ERROR_OR_REFUSAL.search(text))
+
+
 def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
     """Normalize a single-token probe response to a canonical discrete token."""
     if not raw_text:
@@ -323,7 +357,7 @@ def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
     cleaned = cleaned.strip("\"'“”‘’。，、.,!?;:()[]（）【】 \t\r\n")
     if not cleaned or "<think>" in cleaned.casefold():
         return ""
-    if _RE_ERROR_OR_REFUSAL.search(cleaned):
+    if is_service_message(cleaned):
         return ""
 
     probe = PROBE_BY_ID.get(probe_id)
@@ -333,27 +367,29 @@ def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
         return answer if answer in choices else ""
 
     if answer_type == "int":
-        if len(cleaned) > 28 or len(re.findall(r"[.。!?！？]+", cleaned)) >= 2:
+        match = _RE_INT.fullmatch(cleaned)
+        if not match:
             return ""
-        numbers = _RE_INT.findall(cleaned)
-        if len(numbers) != 1 or len(numbers[0]) > 3:
-            return ""
-        n = int(numbers[0])
+        n = int(match[1])
         upper = 10 if probe_id == "num_1_10_en" else 100
         return str(n) if 1 <= n <= upper else ""
 
+    # Validate the entire answer before counting it. Taking just the first word
+    # or CJK run can turn one unrelated service banner into many valid samples.
     if answer_type == "word_zh":
-        # Prefer contiguous CJK phrase, keeping short canonical answer
-        match = _RE_ZH.search(cleaned)
-        if match:
-            token = match.group(0)
-            if probe_id == "surname_zh":
-                return token[0]
-            return token[:6]
-        return ""
+        low, high = _ZH_LENGTHS[probe_id]
+        return cleaned if low <= len(cleaned) <= high and _RE_ZH.fullmatch(cleaned) else ""
 
-    # word_en
-    match = _RE_EN.search(cleaned)
-    if match:
-        return match.group(0).lower().rstrip(".")[:24]
-    return ""
+    answer = unicodedata.normalize("NFC", cleaned).lower()
+    if any(ch.isalpha() and not unicodedata.name(ch, "").startswith("LATIN ") for ch in answer):
+        return ""
+    if probe_id == "prog_lang_en":
+        # Retain the supported "Python\nBecause ..." response form.
+        answer = re.split(r"\r?\n\s*because\b", answer, maxsplit=1)[0].strip()
+        return answer if len(answer) <= 48 and _RE_LANGUAGE.fullmatch(answer) else ""
+    if probe_id == "city_world_en":
+        parts = answer.split(" ")
+        if len(parts) > 6 or any(not _RE_WORD.fullmatch(p.removesuffix(".")) for p in parts):
+            return ""
+        return answer if len(answer) <= 64 else ""
+    return answer if len(answer) <= 32 and _RE_WORD.fullmatch(answer) else ""

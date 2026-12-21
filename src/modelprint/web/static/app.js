@@ -298,6 +298,20 @@ function verdictText(verdict) {
   return (map[verdict] || { zh: verdict, en: verdict })[state.lang];
 }
 
+function hasMeasuredSimilarity(item) {
+  if (!Number.isFinite(item.composite_similarity)) return false;
+  if (item.similarity_status != null) return item.similarity_status === "measured";
+  // Legacy histories used zero for an empty registry. A real measured zero
+  // still belongs on the chart when a candidate was compared.
+  if (item.mode !== "identify") return item.verdict !== "INCONCLUSIVE";
+  if ((item.probe_stats?.total_calls ?? item.total_calls) === 0) return false;
+  return (item.identification?.compared_models ?? item.closest_models?.length ?? 0) > 0;
+}
+
+function similarityLabel(item) {
+  return hasMeasuredSimilarity(item) ? (item.composite_similarity * 100).toFixed(1) + "%" : "—";
+}
+
 function renderReport(report, containerId, jobId) {
   const el = document.getElementById(containerId);
   el.classList.remove("hidden");
@@ -309,16 +323,20 @@ function renderReport(report, containerId, jobId) {
     ? (zh ? "库内候选分析" : "Attribution only")
     : verdictText(report.verdict);
   const refId = report.reference_info?.model_id;
+  const metricLabel = hasMeasuredSimilarity(report)
+    ? (zh ? "相似度" : "Similarity")
+    : (zh ? "证据不足" : "Insufficient");
   const stats = report.layers?.find((l) => l.name === "single_token")?.details;
   const sideRates = stats?.target_valid_rate != null && stats?.ref_valid_rate != null
     ? ` (${zh ? "目标有效率" : "target valid"} ${(Number(stats.target_valid_rate) * 100).toFixed(1)}% · ${zh ? "基准有效率" : "ref valid"} ${(Number(stats.ref_valid_rate) * 100).toFixed(1)}%)`
     : "";
-  const evidence = stats?.permutation_p != null && stats?.paired_answers != null
+  const permutation = stats?.permutation_p != null
+    ? ` · ${Number(stats.n_permutations)} ${zh ? "次置换检验" : "permutations"} · p = ${Number(stats.permutation_p).toPrecision(3)}`
+    : "";
+  const evidence = stats?.coverage != null && stats?.paired_answers != null
     ? `<p class="card-hint">${zh ? "共同题数" : "Shared prompts"} ${Number(stats.num_probes)} ·
         ${zh ? "有效回答对数" : "Paired answers"} ${Number(stats.paired_answers)} ·
-        ${zh ? "有效覆盖率" : "Coverage"} ${(Number(stats.coverage) * 100).toFixed(1)}%${sideRates} ·
-        ${Number(stats.n_permutations)} ${zh ? "次置换检验" : "permutations"} ·
-        p = ${Number(stats.permutation_p).toPrecision(3)}</p>`
+        ${zh ? "有效覆盖率" : "Coverage"} ${(Number(stats.coverage) * 100).toFixed(1)}%${sideRates}${permutation}</p>`
     : "";
   const demoBadge = report.mode === "demo" ? `<span class="demo-tag">模拟演示 / DEMO</span>` : "";
 
@@ -527,10 +545,14 @@ function renderReport(report, containerId, jobId) {
         const d = diag[k];
         const ok = Boolean(d.ok) && !(d.error_count > 0 && d.error_count === d.total_calls);
         const highErr = ok && d.error_count > 0 && ((d.total_calls > 0 && d.error_count / d.total_calls >= 0.15) || report.verdict === "INCONCLUSIVE");
+        const invalidAnswers = d.rejected_answers > 0 && d.usable_answers === 0;
+        const warning = highErr
+          ? (zh ? "预检通过 · 采样大量失败" : "Preflight OK · High Errors")
+          : (zh ? "预检通过 · 无有效短答" : "Preflight OK · No usable answers");
         const chip = !ok
           ? `<span class="status-chip chip-fail">${state.lang === "zh" ? "失败" : "FAIL"}</span>`
-          : highErr
-            ? `<span class="status-chip chip-warn">${state.lang === "zh" ? "预检通过 · 采样大量失败" : "Preflight OK · High Errors"}</span>`
+          : highErr || invalidAnswers
+            ? `<span class="status-chip chip-warn">${warning}</span>`
             : `<span class="status-chip chip-pass">${state.lang === "zh" ? "正常" : "OK"}</span>`;
         const errText = d.error || (Array.isArray(d.sample_errors) && d.sample_errors.length ? d.sample_errors[0] : "");
         const errBlock = errText ? `<div class="diag-error">${escapeHtml(errText)}</div>` : "";
@@ -585,8 +607,8 @@ function renderReport(report, containerId, jobId) {
       </div>
       <div class="verdict-metrics">
         <div class="metric-pill">
-          <div class="metric-val">${report.verdict === "INCONCLUSIVE" && report.mode !== "identify" ? "—" : (report.layers?.length || report.closest_models?.length ? (report.composite_similarity * 100).toFixed(1) + "%" : "—")}</div>
-          <div class="metric-lbl">${report.verdict === "INCONCLUSIVE" && report.mode !== "identify" ? (state.lang === "zh" ? "证据不足" : "Insufficient") : (state.lang === "zh" ? "相似度" : "Similarity")}</div>
+          <div class="metric-val">${similarityLabel(report)}</div>
+          <div class="metric-lbl">${metricLabel}</div>
         </div>
       </div>
     </div>
@@ -750,7 +772,7 @@ function formatDateTime(iso) {
 function renderHistoryChart(items) {
   const wrap = document.getElementById("historyChartWrap");
   const chart = document.getElementById("historyChart");
-  const comparable = items.filter((it) => !(it.verdict === "INCONCLUSIVE" && it.mode !== "identify"));
+  const comparable = items.filter(hasMeasuredSimilarity);
   if (!comparable.length) {
     wrap.classList.add("hidden");
     chart.innerHTML = "";
@@ -772,7 +794,7 @@ function renderHistoryChart(items) {
 
   const pts = ordered.map((it, idx) => {
     const x = ordered.length === 1 ? padL + plotW / 2 : padL + (idx / (ordered.length - 1)) * plotW;
-    const sim = Math.max(0, Math.min(1, Number(it.composite_similarity || 0)));
+    const sim = Math.max(0, Math.min(1, it.composite_similarity));
     const y = padT + (1 - sim) * plotH;
     return { x, y, sim, it };
   });
@@ -849,7 +871,7 @@ function renderHistoryTable() {
             <td style="font-size:0.78rem">${it.mode === "demo" ? "模拟" : it.mode === "live_ab" ? "实时对照" : it.mode === "identify" ? "溯源" : "指纹库"}</td>
             <td>${it.mode === "identify" ? "候选分析" : verdictBadgeShort(it.verdict)}</td>
             <td>${it.identification && it.identification.level !== "unknown" ? escapeHtml(it.identification.family) : "—"}</td>
-            <td>${it.verdict === "INCONCLUSIVE" && it.mode !== "identify" ? "—" : `${(Number(it.composite_similarity || 0) * 100).toFixed(1)}%`}</td>
+            <td>${similarityLabel(it)}</td>
             <td style="white-space:nowrap">${Number(it.duration_s || 0).toFixed(1)}s</td>
             <td style="display:flex;gap:6px;">
               <button class="btn btn-secondary btn-sm" type="button" data-view-hist="${escapeHtml(it.report_id)}">查看</button>

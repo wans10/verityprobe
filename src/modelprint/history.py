@@ -95,7 +95,14 @@ class HistoryStore:
     def list_summaries(self) -> list[dict[str, Any]]:
         summaries: list[dict[str, Any]] = []
         for item in self._read_all():
+            # Derive the same availability as report details, including older
+            # records that stored 0.0 when no candidates could be compared.
+            try:
+                report = VerificationReport.model_validate(item)
+            except ValueError:
+                continue
             ps = item.get("probe_stats") or {}
+            status = report.similarity_status
             summaries.append(
                 {
                     "report_id": item.get("report_id", ""),
@@ -106,7 +113,8 @@ class HistoryStore:
                     "verdict": item.get("verdict", "INCONCLUSIVE"),
                     "identification": item.get("identification"),
                     "confidence": item.get("confidence", 0.0),
-                    "composite_similarity": item.get("composite_similarity", 0.0),
+                    "similarity_status": status,
+                    "composite_similarity": report.composite_similarity if status == "measured" else None,
                     "duration_s": ps.get("duration_s", 0.0),
                     "total_calls": ps.get("total_calls", 0),
                     "error_count": ps.get("error_count", 0),

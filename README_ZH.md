@@ -81,6 +81,10 @@ uv run modelprint identify --base-url https://relay.example/v1 \
 - **长文本与难题**。比较长上下文输入长度、约束遵循和任务得分。先排除截断、能力设置和系统提示差异，再判断分流可能。
 - **低频回答**。探索性检查复用短答样本，权重为零，不重复计票。这里没有白盒参考 logits，不能据此推算实际换模比例。
 
+短答按题型校验完整内容。内置题组还要求至少一道共同的整数题或限定选项题在两端各有至少 3 条有效回答。服务状态、排队通知和重复模板不应成为模型指纹。如果旧基准可能包含这些内容，建议重新采集。
+
+读取 JSON 时，只有 `similarity_status` 为 `measured` 才应使用 `composite_similarity`。真实测得的 0 仍是有效值。未发生比较、证据不足或设置不可比时，综合相似度为 `null`，历史记录保留但不绘制趋势点。采样设置冲突标记为 `sampling_mismatch`，缺少可比基准标记为 `no_reference`。
+
 报告中 `verdict` 保留旧版机器码。`VERIFIED_GENUINE` 表示本批未检出明显差异，`FAKE_SPOOFED` 表示有交叉证据的疑似不一致，`SUSPICIOUS_MODIFIED` 表示需复测，`INCONCLUSIVE` 表示证据不足或未进行声明核验。单独运行 `identify` 时读取 `identification.level`、`family` 和 `model_id`。排名只表示相似度。兼容字段 `confidence`、`posterior_prob`、`probability` 和 `estimated_substitution_rate` 都没有校准为真实概率或换模比例。
 
 **公开数据评测**使用了 98 个 OpenRouter 请求标签。中英题组给出 91 个家族候选、57 个 ID 候选（阿俄题组为 91 和 54）。移除正确 ID 后，中英有 17 次、阿俄有 14 次仍会给出其他 ID（两组移除整个正确家族后误报均为 0）。数据用的是论文题组，仅验证短答层与候选决策，不能外推为中转站实测准确率；缺少 `usage` 分词计数或样本较小时，也无法排除小比例掺假（如 25% 混合路由）。[查看方法、分母与完整结果](benchmarks/README.md)。

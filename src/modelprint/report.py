@@ -15,16 +15,54 @@ VERDICT_LABELS = {
 }
 
 
+def similarity_text(report: VerificationReport) -> str:
+    """Format one consistent metric for the terminal and exported reports."""
+    status = report.similarity_status
+    if status == "measured" and report.composite_similarity is not None:
+        return f"{report.composite_similarity:.1%}"
+    reasons = {
+        "no_reference": "缺少可比基准",
+        "preflight_failed": "接口预检失败",
+        "sampling_mismatch": "采样或推理设置不可比",
+        "unstable_reference": "基准计数不稳定",
+        "service_template": "检测到重复服务状态或模板回复",
+        "insufficient_data": "有效短答不足",
+        "unavailable": "本次无法判定",
+    }
+    return f"不适用（{reasons[status]}）"
+
+
+def short_answer_evidence(report: VerificationReport) -> str:
+    """Report coverage even if no usable pair remains for a permutation test."""
+    layer = next((layer for layer in report.layers if layer.name == "single_token"), None)
+    if not layer or "coverage" not in layer.details:
+        return ""
+    data = layer.details
+    message = (
+        f"共同题数 {data['num_probes']}，有效回答对数 {data['paired_answers']}，"
+        f"有效覆盖率 {data['coverage']:.1%}"
+    )
+    if data.get("target_valid_rate") is not None and data.get("ref_valid_rate") is not None:
+        message += (
+            f"（目标有效率 {data['target_valid_rate']:.1%}，基准有效率 {data['ref_valid_rate']:.1%}，"
+            f"配对覆盖率 {data.get('paired_coverage', data['coverage']):.1%}）"
+        )
+    if data.get("permutation_p") is not None:
+        message += (
+            f"，平均 JSD {data['mean_jsd']:.4f}，置换均值 {data['null_mean']:.4f}，"
+            f"p = {data['permutation_p']:.4g}（{data['n_permutations']} 次置换，种子 {data['seed']}）"
+        )
+    return message + "。"
+
+
 def report_to_markdown(report: VerificationReport) -> str:
     """Render a clean, shareable forensic Markdown report."""
     verdict = VERDICT_LABELS[report.verdict]
     if report.mode == "identify":
         verdict = "家族与版本候选分析 / Attribution only"
-    similarity_line = (
-        f"- **综合相似度 (Similarity)** 不适用（核心短答证据不足；其余可用层参考均值 {report.composite_similarity:.1%}）"
-        if report.verdict == "INCONCLUSIVE" and report.mode != "identify"
-        else f"- **综合相似度 (Similarity)** {report.composite_similarity:.1%}（仅用于比较，未校准为身份概率）"
-    )
+    similarity_line = f"- **综合相似度 (Similarity)** {similarity_text(report)}"
+    if report.similarity_status == "measured":
+        similarity_line += "（仅用于比较，未校准为身份概率）"
     lines: list[str] = [
         f"# ModelPrint 鉴定报告 (`{report.report_id}`)",
         "",
@@ -48,24 +86,10 @@ def report_to_markdown(report: VerificationReport) -> str:
     if report.identification and report.mode != "identify":
         lines.extend([f"> {report.identification.summary_zh}", f"> {report.identification.summary_en}", ""])
 
-    for layer in report.layers:
-        if layer.name == "single_token" and layer.details.get("permutation_p") is not None:
-            data = layer.details
-            extra_cov = ""
-            if data.get("target_valid_rate") is not None and data.get("ref_valid_rate") is not None:
-                extra_cov = (
-                    f"（目标有效率 {data['target_valid_rate']:.1%}，"
-                    f"基准有效率 {data['ref_valid_rate']:.1%}，"
-                    f"配对覆盖率 {data.get('paired_coverage', data['coverage']):.1%}）"
-                )
+    if evidence := short_answer_evidence(report):
+        lines.extend(["## 短答分布检验", "", evidence, ""])
+        if report.per_probe_jsd:
             lines.extend([
-                "## 短答分布检验",
-                "",
-                f"共同题数 {data['num_probes']}，有效回答对数 {data['paired_answers']}，"
-                f"有效覆盖率 {data['coverage']:.1%}{extra_cov}，平均 JSD {data['mean_jsd']:.4f}，"
-                f"置换均值 {data['null_mean']:.4f}，p = {data['permutation_p']:.4g} "
-                f"（{data['n_permutations']} 次置换，种子 {data['seed']}）。",
-                "",
                 "p 值描述两端同分布时出现至少同等差异的可能性。身份和其他请求的路由仍需独立核验。",
                 "",
             ])
@@ -166,7 +190,9 @@ def report_to_markdown(report: VerificationReport) -> str:
                 info = diag.get(side_key)
                 if not isinstance(info, dict):
                     continue
-                status = "正常" if info.get("ok") else "失败"
+                status = "预检通过" if info.get("ok") else "预检失败"
+                if info.get("rejected_answers") and not info.get("usable_answers"):
+                    status += "，无有效短答"
                 mode = info.get("api_mode") or "-"
                 effort = info.get("reasoning_effort") or "default/none"
                 tok_p = info.get("token_param") or "-"

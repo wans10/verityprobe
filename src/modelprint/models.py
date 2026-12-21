@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
 
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, Field, computed_field, field_serializer
 
 ProviderType = Literal["openai", "anthropic", "gemini", "xai", "openai_compat", "mock"]
 
@@ -33,6 +33,10 @@ Verdict = Literal[
 ]
 
 ScanDepth = Literal["quick", "standard", "deep"]
+SimilarityStatus = Literal[
+    "measured", "no_reference", "preflight_failed", "sampling_mismatch",
+    "unstable_reference", "service_template", "insufficient_data", "unavailable",
+]
 PROBE_PACK_VERSION = "1.0"
 
 
@@ -241,7 +245,7 @@ class VerificationReport(BaseModel):
     verdict: Verdict
     confidence: float  # Legacy heuristic score (0..100), not a probability.
     confidence_calibrated: bool = False
-    composite_similarity: float  # 0..1
+    composite_similarity: float | None = None  # 0..1, null when no comparable score exists
     layers: list[LayerScore] = Field(default_factory=list)
     red_flags: list[str] = Field(default_factory=list)
     summary_zh: str = ""
@@ -255,3 +259,45 @@ class VerificationReport(BaseModel):
     hard_probe_comparison: list[dict[str, Any]] = Field(default_factory=list)
     api_tail: dict[str, Any] = Field(default_factory=dict)
     reference_info: dict[str, Any] = Field(default_factory=dict)
+
+    @computed_field
+    @property
+    def similarity_status(self) -> SimilarityStatus:
+        """Separate an actual zero from an absent or non-comparable measurement.
+
+        Recompute for historical reports as well. Older empty-library reports
+        used 0.0 as a placeholder and have no candidates.
+        """
+        ref_type = self.reference_info.get("type")
+        if ref_type == "preflight_abort":
+            return "preflight_failed"
+        if ref_type in ("none", "local_tokenizer"):
+            return "no_reference"
+        if self.mode == "identify":
+            if self.probe_stats.get("total_calls") == 0 or (
+                not self.closest_models and self.identification
+                and self.identification.reason in ("empty_registry", "single_family")
+            ):
+                return "no_reference"
+            if not self.closest_models or not self.closest_models[0].sufficient_data:
+                return "insufficient_data"
+            if self.closest_models[0].sampling_mismatch:
+                return "sampling_mismatch"
+        elif self.verdict == "INCONCLUSIVE":
+            if self.reference_info.get("unstable_counts"):
+                return "unstable_reference"
+            short = next((layer for layer in self.layers if layer.name == "single_token"), None)
+            if short and short.details.get("template_suspect"):
+                return "service_template"
+            if short and not short.available:
+                return "insufficient_data"
+            if self.reference_info.get("sampling_mismatch"):
+                return "sampling_mismatch"
+            return "unavailable"
+        return "measured" if self.composite_similarity is not None else "unavailable"
+
+    @field_serializer("composite_similarity")
+    def _export_similarity(self, value: float | None) -> float | None:
+        # Historical reports may still contain a placeholder 0 or a partial
+        # score. Keep layer diagnostics, but never publish it as a measurement.
+        return value if self.similarity_status == "measured" else None

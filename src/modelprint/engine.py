@@ -36,6 +36,7 @@ from modelprint.probes.hard_probes import evaluate_hard_probe, get_hard_probes_f
 from modelprint.probes.single_token import (
     PROBE_BY_ID,
     get_probes_for_depth,
+    is_service_message,
     normalize_single_token_answer,
 )
 from modelprint.probes.tokenizer import (
@@ -100,6 +101,8 @@ def _compare_layers(
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Apply the same measurements and sample requirements in every verification mode."""
     short = compare_single_token_profiles(target.single_token, reference.single_token)
+    if target.protocol_dna.constant_template_suspect or reference.protocol_dna.constant_template_suspect:
+        short.update(sufficient_data=False, template_suspect=True)
     tokenizer = compare_tokenizer_profiles(target.tokenizer, reference.tokenizer)
     style = compare_stylometry_profiles(target.stylometry, reference.stylometry)
     hard = compare_hard_probe_profiles(target.hard_probes, reference.hard_probes)
@@ -377,6 +380,9 @@ class ModelPrintEngine:
                     continue
                 canon_key = _canonical_template_key(raw_key)
                 sigs: list[str] = [f"exact:{raw_key}"]
+                if not ans and is_service_message(raw_key):
+                    # Rotating gateway states may share neither prefix nor suffix.
+                    sigs.append("service_status")
                 if canon_key and canon_key != "<#>":
                     sigs.append(f"dyn:{canon_key}")
                     if len(canon_key) >= 12:
@@ -448,11 +454,13 @@ class ModelPrintEngine:
             sampling_settings=settings,
         )
 
+        usable_answers = sum(sum(c.values()) for c in st_counts.values())
         stats = {
             "total_calls": len(all_responses),
             "error_count": error_count,
             "sampling_settings": settings,
-            "usable_answers": sum(sum(c.values()) for c in st_counts.values()),
+            "usable_answers": usable_answers,
+            "rejected_answers": sum(st_errors.values()),
             "empty_count": empty_count,
             "sample_errors": sample_errors,
             "prompt_tokens": total_prompt_tokens,
@@ -525,7 +533,7 @@ class ModelPrintEngine:
             target_base_url=target_endpoint.safe_url(),
             verdict="INCONCLUSIVE",
             confidence=0.0,
-            composite_similarity=0.0,
+            composite_similarity=None,
             layers=[],
             red_flags=red_flags,
             summary_zh=summary_zh,
@@ -608,17 +616,23 @@ class ModelPrintEngine:
             ),
         )
         st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, official_fp)
+        sampling_mismatch = _sampling_differs(target_fp, official_fp)
         ref_info = {
             "type": "live_official",
             "model_id": official_fp.model_id,
             "family": official_fp.family,
             "base_url": official_endpoint.safe_url(),
             "listed_for_account": listed,
+            "sampling_mismatch": sampling_mismatch,
+            "unstable_counts": official_fp.protocol_dna.mixed_backend_suspect,
         }
         for side, stats in (("target", t_stats), ("official", o_stats)):
             pf_diagnostics[side].update(stats["sampling_settings"])
             pf_diagnostics[side].update({
-                key: stats[key] for key in ("sample_errors", "total_calls", "error_count", "empty_count")
+                key: stats[key] for key in (
+                    "sample_errors", "total_calls", "error_count", "empty_count",
+                    "usable_answers", "rejected_answers",
+                )
             })
         probe_stats = {
             **{key: t_stats[key] + o_stats[key] for key in (
@@ -633,7 +647,7 @@ class ModelPrintEngine:
 
         verdict, confidence, comp_sim, layers, red_flags, summary_zh, summary_en = fuse_verification_verdict(
             st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp,
-            sampling_mismatch=_sampling_differs(target_fp, official_fp),
+            sampling_mismatch=sampling_mismatch,
         )
         if t_stats["sample_errors"]:
             red_flags.append(f"中转站部分探针失败（{t_stats['error_count']} 次）：{t_stats['sample_errors'][0]}")
@@ -666,7 +680,7 @@ class ModelPrintEngine:
             identification=assess_identification(
                 closest_models,
                 mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
-                sampling_mismatch=_sampling_differs(target_fp, official_fp),
+                sampling_mismatch=sampling_mismatch,
             ) if candidates else None,
             closest_families=closest_families[:5],
             closest_models=closest_models[:5],
@@ -721,7 +735,7 @@ class ModelPrintEngine:
             return VerificationReport(
                 report_id=f"rep_{uuid.uuid4().hex[:10]}", mode=mode_label,
                 claimed_model=target_endpoint.model, target_base_url=target_endpoint.safe_url(),
-                verdict="INCONCLUSIVE", confidence=0.0, composite_similarity=0.0,
+                verdict="INCONCLUSIVE", confidence=0.0, composite_similarity=None,
                 summary_zh=decision.summary_zh, summary_en=decision.summary_en,
                 identification=decision,
                 probe_stats={"total_calls": 0, "depth": depth, "duration_s": 0.0},
@@ -759,24 +773,27 @@ class ModelPrintEngine:
         hard_cmp: dict[str, Any] = {}
         api_tail_cmp: dict[str, Any] = {}
         red_flags = list(target_fp.protocol_dna.red_flags)
-        verdict, confidence, comp_sim = "INCONCLUSIVE", 0.0, 0.0
+        verdict, confidence = "INCONCLUSIVE", 0.0
+        comp_sim: float | None = None
         ref_info: dict[str, Any] = {"type": "none", "candidates_compared": len(closest_models)}
         if identify_only:
             # Identification does not test any authenticity claim.
             summary_zh, summary_en = decision.summary_zh, decision.summary_en
-            comp_sim = closest_models[0].composite_similarity if closest_models else 0.0
+            if closest_models and closest_models[0].sufficient_data:
+                comp_sim = closest_models[0].composite_similarity
             ref_info["type"] = "identify"
         elif ref is not None:
             st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, ref)
             verdict, confidence, comp_sim, layers, red_flags, summary_zh, summary_en = fuse_verification_verdict(
                 st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp,
-                sampling_mismatch=_sampling_differs(target_fp, ref),
+                sampling_mismatch=ref_sampling_mismatch,
             )
             ref_info.update({
                 "type": "registry", "profile_id": ref.profile_id, "model_id": ref.model_id,
                 "family": ref.family, "display_name": ref.display_name, "created_at": ref.created_at,
                 "source": ref.source, "probe_pack_version": ref.probe_pack_version,
                 "sampling_settings": ref.sampling_settings,
+                "sampling_mismatch": ref_sampling_mismatch,
             })
         else:
             summary_zh = f"缺少 `{claimed}` 的唯一匹配基准，无法核验该声明。请指定官方模型做实时对照。"
@@ -816,6 +833,9 @@ class ModelPrintEngine:
                     "target": {
                         **target_pf,
                         **t_stats["sampling_settings"],
+                        "total_calls": t_stats["total_calls"],
+                        "usable_answers": t_stats["usable_answers"],
+                        "rejected_answers": t_stats["rejected_answers"],
                         "sample_errors": t_stats["sample_errors"],
                         "error_count": t_stats["error_count"],
                         "empty_count": t_stats["empty_count"],
