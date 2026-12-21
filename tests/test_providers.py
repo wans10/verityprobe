@@ -243,3 +243,41 @@ async def test_rate_limit_429_adapts_pacing_and_recovers():
         caps = client._get_caps(ep)
         assert caps.rate_limit_hits == 2
         assert caps.min_request_interval_s >= 1.0
+
+
+async def test_concurrent_400_temperature_rejection_all_recover():
+    import asyncio
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        if "temperature" in body:
+            return httpx.Response(
+                400,
+                json={"error": {"message": "Parameter 'temperature'=0.3 is not supported for kimi-k3 model."}},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-kimi",
+                "model": "kimi-k3",
+                "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 18, "completion_tokens": 1},
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    ep = EndpointConfig(
+        base_url="https://api.relay-kimi.test/v1",
+        api_key="sk-test",
+        model="gpt-6-luna",
+        provider="openai_compat",
+    )
+    async with UnifiedLLMClient(transport=transport) as client:
+        # Force chat_completions + temperature enabled to simulate the exact concurrent burst
+        caps = client._get_caps(ep)
+        caps.supports_temperature = True
+        responses = await asyncio.gather(
+            *[client.complete(ep, f"prompt-{i}", max_tokens=64, temperature=0.3, probe_kind="behavioral") for i in range(6)]
+        )
+        assert all(r.raw_error is None for r in responses)
+        assert all(r.text == "OK" for r in responses)

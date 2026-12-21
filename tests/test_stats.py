@@ -154,3 +154,60 @@ def test_compare_single_token_profiles_detects_drift():
     assert res_same["similarity"] > 0.9
     assert res_fake["z_score"] > 5.0
     assert res_fake["similarity"] < 0.1
+
+
+def test_kimi_k3_spoofing_gpt6_luna_triggers_fake_spoofed():
+    """Regression test using the exact real-world numbers from the kimi-k3 -> gpt-6-luna test."""
+    st_cmp = {
+        "available": True,
+        "num_probes": 10,
+        "mean_jsd": 0.266,
+        "null_mean": 0.140,
+        "null_std": 0.037,
+        "null_p95": 0.200,
+        "excess_jsd": 0.126,
+        "z_score": 3.4,
+        "similarity": 0.571,
+    }
+    tok_cmp = {
+        "available": True,
+        "num_probes": 12,
+        "rel_l1_error": 0.102,
+        "exact_match_ratio": 0.33,
+        "cosine_similarity": 0.94,
+        "distance": 0.408,
+        "similarity": 0.592,
+    }
+    style_cmp = {
+        "available": True,
+        "num_features": 20,
+        "l1_distance": 0.23,
+        "cosine_similarity": 0.72,
+        "distance": 0.509,
+        "similarity": 0.491,
+    }
+    hard_cmp = {
+        "available": True,
+        "num_tasks": 2,
+        "target_avg_score": 1.0,
+        "ref_avg_score": 1.0,
+        "capability_drop": 0.0,
+        "mean_score_diff": 0.0,
+        "long_context_token_rel_diff": 0.156,
+        "long_context_routing_suspect": True,
+        "distance": 0.55,
+        "similarity": 0.45,
+    }
+    dna = ProtocolDNA(
+        echoed_models=["kimi-k3"],
+        model_echo_mismatch=True,
+        red_flags=["响应头返回的模型名 `kimi-k3` 与宣称的 `gpt-6-luna` 不一致"],
+    )
+    verdict, confidence, _sim, layers, flags, _zh, _en = fuse_verification_verdict(
+        st_cmp, tok_cmp, style_cmp, dna, hard_cmp=hard_cmp
+    )
+    assert verdict == "FAKE_SPOOFED"
+    assert confidence >= 85.0
+    tok_layer = next(layer for layer in layers if layer.name == "tokenizer")
+    assert tok_layer.status == "fail"
+    assert any("kimi-k3" in f for f in flags)

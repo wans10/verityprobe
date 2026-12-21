@@ -2,8 +2,15 @@ const state = {
   lang: "zh",
   presets: [],
   profiles: [],
+  history: [],
+  historyFilter: "all",
+  hideDemoHistory: false,
   lastJobId: null,
 };
+
+const STAGE_ORDER = ["preflight", "tokenizer", "stylometry", "hard_probes", "single_token"];
+const GAUGE_ARC_LEN = 374;
+const _stopwatchTimers = {};
 
 const I18N = {
   zh: {
@@ -12,6 +19,9 @@ const I18N = {
     tab_verify: "真伪鉴定",
     tab_enroll: "官Key指纹采集",
     tab_registry: "指纹库与溯源识别",
+    tab_history: "结果历史记录",
+    hist_title: "结果历史记录",
+    hist_desc: "自动保存每次鉴定与溯源报告到本机（绝不含 API Key），重启服务后依然可回看与导出。",
     demo_title: "✨ 还没有填 Key？一键试跑模拟演示",
     demo_desc: "1 秒体验完整五层取证报告（清楚标注为模拟数据，绝不混入正式指纹库）",
     demo_gpt_ds: "GPT 冒充 DeepSeek",
@@ -61,6 +71,9 @@ const I18N = {
     tab_verify: "Verify Relay",
     tab_enroll: "Official Key & Enroll",
     tab_registry: "Registry & Identify",
+    tab_history: "Results History",
+    hist_title: "Results History",
+    hist_desc: "Every verification report is saved locally (zero API keys) and remains viewable & exportable across restarts.",
     demo_title: "✨ No API key handy? Run an instant demo",
     demo_desc: "Preview the full 5-layer forensic report in 1 second (clearly marked simulated data)",
     demo_gpt_ds: "GPT spoofed as DeepSeek",
@@ -134,6 +147,7 @@ function switchTab(tabName) {
     p.classList.toggle("active", p.id === `tab-${tabName}`);
   });
   if (tabName === "registry") loadProfiles();
+  if (tabName === "history") loadHistory();
 }
 
 function renderProviderDropdowns() {
@@ -523,7 +537,12 @@ function renderReport(report, containerId, jobId) {
          <a class="btn btn-secondary btn-sm" style="text-decoration:none" href="/api/jobs/${encodeURIComponent(jobId)}/export?format=markdown">导出 Markdown 报告</a>
          <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/jobs/${encodeURIComponent(jobId)}/export?format=json">导出 JSON</a>
        </div>`
-    : "";
+    : report.report_id
+      ? `<div style="display:flex;gap:8px;">
+           <a class="btn btn-secondary btn-sm" style="text-decoration:none" href="/api/history/${encodeURIComponent(report.report_id)}/export?format=markdown">导出 Markdown 报告</a>
+           <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/history/${encodeURIComponent(report.report_id)}/export?format=json">导出 JSON</a>
+         </div>`
+      : "";
 
   el.innerHTML = `
     <div class="verdict-banner verdict-${escapeHtml(report.verdict)}">
@@ -561,50 +580,321 @@ function renderReport(report, containerId, jobId) {
   el.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-function streamJob(jobId, prefix, onDone) {
+function clearReportArea(containerId, errId) {
+  const c = document.getElementById(containerId);
+  if (c) {
+    c.innerHTML = "";
+    c.classList.add("hidden");
+  }
+  const e = document.getElementById(errId);
+  if (e) {
+    e.textContent = "";
+    e.classList.add("hidden");
+  }
+}
+
+function formatElapsed(ms) {
+  const totalSec = ms / 1000;
+  const mins = Math.floor(totalSec / 60);
+  const secs = Math.floor(totalSec % 60);
+  const tenths = Math.floor((ms % 1000) / 100);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
+}
+
+function setGaugeProgress(prefix, ratio, done, total, stage) {
+  const pct = Math.max(0, Math.min(100, Math.round(ratio * 100)));
+  const pctEl = document.getElementById(`${prefix}ProgressPct`);
+  const bar = document.getElementById(`${prefix}ProgressBar`);
+  const arc = document.getElementById(`${prefix}GaugeArc`);
+  const dot = document.getElementById(`${prefix}GaugeDot`);
+  const cnt = document.getElementById(`${prefix}ProbeCount`);
+  if (pctEl) pctEl.textContent = `${pct}%`;
+  if (bar) bar.style.width = `${pct}%`;
+  if (arc) {
+    const offset = GAUGE_ARC_LEN * (1 - Math.max(0, Math.min(1, ratio)));
+    arc.style.strokeDashoffset = String(offset);
+  }
+  if (dot) {
+    const deg = -124 + Math.max(0, Math.min(1, ratio)) * 248;
+    dot.setAttribute("transform", `rotate(${deg.toFixed(1)} 120 112)`);
+  }
+  if (cnt && total > 0) cnt.textContent = `${done} / ${total}`;
+
+  const stagesWrap = document.getElementById(`${prefix}Stages`);
+  if (stagesWrap && stage) {
+    const activeIdx = STAGE_ORDER.indexOf(stage);
+    stagesWrap.querySelectorAll(".stage-pill").forEach((pill) => {
+      const idx = STAGE_ORDER.indexOf(pill.getAttribute("data-stage"));
+      pill.classList.toggle("active", idx === activeIdx);
+      pill.classList.toggle("done", activeIdx >= 0 && idx < activeIdx);
+    });
+  }
+}
+
+function startStopwatch(prefix) {
+  stopStopwatch(prefix);
+  const el = document.getElementById(`${prefix}Elapsed`);
+  if (!el) return;
+  const started = performance.now();
+  el.textContent = "00:00.0";
+  _stopwatchTimers[prefix] = setInterval(() => {
+    el.textContent = formatElapsed(performance.now() - started);
+  }, 100);
+}
+
+function stopStopwatch(prefix) {
+  if (_stopwatchTimers[prefix]) {
+    clearInterval(_stopwatchTimers[prefix]);
+    delete _stopwatchTimers[prefix];
+  }
+}
+
+function streamJob(jobId, prefix, onDone, subtitleText) {
   const box = document.getElementById(`${prefix}Progress`);
   const txt = document.getElementById(`${prefix}ProgressText`);
-  const pct = document.getElementById(`${prefix}ProgressPct`);
-  const bar = document.getElementById(`${prefix}ProgressBar`);
+  const sub = document.getElementById(`${prefix}ScannerSub`);
+  if (sub && subtitleText) sub.textContent = subtitleText;
   box.classList.remove("hidden");
-  bar.style.width = "4%";
-  pct.textContent = "4%";
+  setGaugeProgress(prefix, 0.02, 0, 0, "preflight");
+  startStopwatch(prefix);
+  box.scrollIntoView({ behavior: "smooth", block: "center" });
 
   const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
   es.onmessage = async (ev) => {
     const evt = JSON.parse(ev.data);
     if (evt.type === "progress") {
-      const ratio = evt.total > 0 ? Math.min(99, Math.round((evt.done / evt.total) * 100)) : 5;
+      const ratio = evt.total > 0 ? Math.min(0.99, evt.done / evt.total) : 0.05;
       txt.textContent = evt.message || "处理中...";
-      pct.textContent = `${ratio}%`;
-      bar.style.width = `${ratio}%`;
+      setGaugeProgress(prefix, ratio, evt.done || 0, evt.total || 0, evt.stage || "preflight");
     } else if (evt.type === "completed") {
       es.close();
-      bar.style.width = "100%";
-      pct.textContent = "100%";
+      stopStopwatch(prefix);
+      setGaugeProgress(prefix, 1, 1, 1, "single_token");
+      const stagesWrap = document.getElementById(`${prefix}Stages`);
+      if (stagesWrap) {
+        stagesWrap.querySelectorAll(".stage-pill").forEach((p) => {
+          p.classList.remove("active");
+          p.classList.add("done");
+        });
+      }
       const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
       const data = await res.json();
       setTimeout(() => box.classList.add("hidden"), 450);
+      loadHistory();
       onDone(null, data.result);
     } else if (evt.type === "failed") {
       es.close();
+      stopStopwatch(prefix);
       box.classList.add("hidden");
       onDone(evt.error || "任务失败", null);
     }
   };
   es.onerror = () => {
     es.close();
+    stopStopwatch(prefix);
     box.classList.add("hidden");
     onDone("连接中断，请重试。", null);
   };
 }
 
+function verdictBadgeShort(verdict) {
+  const m = {
+    VERIFIED_GENUINE: { cls: "chip-pass", zh: "真模型", en: "GENUINE" },
+    SUSPICIOUS_MODIFIED: { cls: "chip-warn", zh: "疑似修改", en: "SUSPICIOUS" },
+    FAKE_SPOOFED: { cls: "chip-fail", zh: "假模型", en: "SPOOFED" },
+    INCONCLUSIVE: { cls: "chip-skipped", zh: "证据不足", en: "INCONCLUSIVE" },
+  };
+  const item = m[verdict] || { cls: "chip-skipped", zh: verdict, en: verdict };
+  return `<span class="status-chip ${item.cls}">${escapeHtml(item[state.lang])}</span>`;
+}
+
+function formatDateTime(iso) {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 19).replace("T", " ");
+  return d.toLocaleString(state.lang === "zh" ? "zh-CN" : "en-US", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function renderHistoryChart(items) {
+  const wrap = document.getElementById("historyChartWrap");
+  const chart = document.getElementById("historyChart");
+  if (!items.length) {
+    wrap.classList.add("hidden");
+    chart.innerHTML = "";
+    return;
+  }
+  wrap.classList.remove("hidden");
+  const ordered = [...items].reverse(); // oldest -> newest
+  const W = 760;
+  const H = 140;
+  const padL = 36;
+  const padR = 18;
+  const padT = 16;
+  const padB = 24;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const colorOf = (v) =>
+    v === "VERIFIED_GENUINE" ? "#10b981" : v === "SUSPICIOUS_MODIFIED" ? "#f59e0b" : v === "FAKE_SPOOFED" ? "#ef4444" : "#94a3b8";
+
+  const pts = ordered.map((it, idx) => {
+    const x = ordered.length === 1 ? padL + plotW / 2 : padL + (idx / (ordered.length - 1)) * plotW;
+    const sim = Math.max(0, Math.min(1, Number(it.composite_similarity || 0)));
+    const y = padT + (1 - sim) * plotH;
+    return { x, y, sim, it };
+  });
+
+  const gridLines = [0, 50, 100]
+    .map((pct) => {
+      const y = padT + (1 - pct / 100) * plotH;
+      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(148,163,184,0.16)" stroke-dasharray="3 3" />
+              <text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#94a3b8">${pct}%</text>`;
+    })
+    .join("");
+
+  const polyline =
+    pts.length > 1
+      ? `<polyline fill="none" stroke="rgba(99,102,241,0.75)" stroke-width="2.2" points="${pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" />`
+      : "";
+
+  const circles = pts
+    .map((p) => {
+      const tip = `${formatDateTime(p.it.created_at)} | ${p.it.claimed_model} | ${(p.sim * 100).toFixed(1)}%`;
+      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5" fill="${colorOf(p.it.verdict)}" stroke="#0b1020" stroke-width="1.5"><title>${escapeHtml(tip)}</title></circle>`;
+    })
+    .join("");
+
+  chart.innerHTML = `<svg class="history-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${gridLines}${polyline}${circles}</svg>`;
+}
+
+function renderHistoryTable() {
+  const wrap = document.getElementById("historyTableWrap");
+  const badge = document.getElementById("historyCountBadge");
+  if (state.history.length > 0) {
+    badge.textContent = String(state.history.length);
+    badge.classList.remove("hidden");
+  } else {
+    badge.classList.add("hidden");
+  }
+
+  let filtered = state.history;
+  if (state.hideDemoHistory) filtered = filtered.filter((it) => it.mode !== "demo");
+  if (state.historyFilter !== "all") filtered = filtered.filter((it) => it.verdict === state.historyFilter);
+
+  renderHistoryChart(filtered);
+
+  if (!filtered.length) {
+    wrap.innerHTML = `<div class="alert" style="background:rgba(148,163,184,0.08);border:1px solid var(--border);color:var(--text-muted)">
+      ${state.lang === "zh" ? "暂无符合条件的鉴定记录。" : "No matching verification records yet."}
+    </div>`;
+    return;
+  }
+
+  wrap.innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>时间</th>
+          <th>宣称模型</th>
+          <th>目标地址</th>
+          <th>模式</th>
+          <th>结论</th>
+          <th>置信度</th>
+          <th>相似度</th>
+          <th>耗时</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${filtered
+          .map(
+            (it) => `
+          <tr>
+            <td style="white-space:nowrap;font-size:0.78rem;color:var(--text-muted)">${escapeHtml(formatDateTime(it.created_at))}</td>
+            <td><code>${escapeHtml(it.claimed_model)}</code></td>
+            <td style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.78rem;color:var(--text-muted)" title="${escapeHtml(it.target_base_url)}">${escapeHtml(it.target_base_url)}</td>
+            <td style="font-size:0.78rem">${it.mode === "demo" ? "模拟" : it.mode === "live_ab" ? "实时双盲" : it.mode === "identify" ? "溯源" : "指纹库"}</td>
+            <td>${verdictBadgeShort(it.verdict)}</td>
+            <td>${Number(it.confidence || 0).toFixed(1)}%</td>
+            <td>${(Number(it.composite_similarity || 0) * 100).toFixed(1)}%</td>
+            <td style="white-space:nowrap">${Number(it.duration_s || 0).toFixed(1)}s</td>
+            <td style="display:flex;gap:6px;">
+              <button class="btn btn-secondary btn-sm" type="button" data-view-hist="${escapeHtml(it.report_id)}">查看</button>
+              <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/history/${encodeURIComponent(it.report_id)}/export?format=markdown">MD</a>
+              <button class="btn btn-danger btn-sm" type="button" data-del-hist="${escapeHtml(it.report_id)}">删</button>
+            </td>
+          </tr>
+        `
+          )
+          .join("")}
+      </tbody>
+    </table>
+  `;
+
+  wrap.querySelectorAll("[data-view-hist]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const rid = btn.getAttribute("data-view-hist");
+      const res = await fetch(`/api/history/${encodeURIComponent(rid)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      renderReport(data.report, "historyDetailContainer", null);
+    });
+  });
+
+  wrap.querySelectorAll("[data-del-hist]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const rid = btn.getAttribute("data-del-hist");
+      await fetch(`/api/history/${encodeURIComponent(rid)}`, { method: "DELETE" });
+      loadHistory();
+    });
+  });
+}
+
+async function loadHistory() {
+  try {
+    const res = await fetch("/api/history");
+    const data = await res.json();
+    state.history = data.items || [];
+    renderHistoryTable();
+  } catch {
+    // ignore transient network errors
+  }
+}
+
 // Event Wiring
 document.addEventListener("DOMContentLoaded", () => {
   loadPresets();
+  loadHistory();
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  document.getElementById("refreshHistoryBtn").addEventListener("click", loadHistory);
+  document.getElementById("clearHistoryBtn").addEventListener("click", async () => {
+    if (!state.history.length) return;
+    if (!confirm("确定清空所有本地鉴定历史记录吗？")) return;
+    await fetch("/api/history", { method: "DELETE" });
+    clearReportArea("historyDetailContainer", "verifyError");
+    loadHistory();
+  });
+  document.querySelectorAll("[data-hfilter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-hfilter]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.historyFilter = btn.getAttribute("data-hfilter");
+      renderHistoryTable();
+    });
+  });
+  document.getElementById("hideDemoHistory").addEventListener("change", (e) => {
+    state.hideDemoHistory = Boolean(e.target.checked);
+    renderHistoryTable();
   });
 
   document.getElementById("langToggle").addEventListener("click", () => {
@@ -623,7 +913,7 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.addEventListener("click", async () => {
       const scenario = btn.getAttribute("data-demo");
       const errBox = document.getElementById("verifyError");
-      errBox.classList.add("hidden");
+      clearReportArea("reportContainer", "verifyError");
       btn.disabled = true;
       try {
         const res = await fetch("/api/demo", {
@@ -633,6 +923,7 @@ document.addEventListener("DOMContentLoaded", () => {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Demo failed");
+        loadHistory();
         renderReport(data.report, "reportContainer", data.job_id);
       } catch (err) {
         errBox.textContent = err.message;
@@ -648,21 +939,24 @@ document.addEventListener("DOMContentLoaded", () => {
     e.preventDefault();
     const errBox = document.getElementById("verifyError");
     const btn = document.getElementById("verifySubmitBtn");
-    errBox.classList.add("hidden");
+    clearReportArea("reportContainer", "verifyError");
     btn.disabled = true;
 
     const mode = document.querySelector('input[name="vMode"]:checked').value;
+    const targetUrl = document.getElementById("vBaseUrl").value;
+    const targetModel = document.getElementById("vModel").value;
+    const offPreset = document.getElementById("vOffPreset").value;
     try {
       const res = await fetch("/api/jobs/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          target_base_url: document.getElementById("vBaseUrl").value,
+          target_base_url: targetUrl,
           target_api_key: document.getElementById("vApiKey").value,
-          target_model: document.getElementById("vModel").value,
+          target_model: targetModel,
           target_provider: document.getElementById("vProvider").value,
           mode,
-          official_preset: document.getElementById("vOffPreset").value,
+          official_preset: offPreset,
           official_api_key: document.getElementById("vOffKey").value,
           official_model: document.getElementById("vOffModel").value,
           depth: document.getElementById("vDepth").value,
@@ -670,15 +964,21 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed to start job");
-      streamJob(data.job_id, "verify", (err, result) => {
-        btn.disabled = false;
-        if (err) {
-          errBox.textContent = err;
-          errBox.classList.remove("hidden");
-        } else {
-          renderReport(result, "reportContainer", data.job_id);
-        }
-      });
+      const subText = mode === "live_ab" ? `${targetModel} ⇄ 官方 ${offPreset}` : `${targetModel} ⇄ 本地指纹库`;
+      streamJob(
+        data.job_id,
+        "verify",
+        (err, result) => {
+          btn.disabled = false;
+          if (err) {
+            errBox.textContent = err;
+            errBox.classList.remove("hidden");
+          } else {
+            renderReport(result, "reportContainer", data.job_id);
+          }
+        },
+        subText
+      );
     } catch (err) {
       btn.disabled = false;
       errBox.textContent = err.message;
@@ -758,8 +1058,9 @@ document.addEventListener("DOMContentLoaded", () => {
     e.preventDefault();
     const btn = document.getElementById("identifySubmitBtn");
     const errBox = document.getElementById("identifyError");
-    errBox.classList.add("hidden");
+    clearReportArea("identifyReportContainer", "identifyError");
     btn.disabled = true;
+    const targetModel = document.getElementById("iModel").value;
     try {
       const res = await fetch("/api/jobs/identify", {
         method: "POST",
@@ -767,21 +1068,26 @@ document.addEventListener("DOMContentLoaded", () => {
         body: JSON.stringify({
           target_base_url: document.getElementById("iBaseUrl").value,
           target_api_key: document.getElementById("iApiKey").value,
-          target_model: document.getElementById("iModel").value,
+          target_model: targetModel,
           depth: document.getElementById("iDepth").value,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Identify failed");
-      streamJob(data.job_id, "identify", (err, result) => {
-        btn.disabled = false;
-        if (err) {
-          errBox.textContent = err;
-          errBox.classList.remove("hidden");
-        } else {
-          renderReport(result, "identifyReportContainer", data.job_id);
-        }
-      });
+      streamJob(
+        data.job_id,
+        "identify",
+        (err, result) => {
+          btn.disabled = false;
+          if (err) {
+            errBox.textContent = err;
+            errBox.classList.remove("hidden");
+          } else {
+            renderReport(result, "identifyReportContainer", data.job_id);
+          }
+        },
+        `溯源识别: ${targetModel}`
+      );
     } catch (err) {
       btn.disabled = false;
       errBox.textContent = err.message;

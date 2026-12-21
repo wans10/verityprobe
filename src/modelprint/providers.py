@@ -863,13 +863,13 @@ class UnifiedLLMClient:
             if resp.status_code == 400 and attempt < 5:
                 body_lower = resp.text.lower()
                 changed = False
-                if ("reasoning" in body_lower) and caps.reasoning_effort is not None:
+                if ("reasoning" in body_lower) and ("reasoning" in payload):
                     if caps.reasoning_effort == "none" and any(k in body_lower for k in ("low", "minimal", "not supported", "invalid")):
                         caps.reasoning_effort = "low" if "low" in body_lower else None
                     else:
                         caps.reasoning_effort = None
                     changed = True
-                if "temperature" in body_lower and caps.supports_temperature:
+                if "temperature" in body_lower and ("temperature" in payload):
                     caps.supports_temperature = False
                     changed = True
                 if "max_output_tokens" in body_lower and cur_limit < 32:
@@ -1009,13 +1009,13 @@ class UnifiedLLMClient:
                 elif "max_tokens" in body_lower and "max_tokens" in payload:
                     caps.token_param = "max_completion_tokens"
                     changed = True
-                if "reasoning_effort" in body_lower or ("reasoning" in body_lower and caps.reasoning_effort is not None):
+                if "reasoning_effort" in body_lower and ("reasoning_effort" in payload):
                     if caps.reasoning_effort == "none" and any(k in body_lower for k in ("low", "minimal")):
                         caps.reasoning_effort = "low" if "low" in body_lower else "minimal"
                     else:
                         caps.reasoning_effort = None
                     changed = True
-                if "temperature" in body_lower and caps.supports_temperature:
+                if "temperature" in body_lower and ("temperature" in payload):
                     caps.supports_temperature = False
                     changed = True
                 if ("at least" in body_lower or "minimum" in body_lower) and cur_limit < 32:
@@ -1202,7 +1202,7 @@ class UnifiedLLMClient:
 
             if resp.status_code == 400 and attempt < 5:
                 body_lower = resp.text.lower()
-                if ("thinkingconfig" in body_lower or "thinkingbudget" in body_lower or "thinking" in body_lower) and caps.gemini_disable_thinking:
+                if ("thinkingconfig" in body_lower or "thinkingbudget" in body_lower or "thinking" in body_lower) and ("thinkingConfig" in gen_cfg):
                     caps.gemini_disable_thinking = False
                     cur_limit = 640 if probe_kind == "behavioral" else 256
                     self._bump_min_tokens(caps, probe_kind, cur_limit)

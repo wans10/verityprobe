@@ -24,6 +24,7 @@ from modelprint.config import (
     save_keys,
 )
 from modelprint.engine import ModelPrintEngine
+from modelprint.history import DEFAULT_HISTORY_FILE, HistoryStore
 from modelprint.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
 from modelprint.probes.single_token import DEPTH_CONFIG
 from modelprint.providers import UnifiedLLMClient
@@ -38,10 +39,15 @@ if STATIC_DIR.is_dir():
 
 # In-memory job store (single local user)
 _JOBS: dict[str, dict[str, Any]] = {}
+HISTORY_FILE: Path = DEFAULT_HISTORY_FILE
 
 
 def _get_registry() -> FingerprintRegistry:
     return FingerprintRegistry()
+
+
+def _get_history() -> HistoryStore:
+    return HistoryStore(history_file=HISTORY_FILE)
 
 
 def _create_job(kind: str) -> tuple[str, asyncio.Queue[dict[str, Any]]]:
@@ -242,6 +248,8 @@ async def delete_profile(profile_id: str) -> dict[str, Any]:
 async def run_demo(req: DemoRequest) -> dict[str, Any]:
     engine = ModelPrintEngine(registry=_get_registry())
     report = await engine.run_demo(scenario=req.scenario, depth=req.depth)
+    with contextlib.suppress(Exception):
+        _get_history().add_report(report)
     job_id = f"demo_{report.report_id}"
     _JOBS[job_id] = {
         "job_id": job_id,
@@ -298,6 +306,8 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                         depth=req.depth,
                         progress_cb=lambda evt: _push_progress(job_id, evt),
                     )
+            with contextlib.suppress(Exception):
+                _get_history().add_report(report)
             _finish_job(job_id, report.model_dump())
         except Exception as exc:  # noqa: BLE001
             _fail_job(job_id, str(exc))
@@ -380,6 +390,8 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
                     depth=req.depth,
                     progress_cb=lambda evt: _push_progress(job_id, evt),
                 )
+            with contextlib.suppress(Exception):
+                _get_history().add_report(report)
             _finish_job(job_id, report.model_dump())
         except Exception as exc:  # noqa: BLE001
             _fail_job(job_id, str(exc))
@@ -447,6 +459,54 @@ async def export_job(job_id: str, format: str = Query("markdown", pattern="^(mar
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{report.report_id}.md"'},
     )
+
+
+@app.get("/api/history")
+async def list_history() -> dict[str, Any]:
+    return {"items": _get_history().list_summaries()}
+
+
+@app.get("/api/history/{report_id}")
+async def get_history_report(report_id: str) -> dict[str, Any]:
+    report = _get_history().get_report(report_id)
+    if not report:
+        raise HTTPException(status_code=404, detail="History record not found")
+    return {"report": report.model_dump()}
+
+
+@app.get("/api/history/{report_id}/export")
+async def export_history_report(
+    report_id: str,
+    format: str = Query("markdown", pattern="^(markdown|json)$"),
+) -> PlainTextResponse:
+    report = _get_history().get_report(report_id)
+    if not report:
+        raise HTTPException(status_code=404, detail="History record not found")
+    if format == "json":
+        return PlainTextResponse(
+            content=report_to_json(report),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{report.report_id}.json"'},
+        )
+    return PlainTextResponse(
+        content=report_to_markdown(report),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{report.report_id}.md"'},
+    )
+
+
+@app.delete("/api/history/{report_id}")
+async def delete_history_report(report_id: str) -> dict[str, Any]:
+    ok = _get_history().delete_report(report_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="History record not found")
+    return {"deleted": True, "report_id": report_id}
+
+
+@app.delete("/api/history")
+async def clear_history() -> dict[str, Any]:
+    count = _get_history().clear_all()
+    return {"cleared": count}
 
 
 @app.get("/favicon.ico", include_in_schema=False)

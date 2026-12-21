@@ -33,6 +33,9 @@
       <button class="tab-btn" data-tab="registry" role="tab">
         <span>🗂️</span> <span data-i18n="tab_registry">指纹库与溯源识别</span>
       </button>
+      <button class="tab-btn" data-tab="history" role="tab">
+        <span>📜</span> <span data-i18n="tab_history">结果历史记录</span> <span id="historyCountBadge" class="tab-count hidden">0</span>
+      </button>
     </nav>
 
     <main class="main-content">
@@ -133,13 +136,40 @@
               </div>
             </form>
 
-            <!-- Live Progress -->
-            <div id="verifyProgress" class="progress-box hidden">
-              <div class="progress-header">
-                <span id="verifyProgressText">准备探针...</span>
-                <span id="verifyProgressPct">0%</span>
+            <!-- Live Speedtest-Style Forensic Gauge Scanner -->
+            <div id="verifyProgress" class="scanner-card hidden">
+              <div class="scanner-subtitle" id="verifyScannerSub">准备双端预检...</div>
+              <div class="gauge-wrap">
+                <svg class="gauge-svg" viewBox="0 0 240 165" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="gaugeGradVerify" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stop-color="#6366f1" />
+                      <stop offset="55%" stop-color="#06b6d4" />
+                      <stop offset="100%" stop-color="#10b981" />
+                    </linearGradient>
+                  </defs>
+                  <circle class="gauge-radar" cx="120" cy="112" r="88" />
+                  <path class="gauge-track" d="M 42 150 A 86 86 0 1 1 198 150" />
+                  <path id="verifyGaugeArc" class="gauge-arc" d="M 42 150 A 86 86 0 1 1 198 150" />
+                  <g id="verifyGaugeDot" class="gauge-needle" transform="rotate(-124 120 112)">
+                    <circle cx="120" cy="26" r="6" fill="#e2e8f0" stroke="#10b981" stroke-width="2.5" />
+                  </g>
+                </svg>
+                <div class="gauge-center">
+                  <div id="verifyProgressPct" class="gauge-pct">0%</div>
+                  <div id="verifyElapsed" class="gauge-elapsed">00:00.0</div>
+                  <div id="verifyProbeCount" class="gauge-sub">0 / 0</div>
+                </div>
               </div>
-              <div class="progress-track">
+              <div id="verifyProgressText" class="scanner-msg">准备探针...</div>
+              <div id="verifyStages" class="stage-pills">
+                <span class="stage-pill" data-stage="preflight">预检</span>
+                <span class="stage-pill" data-stage="tokenizer">分词器</span>
+                <span class="stage-pill" data-stage="stylometry">风格</span>
+                <span class="stage-pill" data-stage="hard_probes">高难度</span>
+                <span class="stage-pill" data-stage="single_token">单Token &amp; API-TAIL</span>
+              </div>
+              <div class="progress-track" style="margin-top:12px">
                 <div id="verifyProgressBar" class="progress-fill" style="width: 0%"></div>
               </div>
             </div>
@@ -289,18 +319,86 @@
               <button id="identifySubmitBtn" type="submit" class="btn btn-primary">识别真实身份</button>
             </div>
           </form>
-          <div id="identifyProgress" class="progress-box hidden">
-            <div class="progress-header">
-              <span id="identifyProgressText">正在溯源...</span>
-              <span id="identifyProgressPct">0%</span>
+          <div id="identifyProgress" class="scanner-card hidden">
+            <div class="scanner-subtitle" id="identifyScannerSub">正在执行指纹溯源...</div>
+            <div class="gauge-wrap gauge-wrap-sm">
+              <svg class="gauge-svg" viewBox="0 0 240 165" aria-hidden="true">
+                <defs>
+                  <linearGradient id="gaugeGradIdentify" x1="0%" y1="100%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="#6366f1" />
+                    <stop offset="100%" stop-color="#10b981" />
+                  </linearGradient>
+                </defs>
+                <circle class="gauge-radar" cx="120" cy="112" r="88" />
+                <path class="gauge-track" d="M 42 150 A 86 86 0 1 1 198 150" />
+                <path id="identifyGaugeArc" class="gauge-arc gauge-arc-identify" d="M 42 150 A 86 86 0 1 1 198 150" />
+                <g id="identifyGaugeDot" class="gauge-needle" transform="rotate(-124 120 112)">
+                  <circle cx="120" cy="26" r="6" fill="#e2e8f0" stroke="#06b6d4" stroke-width="2.5" />
+                </g>
+              </svg>
+              <div class="gauge-center">
+                <div id="identifyProgressPct" class="gauge-pct">0%</div>
+                <div id="identifyElapsed" class="gauge-elapsed">00:00.0</div>
+                <div id="identifyProbeCount" class="gauge-sub">0 / 0</div>
+              </div>
             </div>
-            <div class="progress-track">
+            <div id="identifyProgressText" class="scanner-msg">正在溯源...</div>
+            <div id="identifyStages" class="stage-pills">
+              <span class="stage-pill" data-stage="preflight">预检</span>
+              <span class="stage-pill" data-stage="tokenizer">分词器</span>
+              <span class="stage-pill" data-stage="stylometry">风格</span>
+              <span class="stage-pill" data-stage="hard_probes">高难度</span>
+              <span class="stage-pill" data-stage="single_token">单Token</span>
+            </div>
+            <div class="progress-track" style="margin-top:12px">
               <div id="identifyProgressBar" class="progress-fill" style="width: 0%"></div>
             </div>
           </div>
           <div id="identifyError" class="alert alert-error hidden"></div>
           <div id="identifyReportContainer" class="report-container hidden"></div>
         </div>
+      </section>
+      <!-- ==================== TAB 4: HISTORY ==================== -->
+      <section id="tab-history" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <div>
+              <h2 class="card-title" data-i18n="hist_title">结果历史记录</h2>
+              <p class="card-hint" data-i18n="hist_desc">自动保存每次鉴定与溯源报告到本机（绝不含 API Key），重启服务后依然可回看与导出。</p>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button id="refreshHistoryBtn" class="btn btn-ghost btn-sm" type="button">刷新</button>
+              <button id="clearHistoryBtn" class="btn btn-danger btn-sm" type="button">清空历史</button>
+            </div>
+          </div>
+
+          <div class="filter-bar">
+            <button class="filter-pill active" data-hfilter="all" type="button">全部</button>
+            <button class="filter-pill" data-hfilter="VERIFIED_GENUINE" type="button">✅ 真模型</button>
+            <button class="filter-pill" data-hfilter="SUSPICIOUS_MODIFIED" type="button">⚠️ 疑似修改</button>
+            <button class="filter-pill" data-hfilter="FAKE_SPOOFED" type="button">🚨 假模型</button>
+            <label class="toggle-demo-chk">
+              <input id="hideDemoHistory" type="checkbox" />
+              <span>隐藏模拟演示</span>
+            </label>
+          </div>
+
+          <div id="historyChartWrap" class="history-chart-wrap hidden">
+            <div class="history-chart-head">
+              <span>相似度趋势（按时间顺序 · 悬停圆点查看详情）</span>
+              <span class="chart-legend">
+                <i class="dot-green"></i>真模型
+                <i class="dot-yellow"></i>疑似修改
+                <i class="dot-red"></i>假模型
+              </span>
+            </div>
+            <div id="historyChart"></div>
+          </div>
+
+          <div id="historyTableWrap" class="table-wrap"></div>
+        </div>
+
+        <div id="historyDetailContainer" class="report-container hidden"></div>
       </section>
     </main>
   </div>

@@ -756,9 +756,10 @@ def fuse_verification_verdict(
     # Layer 2: Differential Tokenizer
     if tok_cmp.get("available"):
         rel_err = float(tok_cmp["rel_l1_error"])
+        exact_ratio = float(tok_cmp["exact_match_ratio"])
         sim = float(tok_cmp["similarity"])
-        exact_pct = int(round(float(tok_cmp["exact_match_ratio"]) * 100))
-        if rel_err > 0.15 and int(tok_cmp["num_probes"]) >= 6:
+        exact_pct = int(round(exact_ratio * 100))
+        if int(tok_cmp["num_probes"]) >= 6 and (rel_err > 0.15 or (rel_err > 0.08 and exact_ratio < 0.60)):
             status = "fail"
             summary_zh = f"差分分词器指纹不匹配 (相对误差 {rel_err:.1%}, 完全吻合率仅 {exact_pct}%)，几乎可断定底层词表不同。"
             summary_en = f"Differential tokenizer mismatch (rel L1 error {rel_err:.1%}, exact match {exact_pct}%)."
@@ -959,8 +960,21 @@ def fuse_verification_verdict(
             or float(st_cmp["excess_jsd"]) > 0.10
         )
     )
-    tok_fail = bool(tok_cmp.get("available") and float(tok_cmp["rel_l1_error"]) > 0.15 and int(tok_cmp["num_probes"]) >= 6)
+    tok_fail = bool(
+        tok_cmp.get("available")
+        and int(tok_cmp["num_probes"]) >= 6
+        and (
+            float(tok_cmp["rel_l1_error"]) > 0.15
+            or (float(tok_cmp["rel_l1_error"]) > 0.08 and float(tok_cmp["exact_match_ratio"]) < 0.60)
+        )
+    )
     tok_warn = bool(tok_cmp.get("available") and float(tok_cmp["rel_l1_error"]) > 0.05)
+
+    anomalous_layers = sum(1 for layer in layers if layer.available and layer.status in ("warn", "fail"))
+    corroborated_spoof = bool(
+        anomalous_layers >= 3
+        or (protocol_dna.model_echo_mismatch and (tok_warn or st_warn or hard_lc_suspect))
+    )
 
     if protocol_dna.official_model_exists is False:
         verdict: Verdict = "FAKE_SPOOFED"
@@ -972,12 +986,21 @@ def fuse_verification_verdict(
         confidence = 20.0
         summary_zh = "证据不足：未能采集到有效的对比数据，请检查 API 地址、Key 或网络状态。"
         summary_en = "Inconclusive: insufficient probe data collected."
-    elif tok_fail or st_fail or hard_lc_severe or tail_severe:
+    elif tok_fail or st_fail or hard_lc_severe or tail_severe or corroborated_spoof:
         verdict = "FAKE_SPOOFED"
         if tok_fail and st_fail:
             confidence = min(99.0, 90.0 + (1.0 - composite_sim) * 9.0)
             summary_zh = "高度疑似假模型 / 偷换底层：单 Token 概率分布与分词器差分指纹双重不匹配！"
             summary_en = "Strongly likely spoofed: both single-token distribution and differential tokenizer failed."
+        elif corroborated_spoof and not (tok_fail or st_fail or hard_lc_severe or tail_severe):
+            confidence = round(min(96.0, 84.0 + (1.0 - composite_sim) * 20.0), 1)
+            leaked = protocol_dna.echoed_models[0] if (protocol_dna.model_echo_mismatch and protocol_dna.echoed_models) else ""
+            if leaked:
+                summary_zh = f"高度疑似假模型：多层取证交叉指向偷换底层，且响应头已泄露真实模型名为 `{leaked}`！"
+                summary_en = f"Strongly likely spoofed: multi-layer evidence corroborates substitution and echoed model leaked `{leaked}`."
+            else:
+                summary_zh = f"高度疑似假模型：{anomalous_layers} 层取证同时出现异常信号（交叉印证底层不一致）！"
+                summary_en = f"Strongly likely spoofed: {anomalous_layers} layers independently flagged anomalies."
         elif tail_severe and not (tok_fail or st_fail):
             confidence = round(min(94.0, 82.0 + (1.0 - composite_sim) * 14.0), 1)
             summary_zh = "高度疑似按比例掺假偷换：API-TAIL 温度对齐似然尾部与多后端抖动证实中转站混入了其他模型！"

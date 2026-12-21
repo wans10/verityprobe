@@ -84,3 +84,36 @@ async def test_verify_job_with_mock_route_and_sse():
         assert job.status_code == 200
         assert job.json()["status"] == "completed"
         assert job.json()["result"]["claimed_model"] == "sim-gpt-flagship"
+
+
+def test_history_api_persistence_export_and_delete(tmp_path, monkeypatch):
+    import modelprint.web.app as web_app
+
+    hist_file = tmp_path / "history.json"
+    monkeypatch.setattr(web_app, "HISTORY_FILE", hist_file)
+
+    with TestClient(app) as tc:
+        demo_res = tc.post("/api/demo", json={"scenario": "gpt_as_deepseek", "depth": "quick"})
+        assert demo_res.status_code == 200
+        report_id = demo_res.json()["report"]["report_id"]
+
+        hist = tc.get("/api/history")
+        assert hist.status_code == 200
+        items = hist.json()["items"]
+        assert len(items) == 1
+        assert items[0]["report_id"] == report_id
+        assert items[0]["verdict"] == "FAKE_SPOOFED"
+
+        detail = tc.get(f"/api/history/{report_id}")
+        assert detail.status_code == 200
+        assert detail.json()["report"]["report_id"] == report_id
+
+        md = tc.get(f"/api/history/{report_id}/export?format=markdown")
+        assert md.status_code == 200
+        assert "ModelPrint 鉴定报告" in md.text
+
+        dele = tc.delete(f"/api/history/{report_id}")
+        assert dele.status_code == 200
+        assert dele.json()["deleted"] is True
+
+        assert tc.get("/api/history").json()["items"] == []
