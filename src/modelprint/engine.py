@@ -9,12 +9,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from modelprint.config import FAMILY_LABELS, infer_family_from_model_name
+from modelprint.config import infer_family_from_model_name
 from modelprint.models import (
+    PROBE_PACK_VERSION,
     EndpointConfig,
     FingerprintProfile,
     HardProbeProfile,
     HardProbeResult,
+    IdentificationDecision,
     LayerScore,
     LLMResponse,
     ModelFamily,
@@ -40,6 +42,7 @@ from modelprint.probes.tokenizer import (
 from modelprint.providers import MOCK_PERSONAS, MockLLMBackend, UnifiedLLMClient
 from modelprint.registry import FingerprintRegistry
 from modelprint.stats import (
+    assess_identification,
     compare_hard_probe_profiles,
     compare_single_token_profiles,
     compare_stylometry_profiles,
@@ -48,6 +51,7 @@ from modelprint.stats import (
     compute_self_split_half_jsd,
     fuse_verification_verdict,
     rank_candidate_models,
+    select_references,
 )
 
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -62,8 +66,32 @@ def _slug(value: str) -> str:
     return "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in value).strip("_")
 
 
+def _sampling_differs(target: FingerprintProfile, reference: FingerprintProfile) -> bool:
+    """Only compare settings both profiles actually recorded."""
+    left, right = target.sampling_settings, reference.sampling_settings
+    return any(
+        left[key] != right[key] for key in ("supports_temperature", "reasoning_effort")
+        if key in left and key in right
+    )
+
+
+def _compare_layers(
+    target: FingerprintProfile, reference: FingerprintProfile
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Apply the same measurements and sample requirements in every verification mode."""
+    short = compare_single_token_profiles(target.single_token, reference.single_token)
+    tokenizer = compare_tokenizer_profiles(target.tokenizer, reference.tokenizer)
+    style = compare_stylometry_profiles(target.stylometry, reference.stylometry)
+    hard = compare_hard_probe_profiles(target.hard_probes, reference.hard_probes)
+    tail = (
+        compute_api_tail_audit(target.single_token, reference.single_token)
+        if short["sufficient_data"] else {"available": False}
+    )
+    return short, tokenizer, style, hard, tail
+
+
 class ModelPrintEngine:
-    """High-level async engine orchestrating the 3-layer fingerprinting pipeline."""
+    """Collect and compare fingerprints for verification and attribution."""
 
     def __init__(
         self,
@@ -87,8 +115,9 @@ class ModelPrintEngine:
         progress_cb: ProgressCallback | None = None,
         progress_offset: int = 0,
         progress_total_override: int | None = None,
+        tokenizer_only: bool = False,
     ) -> tuple[FingerprintProfile, dict[str, Any]]:
-        """Run Layer 1 (Single-Token), Layer 2 (Tokenizer), and Layer 3 (Behavioral) probes."""
+        """Collect short answers, usage, style and task results without querying identity."""
         t_start = time.perf_counter()
         st_probes, trials_per_probe = get_probes_for_depth(depth)
         tok_ids = list(TOKENIZER_PAYLOADS.keys())
@@ -96,8 +125,11 @@ class ModelPrintEngine:
         hard_probes = get_hard_probes_for_depth(depth)
 
         local_total = len(st_probes) * trials_per_probe + (1 + len(tok_ids)) + len(beh_probes) + len(hard_probes)
-        overall_total = progress_total_override or local_total
+        overall_total = progress_total_override or (1 + len(tok_ids) if tokenizer_only else local_total)
         done_count = progress_offset
+        if tokenizer_only:
+            st_probes, beh_probes, hard_probes = [], [], []
+            trials_per_probe = 0
 
         sem = asyncio.Semaphore(self.concurrency)
         all_responses: list[LLMResponse] = []
@@ -140,7 +172,7 @@ class ModelPrintEngine:
                     probe_kind="tokenizer",
                 )
             _record(resp)
-            tok_prompt_counts[key] = resp.prompt_tokens if not resp.raw_error else None
+            tok_prompt_counts[key] = resp.prompt_tokens if not resp.raw_error and (resp.prompt_tokens or 0) > 0 else None
             _emit(
                 progress_cb,
                 {
@@ -167,7 +199,7 @@ class ModelPrintEngine:
         tokenizer_profile = TokenizerProfile(
             baseline_prompt_tokens=baseline_pt,
             deltas=deltas,
-            available=baseline_pt is not None and len(deltas) >= 6,
+            available=baseline_pt is not None and len(deltas) >= 6 and len(set(deltas.values())) > 1,
         )
 
         # 2) Layer 3: Behavioral stylometry
@@ -184,7 +216,7 @@ class ModelPrintEngine:
                     probe_kind="behavioral",
                 )
             _record(resp)
-            if not resp.raw_error and resp.text:
+            if not resp.raw_error and resp.text.strip():
                 beh_outputs[probe_id] = resp.text
             _emit(
                 progress_cb,
@@ -221,7 +253,7 @@ class ModelPrintEngine:
                     probe_kind="hard",
                 )
             _record(resp)
-            if not resp.raw_error:
+            if not resp.raw_error and resp.text.strip():
                 hard_results[hp_id] = evaluate_hard_probe(
                     hp_id,
                     resp.text,
@@ -296,8 +328,10 @@ class ModelPrintEngine:
                 },
             )
 
-        st_tasks = [_run_st(p.probe_id, p.prompt) for p in st_probes for _ in range(trials_per_probe)]
-        await asyncio.gather(*st_tasks)
+        # Never have two identical short prompts in flight on one endpoint.
+        # A gateway may otherwise coalesce requests, inflating the sample size.
+        for _ in range(trials_per_probe):
+            await asyncio.gather(*(_run_st(p.probe_id, p.prompt) for p in st_probes))
 
         protocol_dna = extract_protocol_dna(
             all_responses,
@@ -321,10 +355,12 @@ class ModelPrintEngine:
             protocol_dna.mixed_backend_suspect = True
             protocol_dna.same_prompt_token_oscillations = oscillating_probes
             protocol_dna.red_flags.append(
-                f"检测到同题多后端抖动：{oscillating_probes} 个探针在完全相同的提示词下返回了不同的 prompt_tokens，强烈提示中转站正在按比例混合路由多个不同模型！"
+                f"疑似同题多后端抖动。{oscillating_probes} 道相同输入的 prompt_tokens 不稳定，请排查动态模板、计量规则或混合路由。"
             )
 
         inferred_family = family or infer_family_from_model_name(endpoint.model)
+        simulated = endpoint.provider == "mock" or endpoint.base_url.startswith("mock://")
+        settings = self.client.sampling_settings(endpoint)
         profile_id = f"{inferred_family}_{_slug(endpoint.model)}_{depth}"
         profile = FingerprintProfile(
             profile_id=profile_id,
@@ -339,12 +375,15 @@ class ModelPrintEngine:
             stylometry=stylometry_profile,
             hard_probes=hard_profile,
             protocol_dna=protocol_dna,
-            source="demo" if endpoint.provider == "mock" else "user",
+            source="demo" if simulated else "user",
+            sampling_settings=settings,
         )
 
         stats = {
             "total_calls": len(all_responses),
             "error_count": error_count,
+            "sampling_settings": settings,
+            "usable_answers": sum(sum(c.values()) for c in st_counts.values()),
             "empty_count": empty_count,
             "sample_errors": sample_errors,
             "prompt_tokens": total_prompt_tokens,
@@ -380,8 +419,13 @@ class ModelPrintEngine:
             official_models_set=official_models,
             progress_cb=progress_cb,
         )
+        quality = compare_single_token_profiles(profile.single_token, profile.single_token, n_permutations=1)
+        if not quality["sufficient_data"] or profile.protocol_dna.mixed_backend_suspect:
+            raise RuntimeError("参考样本不足或同题计数不稳定，已保留原指纹。请检查限流及模型设置。")
         profile.self_jsd_baseline = compute_self_split_half_jsd(profile.single_token)
         profile.notes = notes
+        if endpoint.api_key and len(endpoint.api_key) >= 8 and endpoint.api_key in profile.model_dump_json():
+            raise ValueError("指纹包含请求密钥，已取消保存。")
         out_path = self.registry.save_profile(profile, save_dir=save_dir)
         return profile, out_path
 
@@ -431,7 +475,7 @@ class ModelPrintEngine:
         depth: ScanDepth = "standard",
         progress_cb: ProgressCallback | None = None,
     ) -> VerificationReport:
-        """Phase 1 flagship feature: live dual-blind comparison against an official API key."""
+        """Compare a relay to the explicitly selected, independently called reference."""
         t0 = time.perf_counter()
         st_probes, trials = get_probes_for_depth(depth)
         hard_probes = get_hard_probes_for_depth(depth)
@@ -441,31 +485,23 @@ class ModelPrintEngine:
         _emit(progress_cb, {"stage": "preflight", "done": 0, "total": total_calls, "message": "正在校验官方模型列表并预检双端连通性..."})
         official_models = await self.client.list_models(official_endpoint)
 
-        official_exists = (
-            official_models is None
-            or official_endpoint.model.strip().lower() in {m.lower() for m in official_models}
+        # /models is account-scoped and may be paginated or omit aliases. The
+        # reference name is independent of the relay's advertised routing alias.
+        listed = (
+            official_endpoint.model.strip().casefold() in {m.casefold() for m in official_models}
+            if official_models is not None else None
         )
-
-        # Fail-fast 1-call preflight on both endpoints before burning 398 requests!
-        if official_exists:
-            target_pf, official_pf = await asyncio.gather(
-                self.client.preflight(target_endpoint),
-                self.client.preflight(official_endpoint),
-            )
-            pf_diagnostics: dict[str, Any] = {"target": target_pf, "official": official_pf}
-        else:
-            target_pf = await self.client.preflight(target_endpoint)
-            official_pf = None
-            pf_diagnostics = {"target": target_pf}
-
+        self.client.configure_alias(target_endpoint, official_endpoint)
+        target_pf, official_pf = await asyncio.gather(
+            self.client.preflight(target_endpoint), self.client.preflight(official_endpoint)
+        )
+        pf_diagnostics = {"target": target_pf, "official": official_pf}
         pf_flags: list[str] = []
         if not target_pf["ok"]:
             pf_flags.append(f"中转站预检失败：{target_pf['error']}")
-        if official_pf is not None and not official_pf["ok"]:
+        if not official_pf["ok"]:
             pf_flags.append(f"官方对照预检失败（{official_endpoint.model}）：{official_pf['error']}")
-
-        # If either endpoint fails preflight when we need it, abort immediately with exact diagnostics
-        if pf_flags and (official_exists or not target_pf["ok"]):
+        if pf_flags:
             return self._preflight_abort_report(
                 mode="live_ab",
                 claimed_model=target_endpoint.model,
@@ -476,79 +512,62 @@ class ModelPrintEngine:
                 duration_s=time.perf_counter() - t0,
             )
 
-        # Probe target and official concurrently (true dual-blind run!)
-        target_task = self.collect_fingerprint(
-            target_endpoint,
-            depth=depth,
-            label="中转站",
-            official_models_set=official_models,
-            progress_cb=progress_cb,
-            progress_offset=0,
-            progress_total_override=total_calls,
+        # The two sides can progress at very different rates. Count actual
+        # completed calls for a monotonic progress display.
+        completed = 0
+
+        def on_probe(event: dict[str, Any]) -> None:
+            nonlocal completed
+            completed += 1
+            _emit(progress_cb, {**event, "done": completed, "total": total_calls})
+
+        (target_fp, t_stats), (official_fp, o_stats) = await asyncio.gather(
+            self.collect_fingerprint(
+                target_endpoint, depth=depth, label="中转站", progress_cb=on_probe,
+            ),
+            self.collect_fingerprint(
+                official_endpoint, depth=depth, label="官方对照",
+                official_models_set=official_models, progress_cb=on_probe,
+            ),
         )
-        if official_exists:
-            official_task = self.collect_fingerprint(
-                official_endpoint,
-                depth=depth,
-                label="官方对照",
-                official_models_set=official_models,
-                progress_cb=progress_cb,
-                progress_offset=per_side_calls,
-                progress_total_override=total_calls,
-            )
-            (target_fp, t_stats), (official_fp, o_stats) = await asyncio.gather(target_task, official_task)
-            st_cmp = compare_single_token_profiles(target_fp.single_token, official_fp.single_token, is_live_ab=True)
-            tok_cmp = compare_tokenizer_profiles(target_fp.tokenizer, official_fp.tokenizer)
-            style_cmp = compare_stylometry_profiles(target_fp.stylometry, official_fp.stylometry)
-            hard_cmp = compare_hard_probe_profiles(target_fp.hard_probes, official_fp.hard_probes)
-            api_tail_cmp = compute_api_tail_audit(target_fp.single_token, official_fp.single_token)
-            ref_info = {
-                "type": "live_official",
-                "model_id": official_fp.model_id,
-                "family": official_fp.family,
-                "base_url": official_endpoint.safe_url(),
-            }
-            pf_diagnostics["target"] = {**target_pf, "sample_errors": t_stats["sample_errors"], "error_count": t_stats["error_count"], "empty_count": t_stats["empty_count"]}
-            pf_diagnostics["official"] = {**(official_pf or {}), "sample_errors": o_stats["sample_errors"], "error_count": o_stats["error_count"], "empty_count": o_stats["empty_count"]}
-            probe_stats = {
-                "total_calls": t_stats["total_calls"] + o_stats["total_calls"],
-                "error_count": t_stats["error_count"] + o_stats["error_count"],
-                "empty_count": t_stats["empty_count"] + o_stats["empty_count"],
-                "prompt_tokens": t_stats["prompt_tokens"] + o_stats["prompt_tokens"],
-                "completion_tokens": t_stats["completion_tokens"] + o_stats["completion_tokens"],
-                "duration_s": round(time.perf_counter() - t0, 2),
-                "depth": depth,
-                "target": t_stats,
-                "official": o_stats,
-                "diagnostics": pf_diagnostics,
-            }
-        else:
-            target_fp, t_stats = await target_task
-            st_cmp = {"available": False, "per_probe": []}
-            tok_cmp = {"available": False, "comparisons": []}
-            style_cmp = {"available": False}
-            hard_cmp = {"available": False, "per_task": []}
-            api_tail_cmp = {"available": False}
-            ref_info = {
-                "type": "official_model_list",
-                "model_id": official_endpoint.model,
-                "base_url": official_endpoint.safe_url(),
-                "official_model_count": len(official_models or set()),
-            }
-            pf_diagnostics["target"] = {**target_pf, "sample_errors": t_stats["sample_errors"], "error_count": t_stats["error_count"], "empty_count": t_stats["empty_count"]}
-            probe_stats = {
-                **t_stats,
-                "duration_s": round(time.perf_counter() - t0, 2),
-                "depth": depth,
-                "diagnostics": pf_diagnostics,
-            }
+        st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, official_fp)
+        ref_info = {
+            "type": "live_official",
+            "model_id": official_fp.model_id,
+            "family": official_fp.family,
+            "base_url": official_endpoint.safe_url(),
+            "listed_for_account": listed,
+        }
+        for side, stats in (("target", t_stats), ("official", o_stats)):
+            pf_diagnostics[side].update(stats["sampling_settings"])
+            pf_diagnostics[side].update({
+                key: stats[key] for key in ("sample_errors", "total_calls", "error_count", "empty_count")
+            })
+        probe_stats = {
+            **{key: t_stats[key] + o_stats[key] for key in (
+                "total_calls", "error_count", "empty_count", "prompt_tokens", "completion_tokens",
+            )},
+            "duration_s": round(time.perf_counter() - t0, 2),
+            "depth": depth,
+            "target": t_stats,
+            "official": o_stats,
+            "diagnostics": pf_diagnostics,
+        }
 
         verdict, confidence, comp_sim, layers, red_flags, summary_zh, summary_en = fuse_verification_verdict(
-            st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp
+            st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp,
+            sampling_mismatch=_sampling_differs(target_fp, official_fp),
         )
         if t_stats["sample_errors"]:
             red_flags.append(f"中转站部分探针失败（{t_stats['error_count']} 次）：{t_stats['sample_errors'][0]}")
-        if official_exists and o_stats["sample_errors"]:
+        if listed is False:
+            red_flags.append(f"官方账号的列表未列出 `{official_fp.model_id}`，但直连预检成功。不能据此断定模型不存在。")
+        if official_fp.protocol_dna.mixed_backend_suspect:
+            verdict, confidence = "INCONCLUSIVE", 0.0
+            summary_zh = "官方基准的同题计数不稳定，本次对照无法判定。"
+            summary_en = "Reference token counts are unstable. Repeat the comparison."
+            red_flags.append(summary_zh)
+        if o_stats["sample_errors"]:
             red_flags.append(f"官方对照部分探针失败（{o_stats['error_count']} 次）：{o_stats['sample_errors'][0]}")
 
         # Also attempt Phase 2/3 identification against any enrolled fingerprints in registry
@@ -567,6 +586,9 @@ class ModelPrintEngine:
             red_flags=red_flags,
             summary_zh=summary_zh,
             summary_en=summary_en,
+            identification=assess_identification(
+                closest_models, mixed_backend=target_fp.protocol_dna.mixed_backend_suspect
+            ) if candidates else None,
             closest_families=closest_families[:5],
             closest_models=closest_models[:5],
             probe_stats=probe_stats,
@@ -587,15 +609,52 @@ class ModelPrintEngine:
         candidate_profiles: list[FingerprintProfile] | None = None,
         mode_label: str = "registry",
     ) -> VerificationReport:
-        """Verify target against enrolled registry fingerprint (plus local tiktoken fallback)."""
+        """Verify against an exact enrolled ID, or run identity attribution alone."""
         claimed = claimed_model or target_endpoint.model
         t0 = time.perf_counter()
+        identify_only = mode_label == "identify"
+        candidates = select_references(
+            candidate_profiles if candidate_profiles is not None else self.registry.list_profiles(),
+            probe_pack_version=PROBE_PACK_VERSION,
+            simulated=target_endpoint.provider == "mock" or target_endpoint.base_url.startswith("mock://"),
+        )
+        exact = [p for p in candidates if p.model_id.strip().casefold() == claimed.strip().casefold()]
+        ref = exact[0] if len(exact) == 1 and not identify_only else None
+        local_tok = None
+        if not identify_only and ref is None and infer_family_from_model_name(claimed) == "openai":
+            local_tok = compute_local_tiktoken_profile("o200k_base", allow_download=False)
+
+        families = {p.family for p in candidates if p.family != "unknown"}
+        if ref is None and local_tok is None and len(families) < 2:
+            # With no baseline and no alternatives, querying a paid endpoint cannot help.
+            decision = IdentificationDecision(
+                reason="single_family" if families else "empty_registry",
+                summary_zh=(
+                    "仅有一个可比较家族，请先补充其他家族的基准指纹。"
+                    if families else "没有可用的参考指纹，请先采集官方基准或使用实时对照。"
+                ) + "本次未调用目标接口。",
+                summary_en=(
+                    "Enroll another family for comparison." if families
+                    else "No compatible references. Enroll a baseline or use live A/B."
+                ) + " No target requests were sent.",
+            )
+            return VerificationReport(
+                report_id=f"rep_{uuid.uuid4().hex[:10]}", mode=mode_label,
+                claimed_model=target_endpoint.model, target_base_url=target_endpoint.safe_url(),
+                verdict="INCONCLUSIVE", confidence=0.0, composite_similarity=0.0,
+                summary_zh=decision.summary_zh, summary_en=decision.summary_en,
+                identification=decision,
+                probe_stats={"total_calls": 0, "depth": depth, "duration_s": 0.0},
+                reference_info={"type": "identify" if identify_only else "none", "candidates_compared": 0},
+            )
+        if ref and ref.model_id != target_endpoint.model:
+            self.client.configure_alias(target_endpoint, ref)
         _emit(progress_cb, {"stage": "preflight", "done": 0, "total": 100, "message": "正在预检目标接口连通性..."})
         target_pf = await self.client.preflight(target_endpoint)
         if not target_pf["ok"]:
             return self._preflight_abort_report(
                 mode=mode_label,
-                claimed_model=claimed,
+                claimed_model=target_endpoint.model,
                 target_endpoint=target_endpoint,
                 depth=depth,
                 diagnostics={"target": target_pf},
@@ -604,105 +663,58 @@ class ModelPrintEngine:
             )
 
         target_fp, t_stats = await self.collect_fingerprint(
-            target_endpoint,
-            depth=depth,
-            label="目标接口",
-            progress_cb=progress_cb,
+            target_endpoint, depth=depth, label="目标接口", progress_cb=progress_cb,
+            tokenizer_only=ref is None and len(families) < 2,
         )
-        candidates = candidate_profiles if candidate_profiles is not None else self.registry.list_profiles()
-
-        ref_profile: FingerprintProfile | None = None
-        claimed_lower = claimed.strip().lower()
-        for p in candidates:
-            if p.model_id.lower() == claimed_lower:
-                ref_profile = p
-                break
-
         closest_families, closest_models = rank_candidate_models(target_fp, candidates)
-
-        hard_cmp: dict[str, Any] = {"available": False, "per_task": []}
-        api_tail_cmp: dict[str, Any] = {"available": False}
-        if ref_profile is not None:
-            st_cmp = compare_single_token_profiles(target_fp.single_token, ref_profile.single_token)
-            tok_cmp = compare_tokenizer_profiles(target_fp.tokenizer, ref_profile.tokenizer)
-            style_cmp = compare_stylometry_profiles(target_fp.stylometry, ref_profile.stylometry)
-            hard_cmp = compare_hard_probe_profiles(target_fp.hard_probes, ref_profile.hard_probes)
-            api_tail_cmp = compute_api_tail_audit(target_fp.single_token, ref_profile.single_token)
+        decision = assess_identification(
+            closest_models, mixed_backend=target_fp.protocol_dna.mixed_backend_suspect
+        )
+        layers: list[LayerScore] = []
+        st_cmp: dict[str, Any] = {}
+        tok_cmp: dict[str, Any] = {}
+        hard_cmp: dict[str, Any] = {}
+        api_tail_cmp: dict[str, Any] = {}
+        red_flags = list(target_fp.protocol_dna.red_flags)
+        verdict, confidence, comp_sim = "INCONCLUSIVE", 0.0, 0.0
+        ref_info: dict[str, Any] = {"type": "none", "candidates_compared": len(closest_models)}
+        if identify_only:
+            # Identification does not test any authenticity claim.
+            summary_zh, summary_en = decision.summary_zh, decision.summary_en
+            comp_sim = closest_models[0].composite_similarity if closest_models else 0.0
+            ref_info["type"] = "identify"
+        elif ref is not None:
+            st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, ref)
             verdict, confidence, comp_sim, layers, red_flags, summary_zh, summary_en = fuse_verification_verdict(
-                st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp
+                st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp,
+                sampling_mismatch=_sampling_differs(target_fp, ref),
             )
-            ref_info = {
-                "type": "registry",
-                "profile_id": ref_profile.profile_id,
-                "model_id": ref_profile.model_id,
-                "family": ref_profile.family,
-                "display_name": ref_profile.display_name,
-            }
+            ref_info.update({
+                "type": "registry", "profile_id": ref.profile_id, "model_id": ref.model_id,
+                "family": ref.family, "display_name": ref.display_name, "created_at": ref.created_at,
+                "source": ref.source, "probe_pack_version": ref.probe_pack_version,
+                "sampling_settings": ref.sampling_settings,
+            })
         else:
-            # No exact enrolled profile: check local tiktoken for OpenAI claims & run family identification
-            inferred_fam = infer_family_from_model_name(claimed)
-            tok_cmp = {"available": False, "comparisons": []}
-            local_tok_used = False
-            if inferred_fam == "openai" and target_fp.tokenizer.available:
-                local_tok = compute_local_tiktoken_profile("o200k_base", allow_download=False)
-                if local_tok is not None:
-                    tok_cmp = compare_tokenizer_profiles(target_fp.tokenizer, local_tok)
-                    local_tok_used = True
-
-            red_flags = list(target_fp.protocol_dna.red_flags)
-            layers: list[LayerScore] = []
-            if local_tok_used:
-                rel_err = float(tok_cmp["rel_l1_error"])
-                sim = float(tok_cmp["similarity"])
-                tok_fail = rel_err > 0.15
-                layers.append(
-                    LayerScore(
-                        name="tokenizer",
-                        available=True,
-                        score=sim,
-                        distance=round(1.0 - sim, 4),
-                        weight=1.0,
-                        status="fail" if tok_fail else "pass",
-                        summary_zh=(
-                            f"与 OpenAI 官方 o200k_base 本地词表差分不匹配 (相对误差 {rel_err:.1%})。"
-                            if tok_fail
-                            else f"与 OpenAI 官方 o200k_base 本地词表差分吻合 (相对误差 {rel_err:.1%})。"
-                        ),
-                        summary_en=(
-                            f"Mismatch vs local OpenAI o200k_base tokenizer (rel error {rel_err:.1%})."
-                            if tok_fail
-                            else f"Matches local OpenAI o200k_base tokenizer (rel error {rel_err:.1%})."
-                        ),
+            summary_zh = f"缺少 `{claimed}` 的唯一匹配基准，无法核验该声明。请指定官方模型做实时对照。"
+            summary_en = f"No unique reference for `{claimed}`. Use a live comparison."
+            if local_tok is not None:
+                tok_cmp = compare_tokenizer_profiles(target_fp.tokenizer, local_tok)
+                if tok_cmp["available"]:
+                    comp_sim = tok_cmp["similarity"]
+                    layers.append(LayerScore(
+                        name="tokenizer", score=comp_sim, distance=tok_cmp["distance"], weight=1.0,
+                        status="warn" if tok_cmp["rel_l1_error"] > 0.05 else "pass",
+                        summary_zh="仅比较本地 o200k_base 计数，分词器差异无法单独核验身份。",
+                        summary_en="Local o200k_base comparison only. Counts alone cannot verify identity.",
                         details={k: v for k, v in tok_cmp.items() if k != "comparisons"},
-                    )
-                )
-                if tok_fail:
-                    verdict = "FAKE_SPOOFED"
-                    confidence = round(min(96.0, 82.0 + rel_err * 30.0), 1)
-                    comp_sim = sim
-                    summary_zh = f"高度疑似假模型：宣称 OpenAI 模型 `{claimed}`，但词表差分指纹与 o200k_base 明显不符。"
-                    summary_en = f"Likely spoofed: claimed OpenAI `{claimed}` mismatches local o200k_base tokenizer."
-                    red_flags.append(summary_zh)
-                else:
-                    verdict = "INCONCLUSIVE"
-                    confidence = 55.0
-                    comp_sim = sim
-                    summary_zh = f"本地指纹库暂无 `{claimed}` 的完整官方样本，但词表与 OpenAI o200k_base 一致。建议填写官Key进行实时双盲对照。"
-                    summary_en = f"No enrolled profile for `{claimed}`, though tokenizer matches o200k_base. Use live official key comparison for full verification."
-            else:
-                verdict = "INCONCLUSIVE"
-                confidence = 30.0
-                comp_sim = 0.5
-                summary_zh = f"本地指纹库中尚无 `{claimed}` 的官方基准指纹。请先在“官Key指纹采集”中录入，或启用“官Key实时双盲对照”。"
-                summary_en = f"No official reference fingerprint found for `{claimed}`. Enroll it first or run live A/B comparison."
-
-            st_cmp = {"available": False, "per_probe": []}
-            ref_info = {"type": "none", "note": f"No enrolled profile for {claimed}"}
+                    ))
+                    ref_info["type"] = "local_tokenizer"
 
         return VerificationReport(
             report_id=f"rep_{uuid.uuid4().hex[:10]}",
             mode=mode_label,  # type: ignore[arg-type]
-            claimed_model=claimed,
+            claimed_model=target_endpoint.model,
             target_base_url=target_endpoint.safe_url(),
             verdict=verdict,
             confidence=confidence,
@@ -711,14 +723,16 @@ class ModelPrintEngine:
             red_flags=red_flags,
             summary_zh=summary_zh,
             summary_en=summary_en,
-            closest_families=closest_families[:5],
-            closest_models=closest_models[:5],
+            identification=decision if closest_models or identify_only else None,
+            closest_families=closest_families[:6],
+            closest_models=closest_models[:6],
             probe_stats={
                 **t_stats,
                 "depth": depth,
                 "diagnostics": {
                     "target": {
                         **target_pf,
+                        **t_stats["sampling_settings"],
                         "sample_errors": t_stats["sample_errors"],
                         "error_count": t_stats["error_count"],
                         "empty_count": t_stats["empty_count"],
@@ -740,86 +754,10 @@ class ModelPrintEngine:
         progress_cb: ProgressCallback | None = None,
         candidate_profiles: list[FingerprintProfile] | None = None,
     ) -> VerificationReport:
-        """Stage 2 + Stage 3: identify the most likely model family and exact model ID."""
-        t0 = time.perf_counter()
-        _emit(progress_cb, {"stage": "preflight", "done": 0, "total": 100, "message": "正在预检未知接口连通性..."})
-        target_pf = await self.client.preflight(target_endpoint)
-        if not target_pf["ok"]:
-            return self._preflight_abort_report(
-                mode="identify",
-                claimed_model=target_endpoint.model,
-                target_endpoint=target_endpoint,
-                depth=depth,
-                diagnostics={"target": target_pf},
-                red_flags=[f"目标接口预检失败：{target_pf['error']}"],
-                duration_s=time.perf_counter() - t0,
-            )
-
-        target_fp, t_stats = await self.collect_fingerprint(
-            target_endpoint,
-            depth=depth,
-            label="未知接口",
-            progress_cb=progress_cb,
-        )
-        candidates = candidate_profiles if candidate_profiles is not None else self.registry.list_profiles()
-        closest_families, closest_models = rank_candidate_models(target_fp, candidates)
-
-        if closest_models:
-            top = closest_models[0]
-            fam_label = FAMILY_LABELS.get(top.family, {"zh": top.family, "en": top.family})
-            summary_zh = (
-                f"最有可能的家族是 {fam_label['zh']}（置信度 {top.posterior_prob:.1%}），"
-                f"最接近的具体模型 ID 为 `{top.model_id}`（综合相似度 {top.composite_similarity:.1%}）。"
-            )
-            summary_en = (
-                f"Top family: {fam_label['en']} ({top.posterior_prob:.1%}); "
-                f"closest model ID: `{top.model_id}` (similarity {top.composite_similarity:.1%})."
-            )
-            confidence = round(top.posterior_prob * 100.0, 1)
-            comp_sim = top.composite_similarity
-            verdict = "VERIFIED_GENUINE" if top.composite_similarity >= 0.72 else "INCONCLUSIVE"
-            ref_info: dict[str, Any] = {
-                "type": "identify",
-                "candidates_compared": len(candidates),
-                "top_model_id": top.model_id,
-            }
-        else:
-            summary_zh = "本地指纹库为空，无法进行溯源匹配。请先使用官Key采集至少 2 个官方模型指纹。"
-            summary_en = "Registry is empty. Enroll official model fingerprints first to enable identification."
-            confidence = 0.0
-            comp_sim = 0.0
-            verdict = "INCONCLUSIVE"
-            ref_info = {"type": "identify", "candidates_compared": 0}
-
-        return VerificationReport(
-            report_id=f"id_{uuid.uuid4().hex[:10]}",
-            mode="identify",
-            claimed_model=target_endpoint.model,
-            target_base_url=target_endpoint.safe_url(),
-            verdict=verdict,
-            confidence=confidence,
-            composite_similarity=comp_sim,
-            layers=[],
-            red_flags=target_fp.protocol_dna.red_flags,
-            summary_zh=summary_zh,
-            summary_en=summary_en,
-            closest_families=closest_families[:6],
-            closest_models=closest_models[:6],
-            probe_stats={
-                **t_stats,
-                "depth": depth,
-                "diagnostics": {
-                    "target": {
-                        **target_pf,
-                        "sample_errors": t_stats["sample_errors"],
-                        "error_count": t_stats["error_count"],
-                        "empty_count": t_stats["empty_count"],
-                    }
-                },
-            },
-            per_probe_jsd=[],
-            tokenizer_comparison=[],
-            reference_info=ref_info,
+        """Rank enrolled references and explicitly abstain on ambiguous identity."""
+        return await self.verify_against_registry(
+            target_endpoint, depth=depth, progress_cb=progress_cb,
+            candidate_profiles=candidate_profiles, mode_label="identify",
         )
 
     async def build_demo_candidates(self, depth: ScanDepth = "standard") -> list[FingerprintProfile]:
@@ -895,19 +833,7 @@ class ModelPrintEngine:
         )
         ref_fp = next(p for p in candidates if p.model_id == ref_model_id)
 
-        st_cmp = compare_single_token_profiles(target_fp.single_token, ref_fp.single_token)
-        tok_cmp = compare_tokenizer_profiles(target_fp.tokenizer, ref_fp.tokenizer)
-        style_cmp = compare_stylometry_profiles(target_fp.stylometry, ref_fp.stylometry)
-        hard_cmp = compare_hard_probe_profiles(target_fp.hard_probes, ref_fp.hard_probes)
-        api_tail_cmp = compute_api_tail_audit(target_fp.single_token, ref_fp.single_token)
-        # In spoof demos where claimed name differs from echoed, annotate clear demo protocol flag
-        if scenario in ("gpt_as_deepseek", "partial_spoof_25pct"):
-            target_fp.protocol_dna.model_echo_mismatch = False
-        elif scenario == "claude_as_kimi":
-            target_fp.protocol_dna.red_flags.append(
-                "模拟检测：宣称为 Claude 模型但响应 ID 前缀为 OpenAI/兼容格式 (`chatcmpl-kimi-`)。"
-            )
-
+        st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, ref_fp)
         verdict, confidence, comp_sim, layers, red_flags, summary_zh, summary_en = fuse_verification_verdict(
             st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp
         )
@@ -925,6 +851,9 @@ class ModelPrintEngine:
             red_flags=red_flags,
             summary_zh=f"[模拟演示] {summary_zh}",
             summary_en=f"[Demo Simulation] {summary_en}",
+            identification=assess_identification(
+                closest_models, mixed_backend=target_fp.protocol_dna.mixed_backend_suspect
+            ) if candidates else None,
             closest_families=closest_families[:5],
             closest_models=closest_models[:5],
             probe_stats={**t_stats, "depth": depth, "note": note},

@@ -16,6 +16,9 @@ _SAFE_SLUG = re.compile(r"[^a-zA-Z0-9._-]+")
 
 def _compute_profile_sha256(profile: FingerprintProfile) -> str:
     payload = profile.model_dump(exclude={"content_sha256"})
+    # Older v1.0 fingerprints predate capture of negotiated parameters.
+    if not profile.sampling_settings:
+        payload.pop("sampling_settings")
     canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -47,8 +50,15 @@ class FingerprintRegistry:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 profile = FingerprintProfile.model_validate(data)
-                if not profile.source:
+                if profile.content_sha256 and profile.content_sha256 != _compute_profile_sha256(profile):
+                    continue
+                if default_source == "official" and (
+                    not profile.content_sha256 or profile.source == "demo" or profile.provider == "mock"
+                ):
+                    continue
+                if profile.source != "demo" and profile.source != default_source:
                     profile.source = default_source  # type: ignore[assignment]
+                    profile.content_sha256 = _compute_profile_sha256(profile)
                 results.append(profile)
             except Exception:  # noqa: BLE001
                 continue
@@ -60,7 +70,7 @@ class FingerprintRegistry:
             items[p.profile_id] = p
         if include_user:
             for p in self._scan_dir(self.user_dir, "user"):
-                items[p.profile_id] = p
+                items.setdefault(p.profile_id, p)
         return sorted(items.values(), key=lambda x: (x.family, x.model_id, x.created_at))
 
     def get_profile(self, profile_id: str) -> FingerprintProfile | None:
@@ -76,12 +86,6 @@ class FingerprintRegistry:
         exact = [p for p in profiles if p.model_id.lower() == target]
         if exact:
             return sorted(exact, key=lambda x: x.created_at, reverse=True)[0]
-        # Prefix match fallback (e.g., gpt-4o matches gpt-4o-2024-11-20)
-        partial = [
-            p for p in profiles if p.model_id.lower().startswith(target) or target.startswith(p.model_id.lower())
-        ]
-        if partial:
-            return sorted(partial, key=lambda x: x.created_at, reverse=True)[0]
         return None
 
     def save_profile(

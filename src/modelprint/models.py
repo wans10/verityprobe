@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any, Literal
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field, field_serializer
 
@@ -32,6 +33,7 @@ Verdict = Literal[
 ]
 
 ScanDepth = Literal["quick", "standard", "deep"]
+PROBE_PACK_VERSION = "1.0"
 
 
 def utc_now_iso() -> str:
@@ -57,7 +59,9 @@ class EndpointConfig(BaseModel):
         return f"{value[:3]}...{value[-4:]}"
 
     def safe_url(self) -> str:
-        return self.base_url.rstrip("/")
+        """Strip URL credentials, query strings and fragments before reporting."""
+        url = urlsplit(self.base_url)
+        return urlunsplit((url.scheme, url.netloc.rsplit("@", 1)[-1], url.path.rstrip("/"), "", ""))
 
 
 class LLMResponse(BaseModel):
@@ -138,7 +142,7 @@ class FingerprintProfile(BaseModel):
     model_id: str
     display_name: str
     created_at: str = Field(default_factory=utc_now_iso)
-    probe_pack_version: str = "1.0"
+    probe_pack_version: str = PROBE_PACK_VERSION
     depth: ScanDepth = "standard"
     single_token: dict[str, SingleTokenDistribution] = Field(default_factory=dict)
     self_jsd_baseline: dict[str, float] = Field(default_factory=dict)
@@ -146,6 +150,7 @@ class FingerprintProfile(BaseModel):
     stylometry: StylometryProfile = Field(default_factory=StylometryProfile)
     hard_probes: HardProbeProfile = Field(default_factory=HardProbeProfile)
     protocol_dna: ProtocolDNA = Field(default_factory=ProtocolDNA)
+    sampling_settings: dict[str, Any] = Field(default_factory=dict)
     content_sha256: str = ""
     source: Literal["official", "user", "demo"] = "user"
     notes: str = ""
@@ -168,11 +173,32 @@ class IdentificationMatch(BaseModel):
     family: ModelFamily
     model_id: str
     display_name: str
-    posterior_prob: float
+    # Legacy field for saved reports. A relative ranking weight is not a posterior.
+    posterior_prob: float | None = None
     composite_similarity: float
     jsd_distance: float
     tokenizer_distance: float | None = None
     stylometry_distance: float | None = None
+    shared_probes: int = 0
+    paired_answers: int = 0
+    permutation_p: float | None = None
+    sufficient_data: bool = False
+    compatible: bool = False
+
+
+class IdentificationDecision(BaseModel):
+    """Only assign labels when the data distinguish the available alternatives."""
+
+    level: Literal["unknown", "family", "model_candidate"] = "unknown"
+    family: ModelFamily = "unknown"
+    model_id: str | None = None
+    reason: str = ""
+    summary_zh: str = ""
+    summary_en: str = ""
+    compared_families: int = 0
+    compared_models: int = 0
+    family_margin: float | None = None
+    model_margin: float | None = None
 
 
 class VerificationReport(BaseModel):
@@ -182,7 +208,8 @@ class VerificationReport(BaseModel):
     claimed_model: str
     target_base_url: str
     verdict: Verdict
-    confidence: float  # 0..100
+    confidence: float  # Legacy heuristic score (0..100), not a probability.
+    confidence_calibrated: bool = False
     composite_similarity: float  # 0..1
     layers: list[LayerScore] = Field(default_factory=list)
     red_flags: list[str] = Field(default_factory=list)
@@ -190,6 +217,7 @@ class VerificationReport(BaseModel):
     summary_en: str = ""
     closest_families: list[dict[str, Any]] = Field(default_factory=list)
     closest_models: list[IdentificationMatch] = Field(default_factory=list)
+    identification: IdentificationDecision | None = None
     probe_stats: dict[str, Any] = Field(default_factory=dict)
     per_probe_jsd: list[dict[str, Any]] = Field(default_factory=list)
     tokenizer_comparison: list[dict[str, Any]] = Field(default_factory=list)

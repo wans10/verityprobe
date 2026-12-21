@@ -168,6 +168,9 @@ def extract_stylometry_features(outputs: dict[str, str]) -> dict[str, float]:
 def _extract_id_prefix(response_id: str) -> str:
     if not response_id:
         return ""
+    # Preserve known provider markers, never include arbitrary request identifiers.
+    if response_id.startswith("chatcmpl-kimi-"):
+        return "chatcmpl-kimi-"
     for sep in ("-", "_"):
         if sep in response_id:
             parts = response_id.split(sep)
@@ -211,13 +214,15 @@ def extract_protocol_dna(
 
     claimed_norm = claimed_model.strip().lower()
     echo_mismatch = False
-    for em in echoed_models:
+    for em in sorted(echoed_models):
         em_norm = em.strip().lower()
         # Allow dated snapshots like gpt-4o-2024-11-20 matching gpt-4o
-        if em_norm != claimed_norm and not em_norm.startswith(claimed_norm) and not claimed_norm.startswith(em_norm):
+        if em_norm != claimed_norm and not re.fullmatch(
+            re.escape(claimed_norm) + r"-\d{4}-?\d{2}-?\d{2}", em_norm
+        ):
             echo_mismatch = True
             red_flags.append(
-                f"响应头返回的模型名 `{em}` 与宣称的 `{claimed_model}` 不一致 / Echoed model `{em}` mismatches claimed `{claimed_model}`"
+                f"响应中的模型名 `{em}` 与请求 `{claimed_model}` 不同，可能使用了别名。 / Response model differs from request, possibly an alias."
             )
 
     official_exists: bool | None = None
@@ -226,14 +231,15 @@ def extract_protocol_dna(
         official_exists = claimed_norm in lower_official
         if not official_exists:
             red_flags.append(
-                f"宣称的模型 ID `{claimed_model}` 在官方模型列表中不存在 / Claimed model `{claimed_model}` does not exist in official API model list"
+                f"当前账号的模型列表未列出 `{claimed_model}`，不能据此断定模型不存在。 / ID absent from this account's list, which may be incomplete."
             )
 
     # Check suspicious prefix contradictions
-    if claimed_norm.startswith("claude") and any(p in id_prefixes for p in ("chatcmpl-",)):
-        red_flags.append(
-            "宣称为 Claude 模型但响应 ID 前缀为 OpenAI/兼容格式 (`chatcmpl-`) / Claude claim returned `chatcmpl-` ID prefix"
-        )
+    for prefix in sorted(id_prefixes):
+        if claimed_norm.startswith("claude") and prefix.startswith("chatcmpl-"):
+            red_flags.append(
+                f"响应 ID 使用 OpenAI 兼容格式 (`{prefix}`)，可能经过协议转换。 / An OpenAI-compatible ID may reflect protocol conversion."
+            )
 
     avg_latency = round(sum(latencies) / len(latencies), 1) if latencies else None
     avg_ttft = round(sum(ttfts) / len(ttfts), 1) if ttfts else None

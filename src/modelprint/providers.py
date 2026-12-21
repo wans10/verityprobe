@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 import httpx
 
-from modelprint.models import EndpointConfig, LLMResponse, ModelFamily
+from modelprint.models import EndpointConfig, FingerprintProfile, LLMResponse, ModelFamily
 from modelprint.probes.tokenizer import BASELINE_PROMPT
 
 # ---------------------------------------------------------------------------
@@ -414,7 +414,7 @@ class MockLLMBackend:
     """Deterministic local LLM simulator for automated tests and Demo Mode."""
 
     def __init__(self, seed: int = 2026) -> None:
-        self._counter = 0
+        self._counts: dict[tuple[str, str, str, str], int] = {}
         self._seed = seed
 
     def _resolve_route(self, endpoint: EndpointConfig) -> tuple[str, str, int]:
@@ -441,11 +441,14 @@ class MockLLMBackend:
     ) -> LLMResponse:
         # Yield briefly so async progress streams look realistic without slowing tests
         await asyncio.sleep(0)
-        self._counter += 1
+        # Per-prompt random streams keep offline samples reproducible across
+        # different concurrency, interleaving, scan depths and registry order.
+        stream = (endpoint.base_url, endpoint.model, probe_kind, probe_id)
+        self._counts[stream] = self._counts.get(stream, 0) + 1
         persona_id, echoed_model, overhead = self._resolve_route(endpoint)
         persona = MOCK_PERSONAS[persona_id]
 
-        seed_material = f"{self._seed}:{endpoint.base_url}:{endpoint.model}:{probe_id}:{self._counter}"
+        seed_material = f"{self._seed}:{stream}:{self._counts[stream]}"
         digest = int(hashlib.sha256(seed_material.encode()).hexdigest()[:12], 16)
         rng = random.Random(digest)
 
@@ -527,6 +530,9 @@ class MockLLMBackend:
 
 def _join_url(base_url: str, path: str) -> str:
     base = base_url.rstrip("/")
+    for version in ("/v1", "/v1beta"):
+        if base.endswith(version) and path.startswith(version + "/"):
+            return base + path[len(version):]
     if path.startswith("/"):
         return f"{base}{path}"
     return f"{base}/{path}"
@@ -581,6 +587,7 @@ class EndpointCapabilities:
     api_mode: Literal["chat_completions", "responses"] = "chat_completions"
     token_param: Literal["max_tokens", "max_completion_tokens", "max_output_tokens"] | None = "max_tokens"
     supports_temperature: bool = True
+    requires_reasoning: bool = False
     reasoning_effort: str | None = None
     min_tokens_single: int = 16
     min_tokens_tok: int = 16
@@ -644,13 +651,23 @@ class UnifiedLLMClient:
         if endpoint.provider in ("openai", "xai", "openai_compat") and _is_reasoning_model_name(endpoint.model):
             caps.token_param = "max_completion_tokens"
             lower = endpoint.model.lower()
-            if "gpt-5" in lower or "gpt-6" in lower:
+            if "gpt-6.2-sol" in lower:
+                caps.requires_reasoning = True
+                caps.supports_temperature = False
+                caps.reasoning_effort = "low"
+                caps.min_tokens_single = caps.min_tokens_tok = 256
+            elif "gpt-5" in lower or "gpt-6" in lower:
                 caps.reasoning_effort = "none"
+        if "claude-opus-5-5" in endpoint.model.lower().replace(".", "-"):
+            caps.supports_temperature = False
+            # Thinking is always on and consumes the same output budget as the answer.
+            caps.requires_reasoning = True
+            caps.min_tokens_single = caps.min_tokens_tok = 256
         self._caps_cache[key] = caps
         return caps
 
     def _build_client(self) -> httpx.AsyncClient:
-        kwargs: dict[str, Any] = {"follow_redirects": True, "trust_env": True}
+        kwargs: dict[str, Any] = {"follow_redirects": False, "trust_env": True}
         if self._transport is not None:
             kwargs["transport"] = self._transport
         return httpx.AsyncClient(**kwargs)
@@ -669,6 +686,54 @@ class UnifiedLLMClient:
             self._client = self._build_client()
         return self._client
 
+    def sampling_settings(self, endpoint: EndpointConfig) -> dict[str, Any]:
+        """Report the final negotiated settings without headers or credentials."""
+        if endpoint.provider == "mock" or endpoint.base_url.startswith("mock://"):
+            return {"api_mode": "mock", "supports_temperature": True, "reasoning_effort": None}
+        caps = self._get_caps(endpoint)
+        return {
+            "api_mode": {"anthropic": "messages", "gemini": "generateContent"}.get(
+                endpoint.provider, caps.api_mode
+            ),
+            "token_param": "maxOutputTokens" if endpoint.provider == "gemini" else caps.token_param,
+            "reasoning_effort": caps.reasoning_effort,
+            "supports_temperature": caps.supports_temperature,
+            "min_tokens_single": caps.min_tokens_single,
+        }
+
+    def configure_alias(
+        self, target: EndpointConfig, reference: EndpointConfig | FingerprintProfile
+    ) -> None:
+        """Request the same decoding controls when the relay uses an opaque alias.
+
+        Copy only non-secret model defaults. Never share tokens, headers, routes,
+        limits learned from another account, or mutable capability objects.
+        """
+        name = reference.model if isinstance(reference, EndpointConfig) else reference.model_id
+        if target.model == name or target.provider not in ("openai", "openai_compat", "anthropic"):
+            return
+        alias = self._get_caps(target)
+        if alias.negotiated:
+            return
+        if isinstance(reference, EndpointConfig):
+            settings = self.sampling_settings(reference)
+        else:
+            settings = reference.sampling_settings
+        if settings.get("supports_temperature") is False:
+            alias.supports_temperature = False
+        if "claude-opus-5-5" in name.lower().replace(".", "-"):
+            alias.requires_reasoning = True
+            alias.min_tokens_single = alias.min_tokens_tok = 256
+        if target.provider == "anthropic":
+            return
+        effort = settings.get("reasoning_effort")
+        if reference.provider == "openai" and effort in ("none", "minimal", "low", "medium", "high", "xhigh"):
+            alias.reasoning_effort = effort
+            alias.requires_reasoning = "gpt-6.2-sol" in name.lower()
+            alias.token_param = "max_completion_tokens"
+            if alias.requires_reasoning:
+                alias.min_tokens_single = alias.min_tokens_tok = 256
+
     async def preflight(self, endpoint: EndpointConfig) -> dict[str, Any]:
         """Run one cheap probe to verify connectivity, credentials, and auto-negotiate params."""
         if endpoint.provider == "mock" or endpoint.base_url.startswith("mock://"):
@@ -684,7 +749,6 @@ class UnifiedLLMClient:
                 "latency_ms": 1.0,
             }
 
-        caps = self._get_caps(endpoint)
         resp = await self.complete(
             endpoint,
             "Reply with ONLY the integer 7.",
@@ -702,10 +766,7 @@ class UnifiedLLMClient:
             "error": err,
             "sample_text": resp.text.strip()[:80],
             "prompt_tokens": resp.prompt_tokens,
-            "api_mode": caps.api_mode,
-            "token_param": caps.token_param,
-            "reasoning_effort": caps.reasoning_effort,
-            "supports_temperature": caps.supports_temperature,
+            **self.sampling_settings(endpoint),
             "latency_ms": resp.latency_ms,
         }
 
@@ -772,7 +833,26 @@ class UnifiedLLMClient:
         probe_id: str = "",
         probe_kind: str = "single_token",
     ) -> LLMResponse:
-        """Send a single completion probe to any supported provider."""
+        """Accept only visible answers and keep echoed credentials out of reports."""
+        try:
+            response = await self._complete(
+                endpoint, prompt, max_tokens=max_tokens, temperature=temperature,
+                probe_id=probe_id, probe_kind=probe_kind,
+            )
+        except (ValueError, AttributeError, IndexError, TypeError):
+            return LLMResponse(raw_error="Invalid provider response")
+        for field in ("raw_error", "text", "response_id", "echoed_model", "system_fingerprint"):
+            value = getattr(response, field)
+            if value and endpoint.api_key and endpoint.api_key in value:
+                setattr(response, field, value.replace(endpoint.api_key, "[REDACTED]"))
+        if response.raw_error:
+            response.raw_error = response.raw_error[:240]
+        return response
+
+    async def _complete(
+        self, endpoint: EndpointConfig, prompt: str, *, max_tokens: int,
+        temperature: float, probe_id: str, probe_kind: str,
+    ) -> LLMResponse:
         if endpoint.provider == "mock" or endpoint.base_url.startswith("mock://"):
             return await self._mock.complete(
                 endpoint,
@@ -795,7 +875,7 @@ class UnifiedLLMClient:
 
         if endpoint.provider == "anthropic":
             return await self._call_anthropic(
-                endpoint, prompt, max_tokens=effective_max, temperature=temperature
+                endpoint, prompt, max_tokens=effective_max, temperature=temperature, probe_kind=probe_kind
             )
         if endpoint.provider == "gemini":
             return await self._call_gemini(
@@ -890,9 +970,9 @@ class UnifiedLLMClient:
                 await self._backoff_sleep(0.5 * (attempt + 1))
                 continue
 
-            if resp.status_code >= 400:
+            if resp.status_code >= 300:
                 return LLMResponse(
-                    raw_error=f"HTTP {resp.status_code}: {resp.text[:240]}",
+                    raw_error=f"HTTP {resp.status_code}: {resp.text}",
                     latency_ms=latency_ms,
                 )
 
@@ -916,12 +996,12 @@ class UnifiedLLMClient:
 
             incomplete = (data.get("incomplete_details") or {}).get("reason")
             if not text.strip() and incomplete == "max_output_tokens" and attempt < 4:
-                if not tried_disable_reasoning and caps.reasoning_effort != "none":
+                if not tried_disable_reasoning and not caps.requires_reasoning and caps.reasoning_effort != "none":
                     caps.reasoning_effort = "none"
                     tried_disable_reasoning = True
                     continue
                 if not tried_bump_tokens:
-                    cur_limit = 640 if probe_kind == "behavioral" else 256
+                    cur_limit = max(cur_limit * 2, 640 if probe_kind == "behavioral" else 256)
                     self._bump_min_tokens(caps, probe_kind, cur_limit)
                     tried_bump_tokens = True
                     continue
@@ -1036,9 +1116,9 @@ class UnifiedLLMClient:
                 await self._backoff_sleep(0.5 * (attempt + 1))
                 continue
 
-            if resp.status_code >= 400:
+            if resp.status_code >= 300:
                 return LLMResponse(
-                    raw_error=f"HTTP {resp.status_code}: {resp.text[:240]}",
+                    raw_error=f"HTTP {resp.status_code}: {resp.text}",
                     latency_ms=latency_ms,
                 )
 
@@ -1060,16 +1140,14 @@ class UnifiedLLMClient:
                     text = "".join(
                         part.get("text", "") for part in content if isinstance(part, dict)
                     )
-                if not text and isinstance(msg.get("reasoning_content"), str):
-                    text = msg["reasoning_content"]
 
             if not text.strip() and finish_reason == "length" and attempt < 4:
-                if not tried_disable_reasoning and caps.reasoning_effort != "none":
+                if not tried_disable_reasoning and not caps.requires_reasoning and caps.reasoning_effort != "none":
                     caps.reasoning_effort = "none"
                     tried_disable_reasoning = True
                     continue
                 if not tried_bump_tokens:
-                    cur_limit = 640 if probe_kind == "behavioral" else 256
+                    cur_limit = max(cur_limit * 2, 640 if probe_kind == "behavioral" else 256)
                     self._bump_min_tokens(caps, probe_kind, cur_limit)
                     tried_bump_tokens = True
                     continue
@@ -1095,6 +1173,7 @@ class UnifiedLLMClient:
         *,
         max_tokens: int,
         temperature: float,
+        probe_kind: str,
     ) -> LLMResponse:
         client = self._get_client()
         url = _join_url(endpoint.base_url, "/v1/messages")
@@ -1107,12 +1186,13 @@ class UnifiedLLMClient:
         payload: dict[str, Any] = {
             "model": endpoint.model,
             "max_tokens": max_tokens,
-            "temperature": min(max(temperature, 0.0), 1.0),
             "messages": [{"role": "user", "content": prompt}],
         }
         timeout = httpx.Timeout(endpoint.timeout_s)
 
         caps = self._get_caps(endpoint)
+        if caps.supports_temperature:
+            payload["temperature"] = min(max(temperature, 0.0), 1.0)
         for attempt in range(6):
             await self._wait_for_pace(endpoint, caps)
             t0 = time.perf_counter()
@@ -1123,6 +1203,7 @@ class UnifiedLLMClient:
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
             if resp.status_code == 400 and "temperature" in resp.text.lower() and "temperature" in payload:
+                caps.supports_temperature = False
                 payload.pop("temperature")
                 continue
 
@@ -1137,9 +1218,9 @@ class UnifiedLLMClient:
                 await self._backoff_sleep(0.5 * (attempt + 1))
                 continue
 
-            if resp.status_code >= 400:
+            if resp.status_code >= 300:
                 return LLMResponse(
-                    raw_error=f"HTTP {resp.status_code}: {resp.text[:240]}",
+                    raw_error=f"HTTP {resp.status_code}: {resp.text}",
                     latency_ms=latency_ms,
                 )
 
@@ -1148,6 +1229,13 @@ class UnifiedLLMClient:
             text = "".join(
                 str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text"
             )
+            if data.get("stop_reason") == "max_tokens" and not text.strip():
+                if attempt < 5 and payload["max_tokens"] == max_tokens:
+                    payload["max_tokens"] = max(256, 2 * max_tokens)
+                    self._bump_min_tokens(caps, probe_kind, payload["max_tokens"])
+                    continue
+                return LLMResponse(raw_error="Output truncated before visible answer", latency_ms=latency_ms)
+            caps.negotiated = True
             usage = data.get("usage") or {}
             return LLMResponse(
                 text=text,
@@ -1204,7 +1292,7 @@ class UnifiedLLMClient:
                 body_lower = resp.text.lower()
                 if ("thinkingconfig" in body_lower or "thinkingbudget" in body_lower or "thinking" in body_lower) and ("thinkingConfig" in gen_cfg):
                     caps.gemini_disable_thinking = False
-                    cur_limit = 640 if probe_kind == "behavioral" else 256
+                    cur_limit = max(cur_limit * 2, 640 if probe_kind == "behavioral" else 256)
                     self._bump_min_tokens(caps, probe_kind, cur_limit)
                     continue
 
@@ -1219,9 +1307,9 @@ class UnifiedLLMClient:
                 await self._backoff_sleep(0.5 * (attempt + 1))
                 continue
 
-            if resp.status_code >= 400:
+            if resp.status_code >= 300:
                 return LLMResponse(
-                    raw_error=f"HTTP {resp.status_code}: {resp.text[:240]}",
+                    raw_error=f"HTTP {resp.status_code}: {resp.text}",
                     latency_ms=latency_ms,
                 )
 
@@ -1232,11 +1320,11 @@ class UnifiedLLMClient:
             if candidates:
                 finish_reason = candidates[0].get("finishReason")
                 parts = (candidates[0].get("content") or {}).get("parts") or []
-                text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
+                text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and not p.get("thought"))
 
             if not text.strip() and finish_reason == "MAX_TOKENS" and attempt < 3:
                 caps.gemini_disable_thinking = False
-                cur_limit = 640 if probe_kind == "behavioral" else 256
+                cur_limit = max(cur_limit * 2, 640 if probe_kind == "behavioral" else 256)
                 self._bump_min_tokens(caps, probe_kind, cur_limit)
                 continue
 

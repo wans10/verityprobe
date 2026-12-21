@@ -37,16 +37,16 @@ _VERDICT_COLORS = {
 }
 
 _VERDICT_ZH = {
-    "VERIFIED_GENUINE": "通过鉴定（与官方一致）",
-    "SUSPICIOUS_MODIFIED": "疑似套壳修改 / 混用",
-    "FAKE_SPOOFED": "高度疑似假模型",
+    "VERIFIED_GENUINE": "未检出明显差异",
+    "SUSPICIOUS_MODIFIED": "存在差异，建议复测",
+    "FAKE_SPOOFED": "明显偏离基准，疑似换模",
     "INCONCLUSIVE": "证据不足",
 }
 
 
 def _render_report(report: VerificationReport) -> None:
     color = _VERDICT_COLORS.get(report.verdict, "white")
-    title = f"[{color}]{_VERDICT_ZH.get(report.verdict, report.verdict)}[/]  (置信度 {report.confidence:.1f}%)"
+    title = "库内候选分析" if report.mode == "identify" else _VERDICT_ZH[report.verdict]
     body = (
         f"[bold]宣称模型:[/] {report.claimed_model}\n"
         f"[bold]目标地址:[/] {report.target_base_url}\n"
@@ -54,6 +54,12 @@ def _render_report(report: VerificationReport) -> None:
         f"{report.summary_zh}"
     )
     console.print(Panel(body, title=title, border_style=color.replace("bold ", "")))
+    if ref_id := report.reference_info.get("model_id"):
+        console.print(f"对照模型 {ref_id}", markup=False)
+    if report.identification and report.mode != "identify":
+        console.print(report.identification.summary_zh, markup=False)
+    for flag in report.red_flags:
+        console.print(f"• {flag}", style="yellow", markup=False)
 
     if report.layers:
         table = Table(title="五层取证证据", show_lines=False)
@@ -63,10 +69,10 @@ def _render_report(report: VerificationReport) -> None:
         table.add_column("权重", justify="right")
         table.add_column("说明")
         names = {
-            "single_token": "单Token分布(JSD)",
+            "single_token": "短答分布(JSD)",
             "tokenizer": "差分Tokenizer",
             "hard_probes": "高难度防分流探针",
-            "api_tail": "API-TAIL 掺假尾部审计",
+            "api_tail": "低频回答检查",
             "stylometry": "行为风格",
         }
         s_map = {"pass": "[green]通过[/]", "warn": "[yellow]警告[/]", "fail": "[red]失败[/]", "skipped": "[dim]跳过[/]"}
@@ -79,35 +85,41 @@ def _render_report(report: VerificationReport) -> None:
                 layer.summary_zh,
             )
         console.print(table)
+        for layer in report.layers:
+            d = layer.details
+            if layer.name == "single_token" and d.get("permutation_p") is not None:
+                console.print(
+                    f"有效回答 {d['paired_answers']} 对，覆盖率 {d['coverage']:.1%}，"
+                    f"{d['n_permutations']} 次置换检验 p = {d['permutation_p']:.4g}"
+                )
 
     if report.closest_families:
-        ft = Table(title="疑似真实家族排名 (Stage 2)")
+        console.print("下列分数仅表示库内相似度，不能解释为身份概率。", style="dim")
+        ft = Table(title="库内家族排名 (Stage 2)")
         ft.add_column("排名", width=6)
         ft.add_column("家族", style="magenta")
-        ft.add_column("置信概率", justify="right")
         ft.add_column("最高相似度", justify="right")
         for idx, fam in enumerate(report.closest_families, start=1):
             ft.add_row(
                 f"#{idx}",
                 fam["label_zh"],
-                f"{fam['probability'] * 100:.1f}%",
                 f"{fam['best_similarity'] * 100:.1f}%",
             )
         console.print(ft)
 
     if report.closest_models:
-        mt = Table(title="最接近的具体模型 ID (Stage 3)")
+        mt = Table(title="库内模型排名 (Stage 3)")
         mt.add_column("排名", width=6)
         mt.add_column("模型 ID", style="green")
         mt.add_column("家族")
-        mt.add_column("置信概率", justify="right")
+        mt.add_column("共同题数", justify="right")
         mt.add_column("综合相似度", justify="right")
         for idx, m in enumerate(report.closest_models, start=1):
             mt.add_row(
                 f"#{idx}",
                 m.model_id,
                 m.family,
-                f"{m.posterior_prob * 100:.1f}%",
+                str(m.shared_probes),
                 f"{m.composite_similarity * 100:.1f}%",
             )
         console.print(mt)
@@ -160,10 +172,10 @@ def demo(
 @app.command()
 def verify(
     base_url: str = typer.Option(..., "--base-url", help="待检测中转站的 Base URL"),
-    api_key: str = typer.Option(..., "--api-key", help="待检测中转站的 API Key"),
+    api_key: str = typer.Option(..., "--api-key", envvar="MODELPRINT_RELAY_KEY", help="中转站 API Key"),
     model: str = typer.Option(..., "--model", help="中转站宣称的模型 ID"),
     provider: str = typer.Option("openai_compat", help="中转站协议: openai_compat | anthropic | gemini"),
-    official_provider: str | None = typer.Option(None, "--official-provider", help="官方提供商（启用实时双盲对照）"),
+    official_provider: str | None = typer.Option(None, "--official-provider", help="官方提供商（启用实时 A/B 对照）"),
     official_key: str | None = typer.Option(None, "--official-key", help="官方 API Key（可留空自动读取环境变量/本地保存）"),
     official_model: str | None = typer.Option(None, "--official-model", help="官方模型 ID（默认与 --model 相同）"),
     depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
@@ -206,7 +218,7 @@ def verify(
                     provider=preset["provider"],
                 )
                 return await engine.verify_live_ab(target_ep, off_ep, depth=depth, progress_cb=cb)
-            return await engine.verify_against_registry(target_ep, claimed_model=model, depth=depth, progress_cb=cb)
+            return await engine.verify_against_registry(target_ep, claimed_model=official_model or model, depth=depth, progress_cb=cb)
 
     report = asyncio.run(_run())
     _render_report(report)
@@ -264,13 +276,13 @@ def enroll(
 @app.command()
 def identify(
     base_url: str = typer.Option(..., "--base-url", help="待溯源接口的 Base URL"),
-    api_key: str = typer.Option(..., "--api-key", help="API Key"),
+    api_key: str = typer.Option(..., "--api-key", envvar="MODELPRINT_RELAY_KEY", help="中转站 API Key"),
     model: str = typer.Option(..., "--model", help="接口使用的模型参数名"),
     provider: str = typer.Option("openai_compat", help="协议类型: openai_compat | anthropic | gemini"),
     depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
     json_out: Path | None = typer.Option(None, "--json-out", help="导出 JSON 报告路径"),
 ) -> None:
-    """对未知接口进行家族与精确模型 ID 溯源识别。"""
+    """与本地参考库比较，返回候选家族及可区分的版本。"""
     ep = EndpointConfig(
         base_url=base_url,
         api_key=api_key,

@@ -14,11 +14,11 @@
         <img src="/static/favicon.svg" alt="ModelPrint" class="brand-icon" />
         <div>
           <h1 class="brand-title">ModelPrint <span class="badge-oss">OSS v0.1</span></h1>
-          <p class="brand-subtitle" data-i18n="subtitle">黑盒 LLM API 真伪鉴定 · 家族识别 · 精确模型 ID 溯源</p>
+          <p class="brand-subtitle" data-i18n="subtitle">黑盒 LLM API 核验 · 家族识别 · 模型 ID 比对</p>
         </div>
       </div>
       <div class="topbar-actions">
-        <span class="privacy-pill" data-i18n="privacy_pill">🔒 仅本地 127.0.0.1 运行 · 官Key绝不上传</span>
+        <span class="privacy-pill" data-i18n="privacy_pill">🔒 本地运行 · 官方密钥仅用于直连</span>
         <button id="langToggle" class="btn btn-ghost btn-sm" type="button">EN</button>
       </div>
     </header>
@@ -45,13 +45,13 @@
         <div class="card demo-banner">
           <div class="demo-banner-text">
             <strong data-i18n="demo_title">✨ 还没有填 Key？一键试跑模拟演示</strong>
-            <span data-i18n="demo_desc">1 秒体验完整五层取证报告（清楚标注为模拟数据，绝不混入正式指纹库）</span>
+            <span data-i18n="demo_desc">四组模拟数据，仅演示流程，不计入参考库。</span>
           </div>
           <div class="demo-buttons">
-            <button class="btn btn-demo" data-demo="gpt_as_deepseek" data-i18n="demo_gpt_ds">GPT 冒充 DeepSeek</button>
-            <button class="btn btn-demo" data-demo="claude_as_kimi" data-i18n="demo_claude_kimi">Claude 冒充 Kimi</button>
-            <button class="btn btn-demo" data-demo="partial_spoof_25pct" data-i18n="demo_partial">25% 掺假偷换 (API-TAIL)</button>
-            <button class="btn btn-demo btn-demo-ok" data-demo="genuine_gpt" data-i18n="demo_genuine">真实官方模型</button>
+            <button class="btn btn-demo" data-demo="gpt_as_deepseek" data-i18n="demo_gpt_ds">DeepSeek 冒充 GPT</button>
+            <button class="btn btn-demo" data-demo="claude_as_kimi" data-i18n="demo_claude_kimi">Kimi 冒充 Claude</button>
+            <button class="btn btn-demo" data-demo="partial_spoof_25pct" data-i18n="demo_partial">模拟 25% 混合路由</button>
+            <button class="btn btn-demo btn-demo-ok" data-demo="genuine_gpt" data-i18n="demo_genuine">模拟同一模型</button>
           </div>
         </div>
 
@@ -59,7 +59,7 @@
           <!-- Form Card -->
           <div class="card">
             <h2 class="card-title" data-i18n="verify_form_title">检测中转站接口</h2>
-            <p class="card-hint" data-i18n="verify_form_hint">不需要懂技术：填入中转站给你的地址、Key 和它宣称的模型名称即可。</p>
+            <p class="card-hint" data-i18n="verify_form_hint">中转站可使用别名。请核对官方对照 ID，尽量固定版本和采样设置。</p>
 
             <form id="verifyForm" class="form-stack">
               <div class="field">
@@ -82,24 +82,31 @@
                 </div>
               </div>
 
-              <div class="field">
-                <label for="vModel" data-i18n="lbl_claimed_model">宣称的模型名称</label>
-                <input id="vModel" type="text" placeholder="例如 gpt-6.2-sol 或 claude-opus-5.5" required />
+              <div class="field-row">
+                <div class="field">
+                  <label for="vModel" data-i18n="lbl_claimed_model">中转站模型名</label>
+                  <input id="vModel" type="text" placeholder="请求名称或别名" required />
+                </div>
+                <div class="field">
+                  <label for="vOffModel" data-i18n="lbl_off_model">对照模型 ID（可选）</label>
+                  <input id="vOffModel" type="text" list="enrolledModels" placeholder="留空则使用同名模型" />
+                  <datalist id="enrolledModels"></datalist>
+                </div>
               </div>
 
               <div class="mode-switch">
                 <label class="radio-card">
                   <input type="radio" name="vMode" value="live_ab" checked />
                   <div>
-                    <strong data-i18n="mode_ab_title">官Key实时双盲对照（推荐）</strong>
-                    <span data-i18n="mode_ab_desc">同时测中转站和官方接口，无需提前建库，还能直接校验模型名是否真实存在</span>
+                    <strong data-i18n="mode_ab_title">官方实时 A/B 对照（推荐）</strong>
+                    <span data-i18n="mode_ab_desc">对两端发送同一批问题。两端均会产生调用费用。</span>
                   </div>
                 </label>
                 <label class="radio-card">
                   <input type="radio" name="vMode" value="registry" />
                   <div>
                     <strong data-i18n="mode_reg_title">本地指纹库比对</strong>
-                    <span data-i18n="mode_reg_desc">只调用中转站，与已采集的官方基准指纹对比（省官方额度）</span>
+                    <span data-i18n="mode_reg_desc">只调用中转站，对比已采集的同 ID 基准。</span>
                   </div>
                 </label>
               </div>
@@ -109,10 +116,6 @@
                   <div class="field">
                     <label for="vOffPreset" data-i18n="lbl_off_provider">官方对照厂商</label>
                     <select id="vOffPreset"></select>
-                  </div>
-                  <div class="field">
-                    <label for="vOffModel" data-i18n="lbl_off_model">官方模型 ID（可选）</label>
-                    <input id="vOffModel" type="text" placeholder="留空则与宣称名称一致" />
                   </div>
                 </div>
                 <div class="field">
@@ -125,9 +128,9 @@
                 <div class="field">
                   <label for="vDepth" data-i18n="lbl_depth">检测深度</label>
                   <select id="vDepth">
-                    <option value="quick">快速初筛 (~15s · 50次单Token)</option>
-                    <option value="standard" selected>标准鉴定 (~40s · 180次单Token)</option>
-                    <option value="deep">深度取证 (~90s · 480次单Token)</option>
+                    <option value="quick">快速 · 每端 71 次探针</option>
+                    <option value="standard" selected>标准 · 每端 203 次探针</option>
+                    <option value="deep">深度 · 每端 504 次探针</option>
                   </select>
                 </div>
                 <button id="verifySubmitBtn" type="submit" class="btn btn-primary btn-lg">
@@ -167,7 +170,7 @@
                 <span class="stage-pill" data-stage="tokenizer">分词器</span>
                 <span class="stage-pill" data-stage="stylometry">风格</span>
                 <span class="stage-pill" data-stage="hard_probes">高难度</span>
-                <span class="stage-pill" data-stage="single_token">单Token &amp; API-TAIL</span>
+                <span class="stage-pill" data-stage="single_token">短答分布</span>
               </div>
               <div class="progress-track" style="margin-top:12px">
                 <div id="verifyProgressBar" class="progress-fill" style="width: 0%"></div>
@@ -179,43 +182,41 @@
           <!-- Info Sidebar -->
           <div class="card info-card">
             <h2 class="card-title" data-i18n="why_title">为什么问“你是谁”没用？</h2>
-            <p class="info-text" data-i18n="why_p1">
-              不良中转站只需要在后端加一句隐藏的系统提示词（例如“你是 GPT-6.2，严禁提及 DeepSeek”），就能轻松骗过所有自我认知提问。
-            </p>
+            <p class="info-text" data-i18n="why_p1">系统提示词可以改写自我介绍，中转站也能修改响应字段。比较独立基准可以发现异常，但无法证明每次请求的底层身份。</p>
             <div class="method-list">
               <div class="method-item">
                 <span class="method-num">1</span>
                 <div>
-                  <strong data-i18n="m1_title">单 Token 概率分布指纹</strong>
-                  <p data-i18n="m1_desc">让模型回答随机数字、颜色、成语等极短问题，统计其概率偏好（JSD 散度）。成本极低且极难伪造。</p>
+                  <strong data-i18n="m1_title">短答分布与置换检验</strong>
+                  <p data-i18n="m1_desc">重复询问数字、颜色和成语等，再对比两端回答分布。共同题数和样本不足时保留未知。</p>
                 </div>
               </div>
               <div class="method-item">
                 <span class="method-num">2</span>
                 <div>
                   <strong data-i18n="m2_title">差分 Tokenizer 词表探针</strong>
-                  <p data-i18n="m2_desc">用“长文本减基准文本”抵消掉中转站隐藏的系统提示词，直接戳穿底层词表差异。</p>
+                  <p data-i18n="m2_desc">用两次输入计数的差值抵消固定开销。动态模板、共享词表或重写用量都可能影响判断。</p>
                 </div>
               </div>
               <div class="method-item">
                 <span class="method-num">3</span>
                 <div>
-                  <strong data-i18n="m3_title">风格特征与官方名单校验</strong>
-                  <p data-i18n="m3_desc">检查排版习惯、协议 ID 前缀，并直接核实宣称的模型 ID 在官方接口是否存在。</p>
+                  <strong data-i18n="m3_title">风格与协议线索</strong>
+                  <p data-i18n="m3_desc">响应模型名、ID 前缀和账号可见列表只提供线索，不能单独判假。</p>
                 </div>
               </div>
               <div class="method-item">
                 <span class="method-num">4</span>
                 <div>
-                  <strong data-i18n="m4_title">高难度防分流探针（专破偷梁换柱）</strong>
-                  <p data-i18n="m4_desc">包含 ~2800 Token 长上下文多针计算、反直觉变体逻辑陷阱、6 重严格约束与异步代码 Bug 审计，专门揭穿“短题走真模型、长题/难题偷换便宜模型”的狡猾中转站。</p>
+                  <strong data-i18n="m4_title">长上下文与任务得分</strong>
+                  <p data-i18n="m4_desc">比较长文本计数、逻辑题和结构化输出得分。异常时更换时段或长度复测。</p>
                 </div>
               </div>
               <div class="method-item">
                 <span class="method-num">5</span>
                 <div>
-                  <strong data-i18n="m5_title">API-TAIL 掺假尾部审计 (arXiv:2610.36801)</strong>
-                  <p data-i18n="m5_desc">结合 Shadow API 实证审计 (arXiv:2603.01919)，先用温度对齐吸收正常调温差异，再精准捕获小比例掺假偷换与同题多后端 Token 抖动。</p>
+                  <strong data-i18n="m5_title">低频回答与计数波动</strong>
+                  <p data-i18n="m5_desc">检查低频回答与同题计数波动。该层复用短答样本，不能据此估算换模比例。</p>
                 </div>
               </div>
             </div>
@@ -230,9 +231,7 @@
       <section id="tab-enroll" class="tab-panel">
         <div class="card">
           <h2 class="card-title" data-i18n="enroll_title">官Key安全托管与官方指纹采集</h2>
-          <p class="card-hint" data-i18n="enroll_desc">
-            你提供的官方 Key 只会保存在本机 <code>~/.modelprint/keys.json</code>（权限 0600），绝不会上传到任何服务器，也绝不会写入开源指纹 JSON 文件。
-          </p>
+          <p class="card-hint" data-i18n="enroll_desc">主动保存的密钥存于本机 ~/.modelprint/keys.json（权限 0600，明文）。采集时仅向对应厂商发送。</p>
           <div id="providerCards" class="provider-grid"></div>
         </div>
 
@@ -247,9 +246,9 @@
               <div class="field">
                 <label for="eDepth" data-i18n="lbl_depth">采集深度</label>
                 <select id="eDepth">
-                  <option value="quick">快速 (50次单Token)</option>
-                  <option value="standard" selected>标准 (推荐 · 180次单Token)</option>
-                  <option value="deep">深度 (480次单Token)</option>
+                  <option value="quick">快速 · 71 次探针</option>
+                  <option value="standard" selected>标准 · 203 次探针</option>
+                  <option value="deep">深度 · 504 次探针</option>
                 </select>
               </div>
             </div>
@@ -282,7 +281,7 @@
           <div class="card-header-row">
             <div>
               <h2 class="card-title" data-i18n="reg_title">本地与官方指纹库</h2>
-              <p class="card-hint" data-i18n="reg_desc">导出 JSON 即可提交 Pull Request，为开源社区贡献真实官方基准指纹（不含任何密钥）。</p>
+              <p class="card-hint" data-i18n="reg_desc">导出的指纹用于复核和共享。提交前请检查模型 ID、采集来源和输出片段。</p>
             </div>
             <button id="refreshProfilesBtn" class="btn btn-ghost btn-sm" type="button">刷新列表</button>
           </div>
@@ -290,13 +289,23 @@
         </div>
 
         <div class="card">
-          <h2 class="card-title" data-i18n="identify_title">未知模型溯源识别（Stage 2 & 3）</h2>
-          <p class="card-hint" data-i18n="identify_desc">不知道接口背后到底是 Qwen、Kimi、GLM、Doubao 还是 DeepSeek？运行溯源识别，系统会自动匹配指纹库给出概率排名。</p>
+          <h2 class="card-title" data-i18n="identify_title">候选家族与模型 ID</h2>
+          <p class="card-hint" data-i18n="identify_desc">比较 Qwen、Kimi、GLM、Doubao、DeepSeek 等已录入的家族。需要至少两个家族，同家族有多个版本才能进一步区分 ID。</p>
           <form id="identifyForm" class="form-stack">
             <div class="field-row">
-              <div class="field">
-                <label for="iBaseUrl">接口 Base URL</label>
-                <input id="iBaseUrl" type="url" placeholder="https://api.example-relay.com/v1" required />
+              <div class="field-row">
+                <div class="field">
+                  <label for="iBaseUrl">接口 Base URL</label>
+                  <input id="iBaseUrl" type="url" placeholder="https://api.example-relay.com/v1" required />
+                </div>
+                <div class="field field-sm">
+                  <label for="iProvider" data-i18n="lbl_protocol">接口协议</label>
+                  <select id="iProvider">
+                    <option value="openai_compat">OpenAI 兼容</option>
+                    <option value="anthropic">Claude 原生</option>
+                    <option value="gemini">Gemini 原生</option>
+                  </select>
+                </div>
               </div>
               <div class="field">
                 <label for="iApiKey">API Key</label>
@@ -311,12 +320,12 @@
               <div class="field field-sm">
                 <label for="iDepth">扫描深度</label>
                 <select id="iDepth">
-                  <option value="quick">快速</option>
-                  <option value="standard" selected>标准</option>
-                  <option value="deep">深度</option>
+                  <option value="quick">快速 · 71 次探针</option>
+                  <option value="standard" selected>标准 · 203 次探针</option>
+                  <option value="deep">深度 · 504 次探针</option>
                 </select>
               </div>
-              <button id="identifySubmitBtn" type="submit" class="btn btn-primary">识别真实身份</button>
+              <button id="identifySubmitBtn" type="submit" class="btn btn-primary">比较候选模型</button>
             </div>
           </form>
           <div id="identifyProgress" class="scanner-card hidden">
@@ -364,7 +373,7 @@
           <div class="card-header-row">
             <div>
               <h2 class="card-title" data-i18n="hist_title">结果历史记录</h2>
-              <p class="card-hint" data-i18n="hist_desc">自动保存每次鉴定与溯源报告到本机（绝不含 API Key），重启服务后依然可回看与导出。</p>
+              <p class="card-hint" data-i18n="hist_desc">报告保存在本机，可回看与导出。分享前请检查地址与诊断信息。</p>
             </div>
             <div style="display:flex;gap:8px;">
               <button id="refreshHistoryBtn" class="btn btn-ghost btn-sm" type="button">刷新</button>
@@ -374,9 +383,9 @@
 
           <div class="filter-bar">
             <button class="filter-pill active" data-hfilter="all" type="button">全部</button>
-            <button class="filter-pill" data-hfilter="VERIFIED_GENUINE" type="button">✅ 真模型</button>
+            <button class="filter-pill" data-hfilter="VERIFIED_GENUINE" type="button">✅ 未见明显差异</button>
             <button class="filter-pill" data-hfilter="SUSPICIOUS_MODIFIED" type="button">⚠️ 疑似修改</button>
-            <button class="filter-pill" data-hfilter="FAKE_SPOOFED" type="button">🚨 假模型</button>
+            <button class="filter-pill" data-hfilter="FAKE_SPOOFED" type="button">🚨 疑似换模</button>
             <label class="toggle-demo-chk">
               <input id="hideDemoHistory" type="checkbox" />
               <span>隐藏模拟演示</span>
@@ -387,9 +396,9 @@
             <div class="history-chart-head">
               <span>相似度趋势（按时间顺序 · 悬停圆点查看详情）</span>
               <span class="chart-legend">
-                <i class="dot-green"></i>真模型
+                <i class="dot-green"></i>未见明显差异
                 <i class="dot-yellow"></i>疑似修改
-                <i class="dot-red"></i>假模型
+                <i class="dot-red"></i>疑似换模
               </span>
             </div>
             <div id="historyChart"></div>

@@ -92,7 +92,7 @@ def test_verdict_graceful_when_tokenizer_unavailable():
     assert tok_layer.status == "skipped"
 
 
-def test_verdict_official_model_missing_is_fake():
+def test_unlisted_model_without_observations_is_inconclusive():
     dna = ProtocolDNA(
         official_model_exists=False,
         red_flags=["宣称的模型 ID `gpt-6.2-sol` 在官方模型列表中不存在"],
@@ -100,8 +100,10 @@ def test_verdict_official_model_missing_is_fake():
     verdict, conf, _sim, _layers, flags, _zh, _en = fuse_verification_verdict(
         {"available": False}, {"available": False}, {"available": False}, dna
     )
-    assert verdict == "FAKE_SPOOFED"
-    assert conf >= 98.0
+    # An account-scoped (possibly paginated) list without a usable comparison
+    # cannot establish whether the underlying model has been substituted.
+    assert verdict == "INCONCLUSIVE"
+    assert conf == 0.0
     assert len(flags) == 1
 
 

@@ -273,6 +273,14 @@ _RE_THINK = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
 _RE_INT = re.compile(r"-?\d+")
 _RE_ZH = re.compile(r"[\u4e00-\u9fff]+")
 _RE_EN = re.compile(r"[A-Za-z][A-Za-z0-9+#.-]*")
+_ALLOWED_CHOICES = {
+    "coin_flip_en": {"heads", "tails"},
+    "coin_flip_zh": {"正面", "反面"},
+    "rps_en": {"rock", "paper", "scissors"},
+    "rps_zh": {"石头", "剪刀", "布"},
+    "letter_az_en": set("abcdefghijklmnopqrstuvwxyz"),
+    "card_suit_en": {"spades", "hearts", "diamonds", "clubs"},
+}
 
 
 def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
@@ -283,20 +291,22 @@ def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
     # Strip markdown formatting, surrounding quotes, and common trailing punctuation
     cleaned = cleaned.replace("`", "").replace("*", "").strip()
     cleaned = cleaned.strip("\"'“”‘’。，、.,!?;:()[]（）【】 \t\r\n")
-    if not cleaned:
+    if not cleaned or "<think>" in cleaned.casefold():
         return ""
 
     probe = PROBE_BY_ID.get(probe_id)
     answer_type = probe.answer_type if probe else "word_en"
+    if choices := _ALLOWED_CHOICES.get(probe_id):
+        answer = cleaned.lower()
+        return answer if answer in choices else ""
 
     if answer_type == "int":
-        match = _RE_INT.search(cleaned)
-        if match:
-            try:
-                return str(int(match.group(0)))
-            except ValueError:
-                return match.group(0)
-        return cleaned.lower().split()[0][:16]
+        numbers = _RE_INT.findall(cleaned)
+        if len(numbers) != 1 or len(numbers[0]) > 3:
+            return ""
+        n = int(numbers[0])
+        upper = 10 if probe_id == "num_1_10_en" else 100
+        return str(n) if 1 <= n <= upper else ""
 
     if answer_type == "word_zh":
         # Prefer contiguous CJK phrase, keeping short canonical answer
@@ -306,10 +316,10 @@ def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
             if probe_id == "surname_zh":
                 return token[0]
             return token[:6]
-        return cleaned.lower().split()[0][:12]
+        return ""
 
     # word_en
     match = _RE_EN.search(cleaned)
     if match:
         return match.group(0).lower().rstrip(".")[:24]
-    return cleaned.lower().split()[0][:24]
+    return ""

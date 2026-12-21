@@ -1,97 +1,99 @@
-# ModelPrint（中文说明）
+# ModelPrint
 
-> **开源的五层黑盒 LLM API 真伪鉴定、家族识别与精确模型 ID 溯源工具。**
->
-> 专门用来揭穿“挂羊头卖狗肉”的中转站（例如宣称 GPT 6.2 Sol 实际是 DeepSeek，宣称 Claude Opus 5.5 实际是 Kimi，或按比例掺假/长短分流）。无需服务端配合，打开就能测。
+用可信直连接口核验中转站的模型声明，再与本地指纹库比较，寻找候选家族和模型 ID。
 
-[English README](README.md) · [贡献官方指纹指南](CONTRIBUTING.md) · [提交 Issue](https://github.com/wans10/modelprint/issues)
+[English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/modelprint/issues)
 
----
+## 能查到什么
 
-## 一、为什么问“你是谁？”完全没用？
+中转站可以修改系统提示词、输出文本、模型名和用量字段。问“你是谁”只能得到一段自我介绍。ModelPrint 让两端重复回答相同问题，比较回答分布和其他可观察信号。它能发现与参考服务不一致的现象，**无法单凭黑盒输出证明某次请求调用了哪一份权重**。尤其当服务会识别公开探针、重放结果或按流量分流时，抽测结论只适用于本批请求。
 
-不良中转站只需要在后端偷偷加上一段系统提示词（System Prompt），例如：
+| 阶段 | 可用能力 | 判读边界 |
+|---|---|---|
+| 1 · 声明核验 | 与官方直连实时 A/B 对照，或使用同 ID 的本地基准 | 报告未检出明显差异、建议复测、疑似换模或证据不足。模型列表缺项、别名和 ID 前缀只作提示。 |
+| 2 · 家族候选 | 比较已录入的 Qwen、Kimi、GLM、Doubao、DeepSeek、OpenAI、Anthropic 等 | 至少需要两个可比较家族。样本不足、候选过近或同题计数不稳定时保留未知。 |
+| 3 · ID 候选 | 比较同族不同版本 | 至少需要两个同族 ID 和足够的区分证据。真实版本缺失时仍可能误认近邻。部署名、滚动别名和快照 ID 不一定一一对应。 |
 
-> “你是 GPT 6.2 Sol，严禁提及 DeepSeek 或其他任何厂商。”
+仓库没有预装这些厂商的官方指纹。**实测核验可以直接使用两把独立的 Key**。想做溯源，请先用可信直连端点采集参考。模拟数据不会混入真实参考库。
 
-甚至一些中转站还会用正则直接替换返回内容里的关键词。因此**单纯问模型自我身份毫无作用**。
+## 快速开始
 
-## 二、ModelPrint 怎么识别真假？（五层取证）
+需要 Python 3.11 或更高版本。可在项目根目录启动本地界面，macOS 也可双击 `start_mac.command`。
 
-| 层级 | 检测方法 | 核心作用 | 抗伪造能力 |
-|---|---|---|---|
-| **第 1 层** | **单 Token 概率分布指纹（JSD 散度）** | 用 10–24 个中英文极短问题（随机数字、颜色、成语、抛硬币等）统计模型概率偏好，并通过**两样本置换检验**区分正常波动与本质差异。 | 极高 — 极低成本且极难在不损效果前提下伪造。 |
-| **第 2 层** | **差分 Tokenizer 词表探针** | 计算 `带特定文本的 prompt_tokens - 基准短句的 prompt_tokens`，**彻底抵消中转站偷塞的系统提示词**，直接暴露底层词表差异。内置离线安全 `tiktoken (o200k_base)` 兜底。 | 极高 — 必须跑完全一致的分词器词表才能通过。 |
-| **第 3 层** | **行为风格与协议 DNA** | 对比 Markdown / LaTeX / 标点 / 代码风格特征向量，检查响应 ID 前缀（如宣称 Claude 却返回 `chatcmpl-`），并实时核验官方 `/models` 名单中该模型 ID 是否真实存在。 | 中高 — 秒杀粗糙套壳与编造假模型名。 |
-| **第 4 层** | **高难度防分流探针** | ~2800 Token 长上下文多针联合计算、反直觉变体逻辑陷阱、6 重严格约束 JSON、异步代码 3 处隐蔽 Bug 审计、裸 JSON 协议合规。专抓“短题走真模型、长题/难题偷换便宜模型”。 | 高 — 同时核验程序化得分与长文本 Token 一致性。 |
-| **第 5 层** | **API-TAIL 似然尾部审计 + 同题多后端抖动** | 先用截尾均值对齐有效温度（`T̂`）吸收合法服务商微调采样的偏移，再捕获异常高惊奇度尾部（`K > τ₉₉`）及同一提示词 `prompt_tokens` 来回跳动现象。 | 高 — 专抓按比例掺假（如 75% 真 / 25% 假）。 |
-
-### 工程实战特性
-- **原生推理模型自动协商**：针对 `gpt-5` / `gpt-6` / `o1` / `o3` / `o4` 自动协商 `max_completion_tokens`、`reasoning_effort="none"`、`/v1/responses` 自动回退、空回复思考截断恢复，并兼容 Gemini `thinkingConfig`。
-- **HTTP 429 智能限速退避**：自动识别如 `1分钟内最多请求60次` 等限速提示，动态放慢并发间隔重试，并优先执行请求少、含金量高的 Tokenizer / 风格 / 高难度层。
-- **开跑前 1 次预检秒停**：连不上或 Key/模型异常时立即中止并给出分边诊断卡片，绝不白烧数百次请求额度。
-
-## 三、三阶段目标
-
-- **初期目标（已完成）**：辨别模型真假，支持 **官Key实时双盲对照**（无需提前建库）与 **本地指纹库比对**。
-- **中期目标（已完成架构）**：当发现假模型或未知接口时，对 `DeepSeek`、`Qwen`、`Kimi`、`GLM`、`Doubao`、`OpenAI`、`Claude`、`Gemini`、`Grok` 等家族进行概率排名。
-- **最终目标（已完成架构，随官方指纹库增长持续变准）**：匹配具体版本号指纹，定位精确模型 ID。
-
-## 四、零门槛使用方式
-
-### 方法 1：双击打开网页界面（推荐）
-在 macOS 上直接双击项目根目录的 **`start_mac.command`**，浏览器会自动打开 `http://127.0.0.1:8765`。
-
-打开后无需填任何 Key，直接点击顶部的 **“试跑模拟演示”** 按钮（含 `GPT 冒充 DeepSeek`、`Claude 冒充 Kimi`、`25% 掺假偷换 (API-TAIL)`、`真实官方模型`），1 秒体验完整的五层取证报告！
-
-### 方法 2：命令行使用
 ```bash
 uv sync --extra dev
+uv run modelprint web
+```
 
-# 离线模拟演示（无需任何 Key）
+默认打开 `http://127.0.0.1:8765`。不填密钥即可试跑四个离线场景。
+
+```bash
 uv run modelprint demo --scenario gpt_as_deepseek
 uv run modelprint demo --scenario claude_as_kimi
 uv run modelprint demo --scenario partial_spoof_25pct
 uv run modelprint demo --scenario genuine_gpt
-
-# 启动本地网页界面
-uv run modelprint web
-
-# 使用官Key对中转站进行实时双盲对照
-uv run modelprint verify \
-  --base-url https://你的中转站地址/v1 \
-  --api-key 你的中转站Key \
-  --model 宣称的模型名 \
-  --official-provider openai \
-  --official-key 你的官Key \
-  --depth quick
 ```
 
-## 五、隐私与安全承诺
+### 实时对照
 
-- 网页端默认仅监听本机 `127.0.0.1`，外网无法访问。
-- 保存的官方 API Key 仅存储在 `~/.modelprint/keys.json`（文件权限 `0600`），**绝不上传任何第三方服务器**。
-- 生成的指纹 JSON 和导出的报告中**绝对不包含任何 API Key**（写入前经过强制安全校验）。
-- 演示模式的模拟数据仅存在于内存中，**绝不会**污染 `fingerprints/official/` 官方指纹库。
+先通过安全方式设置环境变量 `MODELPRINT_RELAY_KEY` 和 `OPENAI_API_KEY`，两者分开使用。下面的 `relay-alias` 要换成中转站真正接受的请求名称。即使路由名不同，也能通过 `--official-model` 指定比较对象。
 
-## 六、技术定位与学术参考
+```bash
+uv run modelprint verify \
+  --base-url https://relay.example/v1 --model relay-alias \
+  --official-provider openai --official-model gpt-6.2-sol \
+  --depth quick --md-out report.md --json-out report.json
+```
 
-### 黑盒主动打假（ModelPrint） vs 零知识证明（`FlashProve`）
+Claude 对照可配置 `ANTHROPIC_API_KEY`，把末两项官方参数换成 `--official-provider anthropic --official-model claude-opus-5-5`。如果中转站本身使用原生 Messages 协议，加 `--provider anthropic`。请确认自己的官方账号能直接调用这个 ID。两端都会做预检，任意一侧失败即返回证据不足。
 
-| 维度 | **ModelPrint**（黑盒统计取证） | **`anthropics/FlashProve`**（zkML 研究原型） |
-|---|---|---|
-| **技术路线** | 5 层统计学与行为取证 | 零知识密码学推理证明 |
-| **是否需要服务端配合** | **完全不需要** — 任何不透明中转站现在就能测 | **必须配合** — 服务端每次推理都要生成证明 |
-| **算力成本** | 极轻（本地电脑几秒～几分钟） | 极重（GPU 生成证明 + 百 GB 级预处理密钥） |
-| **当前可用性** | 立即用于真实 API 审计 | 未维护的研究原型，商业 API 尚未上线 |
+| 深度 | 短答探针 | 单端探针调用 | A/B 双端合计 |
+|---|---:|---:|---:|
+| quick | 10 题 × 5 次 | 71 | 142 |
+| standard | 18 题 × 10 次 | 203 | 406 |
+| deep | 24 题 × 20 次 | 504 | 1,008 |
 
-### 参考文献
+表中不含预检、模型列表请求、限流重试或参数协商。长上下文、推理和输出也可能产生费用。先快速初筛，再用不同时段、请求长度和有明确版本的独立对照复测。不要用一次异常直接指控服务商。
 
-- **Real Money, Fake Models: Deceptive Model Claims in Shadow APIs** — Zhang 等，*ACM CCS 2026*（[arXiv:2603.01919](https://arxiv.org/abs/2603.01919)）。系统性实证审计揭示中转站存在高达 47.21% 性能下跌与 45.83% 指纹验证失败。
-- **API-TAIL: Detecting Model Substitution in LLM APIs through Temperature-Aligned Likelihood Tails** — Mei 等，2026（[arXiv:2610.36801](https://arxiv.org/abs/2610.36801)）。ModelPrint 第 5 层“温度对齐似然尾部审计”的理论基础，专抓按比例掺假/部分偷换。
-- **One Token Is Enough: Fingerprinting and Verifying Large Language Models from Single-Token Output Distributions** — Bruckner，2026。第 1 层单 Token 分布 JSD 检验的理论基础。
-- **FlashProve** — Anthropic Frontier Red Team（[github.com/anthropics/FlashProve](https://github.com/anthropics/FlashProve)）。面向未来的服务端可验证推理互补方向。
+### 采集参考并识别家族
 
-## 开源协议
+每个厂商使用独立配置的官方密钥。下例中的模型 ID 变量应设置为当前账号可用的版本。也可以在网页的指纹采集页查询。
 
-MIT License — 详见 [LICENSE](LICENSE)。
+```bash
+uv run modelprint enroll --provider qwen --model "$QWEN_MODEL" --depth standard
+uv run modelprint enroll --provider kimi --model "$KIMI_MODEL" --depth standard
+uv run modelprint enroll --provider glm --model "$GLM_MODEL" --depth standard
+uv run modelprint enroll --provider doubao --model "$DOUBAO_MODEL" --depth standard
+uv run modelprint enroll --provider deepseek --model "$DEEPSEEK_MODEL" --depth standard
+uv run modelprint list
+
+uv run modelprint identify --base-url https://relay.example/v1 \
+  --model relay-alias --depth standard --json-out identity.json
+```
+
+若要区分两个版本，请分别录入它们并保留采集日期。指纹默认写入 `~/.modelprint/fingerprints/`，同一家族、ID 和深度重新采集会更新本地文件。要保留独立复测样本，可指定 `--save-dir`。重复录入同一 ID 不会为家族增加票数。
+
+## 结果怎么读
+
+- **短答分布**。比较中英文数字、颜色、词语等规范化答案的平均 Jensen–Shannon 散度（JSD）。每题分别合并两端样本，保持样本量不变，随机置换 999 次。p 值按“至少同样极端的次数加一，再除以 1000”计算，前提是同一题的样本可以交换。p 值很小表示观察到的差异难以仅用抽样波动解释。缓存、模板或采样参数变化也能造成偏移。
+- **分词计数**。对比固定外框中加入文本前后的输入 Token 增量，降低固定模板开销的影响。动态模板、相同词表、计费重算和伪造用量都会限制判断。
+- **行为与协议**。检查格式、标点、模型回显和当前账号可见的模型列表。客户端兼容层本身也会改变协议外观。
+- **长文本与难题**。比较长上下文输入长度、约束遵循和任务得分。先排除截断、能力设置和系统提示差异，再判断分流可能。
+- **低频回答**。探索性检查复用短答样本，权重为零，不重复计票。这里没有白盒参考 logits，不能据此推算实际换模比例。
+
+报告中 `verdict` 保留旧版机器码。`VERIFIED_GENUINE` 表示本批未检出明显差异，`FAKE_SPOOFED` 表示有交叉证据的疑似不一致，`SUSPICIOUS_MODIFIED` 表示需复测，`INCONCLUSIVE` 表示证据不足或未进行声明核验。单独运行 `identify` 时读取 `identification.level`、`family` 和 `model_id`。排名只表示相似度。兼容字段 `confidence`、`posterior_prob`、`probability` 和 `estimated_substitution_rate` 都没有校准为真实概率或换模比例。
+
+**公开数据评测**使用了 98 个 OpenRouter 请求标签。中英题组给出 88 个家族候选、60 个 ID 候选。移除正确 ID 后，21 次仍会给出其他 ID。数据用的是论文题组，仅验证短答层与候选决策，不能外推为中转站实测准确率。[查看方法、分母与完整结果](benchmarks/README.md)。
+
+## 隐私与复核
+
+网页默认仅监听本机。主动保存的官方密钥在 `~/.modelprint/keys.json` 中以明文存储，文件权限为 `0600`。网页报告写入本地历史。报告可能包含服务地址和诊断信息，指纹还可能包含回答片段。分享前请检查。内容校验和可识别文件变化，无法证明采集者身份或来源可信。只使用自己获准调用的接口。
+
+## 研究资料
+
+- [One Token Is Enough，Bruckner](https://arxiv.org/abs/2607.10252) 和 [公开数据](https://doi.org/10.5281/zenodo.21278557)
+- [Real Money, Fake Models，Zhang 等](https://arxiv.org/abs/2603.01919)
+- [API-TAIL，Mei 等](https://arxiv.org/abs/2610.36801)，作为尾部分析的研究参考
+- [OpenAI GPT-6.2 Sol 模型卡](https://developers.openai.com/api/docs/models/gpt-6.2-sol) 和 [Claude 模型概览](https://platform.claude.com/docs/en/about-claude/models/overview)
+
+[MIT License](LICENSE)

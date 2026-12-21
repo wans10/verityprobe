@@ -11,6 +11,7 @@ from modelprint.config import FAMILY_LABELS
 from modelprint.models import (
     FingerprintProfile,
     HardProbeProfile,
+    IdentificationDecision,
     IdentificationMatch,
     LayerScore,
     ProtocolDNA,
@@ -101,6 +102,50 @@ def compute_null_jsd_distribution(
     return mean_v, std_v, p95_v
 
 
+def _permuted_mean_jsd(
+    target_counts: dict[str, dict[str, int]],
+    ref_counts: dict[str, dict[str, int]],
+    n_permutations: int,
+    seed: int,
+    alpha: float,
+) -> np.ndarray:
+    """Draw label permutations within each prompt, keeping both sample sizes fixed.
+
+    A multivariate hypergeometric draw is equivalent to shuffling the pooled
+    answers and taking the first n_target. Work with counts, never expanded text.
+    """
+    if n_permutations < 1:
+        raise ValueError("n_permutations must be positive")
+    rng = np.random.default_rng(seed)
+    totals = np.zeros(n_permutations, dtype=np.float64)
+    n_probes = 0
+    for pid in sorted(target_counts.keys() & ref_counts.keys()):
+        left, right = target_counts[pid], ref_counts[pid]
+        n_left, n_right = sum(left.values()), sum(right.values())
+        if min(n_left, n_right) <= 0:
+            continue
+        n_probes += 1
+        vocab = sorted(left.keys() | right.keys())
+        if len(vocab) == 1:
+            continue
+        pooled = np.array([left.get(t, 0) + right.get(t, 0) for t in vocab], dtype=np.int64)
+        sample = rng.multivariate_hypergeometric(pooled, n_left, size=n_permutations)
+        a = (sample + alpha) / (n_left + len(vocab) * alpha)
+        b = (pooled - sample + alpha) / (n_right + len(vocab) * alpha)
+        m = (a + b) / 2
+        with np.errstate(divide="ignore", invalid="ignore"):
+            kl_a = np.where(a > 0, a * np.log2(a / m), 0.0)
+            kl_b = np.where(b > 0, b * np.log2(b / m), 0.0)
+        totals += (kl_a + kl_b).sum(axis=1) / 2
+    return totals / n_probes if n_probes else np.array([], dtype=np.float64)
+
+
+def _null_summary(values: np.ndarray) -> tuple[float, float, float]:
+    if not values.size:
+        return 0.0, 0.05, 0.1
+    return float(values.mean()), max(float(values.std()), 0.015), float(np.percentile(values, 95))
+
+
 def compute_permutation_null_jsd(
     target_counts: dict[str, dict[str, int]],
     ref_counts: dict[str, dict[str, int]],
@@ -108,47 +153,10 @@ def compute_permutation_null_jsd(
     seed: int = 42,
     alpha: float = 0.01,
 ) -> tuple[float, float, float]:
-    """Exact two-sample permutation null distribution of mean JSD under H0: P_target == P_ref."""
-    rng = np.random.default_rng(seed)
-    shared = [
-        pid
-        for pid in sorted(set(target_counts) & set(ref_counts))
-        if sum(target_counts[pid].values()) > 0 and sum(ref_counts[pid].values()) > 0
-    ]
-    if not shared:
-        return 0.0, 0.05, 0.1
-
-    prep: list[tuple[list[str], int]] = []
-    for pid in shared:
-        pool: list[str] = []
-        n_t = 0
-        for tok, cnt in target_counts[pid].items():
-            pool.extend([tok] * int(cnt))
-            n_t += int(cnt)
-        for tok, cnt in ref_counts[pid].items():
-            pool.extend([tok] * int(cnt))
-        prep.append((pool, n_t))
-
-    sim_means = np.zeros(n_permutations, dtype=np.float64)
-    for s in range(n_permutations):
-        total = 0.0
-        for pool, n_t in prep:
-            perm = rng.permutation(len(pool))
-            sim_t: dict[str, int] = {}
-            sim_r: dict[str, int] = {}
-            for idx in perm[:n_t]:
-                tok = pool[int(idx)]
-                sim_t[tok] = sim_t.get(tok, 0) + 1
-            for idx in perm[n_t:]:
-                tok = pool[int(idx)]
-                sim_r[tok] = sim_r.get(tok, 0) + 1
-            total += jensen_shannon_divergence(sim_t, sim_r, alpha=alpha)
-        sim_means[s] = total / len(prep)
-
-    mean_v = float(np.mean(sim_means))
-    std_v = float(max(np.std(sim_means), 0.015))
-    p95_v = float(np.percentile(sim_means, 95))
-    return mean_v, std_v, p95_v
+    """Return mean, regularized standard deviation and 95th percentile under H0."""
+    return _null_summary(
+        _permuted_mean_jsd(target_counts, ref_counts, n_permutations, seed, alpha)
+    )
 
 
 def compute_self_split_half_jsd(
@@ -200,6 +208,8 @@ def compare_single_token_profiles(
     reference: dict[str, SingleTokenDistribution],
     *,
     is_live_ab: bool = False,
+    n_permutations: int = 999,
+    seed: int = 42,
 ) -> dict[str, Any]:
     """Compare single-token output distributions between target and reference."""
     overlap_all = sorted(
@@ -207,17 +217,19 @@ def compare_single_token_profiles(
         for pid in set(target) & set(reference)
         if sum(target[pid].counts.values()) > 0 and sum(reference[pid].counts.values()) > 0
     )
-    # Guard against single-trial survivors after rate limiting when healthier probes exist
-    shared_robust = [
+    # A tiny overlap can otherwise score 100% when all remaining answers are identical.
+    shared_ids = [
         pid
         for pid in overlap_all
         if sum(target[pid].counts.values()) >= 3 and sum(reference[pid].counts.values()) >= 3
     ]
-    shared_ids = shared_robust if shared_robust else overlap_all
     if not shared_ids:
         return {
             "available": False,
             "num_probes": 0,
+            "paired_answers": 0,
+            "sufficient_data": False,
+            "permutation_p": None,
             "mean_jsd": 0.0,
             "null_mean": 0.0,
             "null_std": 0.05,
@@ -260,13 +272,36 @@ def compare_single_token_profiles(
     mean_jsd = float(np.mean(jsds))
 
     target_counts_map = {pid: target[pid].counts for pid in shared_ids}
-    null_mean, null_std, null_p95 = compute_permutation_null_jsd(
-        target_counts=target_counts_map,
-        ref_counts=ref_counts,
-        n_permutations=200,
+    null = _permuted_mean_jsd(target_counts_map, ref_counts, n_permutations, seed, 0.01)
+    null_mean, null_std, null_p95 = _null_summary(null)
+    # Include the observed ordering and count ties, also for point-mass nulls.
+    p_value = (1 + int(np.count_nonzero(null >= mean_jsd - 1e-12))) / (n_permutations + 1)
+    paired = sum(min(row["target_trials"], row["ref_trials"]) for row in per_probe)
+    planned = sum(
+        min(
+            max(target[pid].total_trials, sum(target[pid].counts.values())),
+            max(reference[pid].total_trials, sum(reference[pid].counts.values())),
+        )
+        for pid in target.keys() & reference.keys()
     )
-    # Note: is_live_ab is retained for API compatibility; the exact two-sample permutation
-    # null natively handles finite-sample variance on BOTH sides.
+    coverage = paired / max(planned, 1)
+    # Uniform placeholders and empty/replayed completions carry no identity evidence.
+    diverse = all(
+        len({tok for pid in shared_ids for tok in side[pid].counts}) >= 3
+        for side in (target, reference)
+    )
+    # When every sampled token is unique, even disjoint samples tie all
+    # permutations. Such probes alone cannot support a positive match.
+    repeated_probes = sum(
+        len(target[pid].counts.keys() | reference[pid].counts.keys())
+        < target_trials[pid] + sum(ref_counts[pid].values())
+        for pid in shared_ids
+    )
+    sufficient = (
+        len(shared_ids) >= 6 and paired >= 30 and coverage >= 0.6
+        and diverse and repeated_probes >= 3
+    )
+    # Both live and registry comparisons account for sampling uncertainty on both sides.
     _ = is_live_ab
 
     excess_jsd = mean_jsd - null_mean
@@ -279,6 +314,14 @@ def compare_single_token_profiles(
     return {
         "available": True,
         "num_probes": len(shared_ids),
+        "paired_answers": paired,
+        "coverage": round(coverage, 4),
+        "diverse_answers": diverse,
+        "repeated_probes": repeated_probes,
+        "sufficient_data": sufficient,
+        "permutation_p": p_value,
+        "n_permutations": n_permutations,
+        "seed": seed,
         "mean_jsd": round(mean_jsd, 4),
         "null_mean": round(null_mean, 4),
         "null_std": round(null_std, 4),
@@ -294,7 +337,7 @@ def compare_tokenizer_profiles(
     target: TokenizerProfile,
     reference: TokenizerProfile,
 ) -> dict[str, Any]:
-    """Compare differential tokenizer token-count deltas (immune to system prompt overhead)."""
+    """Compare token deltas after subtracting constant framing overhead."""
     if not target.available or not reference.available:
         return {
             "available": False,
@@ -518,10 +561,11 @@ def compute_api_tail_audit(
     n_permutations: int = 200,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """API-TAIL (arXiv:2610.36801): Temperature-aligned likelihood tail audit.
+    """Exploratory tail diagnostic on empirical short answers.
 
-    Detects stealthy partial/probabilistic model substitution while absorbing honest
-    batch-level shifts (e.g., undocumented temperature, top_p, or sampling tweaks).
+    Unlike the API-TAIL paper we have no white-box reference logits. The fitted
+    temperature is held fixed in permutations, and the excess is not an
+    estimate of the fraction of requests routed to a different model.
     """
     shared_ids = sorted(
         pid
@@ -540,6 +584,7 @@ def compute_api_tail_audit(
             "tail_threshold_95": 0.0,
             "tail_threshold_99": 0.0,
             "tail_z_score": 0.0,
+            "tail_excess": 0.0,
             "estimated_substitution_rate": 0.0,
             "partial_substitution_suspect": False,
             "similarity": 0.5,
@@ -677,10 +722,41 @@ def compute_api_tail_audit(
         "tail_threshold_95": round(tau_95, 2),
         "tail_threshold_99": round(tau_99, 2),
         "tail_z_score": round(float(tail_z), 2),
-        "estimated_substitution_rate": round(float(est_rate), 4),
+        "tail_excess": round(float(est_rate), 4),
+        "estimated_substitution_rate": round(float(est_rate), 4),  # legacy alias
         "partial_substitution_suspect": suspect,
         "similarity": round(float(similarity), 4),
     }
+
+
+def _sufficient_answers(st: dict[str, Any]) -> bool:
+    return bool(st.get("available") and st.get("sufficient_data", st.get("num_probes", 0) >= 6))
+
+
+def _distribution_status(st: dict[str, Any]) -> str:
+    if not _sufficient_answers(st):
+        return "skipped"
+    excess = st["excess_jsd"]
+    p = st.get("permutation_p")
+    # Accept older caller-provided summaries without a permutation p-value.
+    if p is None:
+        return "fail" if st["z_score"] > 4 and excess > 0.10 else (
+            "warn" if st["z_score"] > 2.5 and excess > 0.05 else "pass"
+        )
+    if p <= 0.01 and excess >= 0.05:
+        return "fail"
+    if p <= 0.05 and excess >= 0.02:
+        return "warn"
+    return "pass"
+
+
+def _tokenizer_status(tok: dict[str, Any]) -> str:
+    if not tok.get("available") or tok.get("num_probes", 0) < 6:
+        return "skipped"
+    err = tok["rel_l1_error"]
+    if err > 0.15 or (err > 0.08 and tok["exact_match_ratio"] < 0.60):
+        return "fail"
+    return "warn" if err > 0.05 else "pass"
 
 
 def fuse_verification_verdict(
@@ -690,16 +766,20 @@ def fuse_verification_verdict(
     protocol_dna: ProtocolDNA,
     hard_cmp: dict[str, Any] | None = None,
     api_tail_cmp: dict[str, Any] | None = None,
+    *,
+    sampling_mismatch: bool = False,
 ) -> tuple[Verdict, float, float, list[LayerScore], list[str], str, str]:
     """Fuse all available probe layers + protocol red flags into a final forensic verdict."""
     has_hard = bool(hard_cmp and hard_cmp.get("available"))
-    has_tail = bool(api_tail_cmp and api_tail_cmp.get("available"))
+    st_status = _distribution_status(st_cmp)
+    tok_status = _tokenizer_status(tok_cmp)
+    has_tail = bool(api_tail_cmp and api_tail_cmp.get("available") and st_status != "skipped")
     raw_weights = {
-        "single_token": 0.42 if (st_cmp.get("available") and has_hard) else (0.55 if st_cmp.get("available") else 0.0),
-        "tokenizer": 0.25 if (tok_cmp.get("available") and has_hard) else (0.30 if tok_cmp.get("available") else 0.0),
+        "single_token": (0.42 if has_hard else 0.55) if st_status != "skipped" else 0.0,
+        "tokenizer": (0.25 if has_hard else 0.30) if tok_status != "skipped" else 0.0,
         "hard_probes": 0.20 if has_hard else 0.0,
-        "stylometry": 0.13 if (style_cmp.get("available") and has_hard) else (0.15 if style_cmp.get("available") else 0.0),
-        "api_tail": 0.15 if has_tail else 0.0,
+        "stylometry": (0.13 if has_hard else 0.15) if style_cmp.get("available") else 0.0,
+        "api_tail": 0.0,  # Reuses layer 1 answers, so it gets no independent vote.
     }
     w_sum = sum(raw_weights.values())
     if w_sum > 0:
@@ -709,25 +789,26 @@ def fuse_verification_verdict(
 
     layers: list[LayerScore] = []
     red_flags = list(protocol_dna.red_flags)
+    if sampling_mismatch:
+        red_flags.append("两端对温度参数的支持或推理强度不同，短答分布可能受影响。")
 
     # Layer 1: Single-Token Distribution
-    if st_cmp.get("available"):
-        z = float(st_cmp["z_score"])
-        ex = float(st_cmp["excess_jsd"])
+    if st_status != "skipped":
+        status = st_status
         sim = float(st_cmp["similarity"])
-        if z > 4.0 and ex > 0.10:
-            status = "fail"
-            summary_zh = f"单 Token 分布显著偏离官方基线 (JSD={st_cmp['mean_jsd']:.3f}, 超出基线 {ex:+.3f}, Z={z:.1f})。"
-            summary_en = f"Single-token distribution strongly diverges (JSD={st_cmp['mean_jsd']:.3f}, excess {ex:+.3f}, Z={z:.1f})."
+        p = st_cmp.get("permutation_p")
+        metrics = f"JSD={st_cmp['mean_jsd']:.3f}, Δ={st_cmp['excess_jsd']:+.3f}"
+        if p is not None:
+            metrics += f", p={p:.3g}"
+        description = {
+            "fail": ("短答分布明显偏离基准", "Strong short-answer divergence"),
+            "warn": ("短答分布有偏移，需复测", "Short answers differ, repeat the test"),
+            "pass": ("未检出明显的短答分布差异", "No substantial short-answer drift detected"),
+        }[status]
+        summary_zh = f"{description[0]}（{st_cmp['num_probes']} 题，{metrics}）。"
+        summary_en = f"{description[1]} ({st_cmp['num_probes']} prompts, {metrics})."
+        if status != "pass":
             red_flags.append(summary_zh)
-        elif (z > 2.5 and ex > 0.05) or ex > 0.10:
-            status = "warn"
-            summary_zh = f"单 Token 分布存在轻中度偏移 (JSD={st_cmp['mean_jsd']:.3f}, Z={z:.1f})，可能被注入提示词、量化或为同系列变体。"
-            summary_en = f"Moderate single-token drift (JSD={st_cmp['mean_jsd']:.3f}, Z={z:.1f}); possible prompt injection or sibling model."
-        else:
-            status = "pass"
-            summary_zh = f"单 Token 分布与官方高度一致 (JSD={st_cmp['mean_jsd']:.3f}, Z={z:.1f}, 位于正常采样噪声内)。"
-            summary_en = f"Single-token distribution matches reference (JSD={st_cmp['mean_jsd']:.3f}, Z={z:.1f})."
         layers.append(
             LayerScore(
                 name="single_token",
@@ -748,20 +829,21 @@ def fuse_verification_verdict(
                 available=False,
                 weight=0.0,
                 status="skipped",
-                summary_zh="样本不足，已跳过单 Token 分布检验。",
-                summary_en="Insufficient samples; single-token layer skipped.",
+                summary_zh="短答样本不足或缺乏多样性，已跳过分布检验。",
+                summary_en="Insufficient usable or distinct answers for distribution testing.",
+                details={k: v for k, v in st_cmp.items() if k != "per_probe"},
             )
         )
 
     # Layer 2: Differential Tokenizer
-    if tok_cmp.get("available"):
+    if tok_status != "skipped":
         rel_err = float(tok_cmp["rel_l1_error"])
         exact_ratio = float(tok_cmp["exact_match_ratio"])
         sim = float(tok_cmp["similarity"])
         exact_pct = int(round(exact_ratio * 100))
-        if int(tok_cmp["num_probes"]) >= 6 and (rel_err > 0.15 or (rel_err > 0.08 and exact_ratio < 0.60)):
+        if tok_status == "fail":
             status = "fail"
-            summary_zh = f"差分分词器指纹不匹配 (相对误差 {rel_err:.1%}, 完全吻合率仅 {exact_pct}%)，几乎可断定底层词表不同。"
+            summary_zh = f"差分分词器指纹不匹配 (相对误差 {rel_err:.1%}, 完全吻合率仅 {exact_pct}%)，可能存在词表或计量方式差异。"
             summary_en = f"Differential tokenizer mismatch (rel L1 error {rel_err:.1%}, exact match {exact_pct}%)."
             red_flags.append(summary_zh)
         elif rel_err > 0.05:
@@ -770,7 +852,7 @@ def fuse_verification_verdict(
             summary_en = f"Minor tokenizer delta variance (rel L1 error {rel_err:.1%}, exact match {exact_pct}%)."
         else:
             status = "pass"
-            summary_zh = f"差分分词器指纹完全/高度吻合 (相对误差 {rel_err:.1%}, 吻合率 {exact_pct}%)，已排除隐藏系统提示词干扰。"
+            summary_zh = f"差分分词器指纹完全/高度吻合 (相对误差 {rel_err:.1%}, 吻合率 {exact_pct}%)。"
             summary_en = f"Differential tokenizer matches reference (rel L1 error {rel_err:.1%}, exact match {exact_pct}%)."
         layers.append(
             LayerScore(
@@ -853,25 +935,25 @@ def fuse_verification_verdict(
 
         if hard_lc_suspect:
             pct = f"{lc_rel:.1%}" if lc_rel is not None else "显著"
-            msg_zh = f"检测到长文本动态分流嫌疑：长上下文（~2800 token）的分词计数与官方偏差 {pct}，中转站可能对长请求切换了底层模型！"
+            msg_zh = f"长上下文的计数与基准偏差 {pct}，请排查模板、计费规则及长文本动态分流。"
             red_flags.append(msg_zh)
         if hard_cap_drop:
             red_flags.append(
-                f"高难度题能力大幅下降：中转站平均得分 {t_avg:.0%} vs 官方 {r_avg:.0%}（落差 -{cap_drop:.0%}），疑似难题降级。"
+                f"难题得分下降 {cap_drop:.0%}（目标 {t_avg:.0%}，基准 {r_avg:.0%}），建议分时复测。"
             )
 
         if hard_lc_severe or (hard_cap_drop and cap_drop >= 0.50):
             h_status = "fail"
-            h_zh = f"高难度防分流检验不通过（中转站 {t_avg:.0%} vs 官方 {r_avg:.0%}，存在明显降级/分流嫌疑）。"
-            h_en = f"Hard anti-routing check failed (target {t_avg:.0%} vs official {r_avg:.0%})."
+            h_zh = f"高难度防分流检验不通过（目标 {t_avg:.0%}，基准 {r_avg:.0%}，存在明显降级/分流嫌疑）。"
+            h_en = f"Hard anti-routing check failed (target {t_avg:.0%} vs reference {r_avg:.0%})."
         elif hard_lc_suspect or hard_cap_drop or h_sim < 0.70:
             h_status = "warn"
-            h_zh = f"高难度题存在差异（中转站 {t_avg:.0%} vs 官方 {r_avg:.0%}，相似度 {h_sim:.0%}）。"
-            h_en = f"Hard probe variance detected (target {t_avg:.0%} vs official {r_avg:.0%})."
+            h_zh = f"高难度题存在差异（目标 {t_avg:.0%}，基准 {r_avg:.0%}，相似度 {h_sim:.0%}）。"
+            h_en = f"Hard probe variance detected (target {t_avg:.0%} vs reference {r_avg:.0%})."
         else:
             h_status = "pass"
-            h_zh = f"高难度防分流检验通过（中转站 {t_avg:.0%} vs 官方 {r_avg:.0%}，未发现长短分流）。"
-            h_en = f"Hard anti-routing check passed (target {t_avg:.0%} vs official {r_avg:.0%})."
+            h_zh = f"高难度防分流检验通过（目标 {t_avg:.0%}，基准 {r_avg:.0%}，未发现长短分流）。"
+            h_en = f"Hard anti-routing check passed (target {t_avg:.0%} vs reference {r_avg:.0%})."
 
         layers.append(
             LayerScore(
@@ -898,36 +980,19 @@ def fuse_verification_verdict(
             )
         )
 
-    # Layer 5: API-TAIL temperature-aligned likelihood tail audit (arXiv:2610.36801)
+    # Layer 5 reuses short answers. Its evidence is descriptive, not independent.
     tail_suspect = False
-    tail_severe = False
     if has_tail and api_tail_cmp is not None:
         t_sim = float(api_tail_cmp["similarity"])
         k_tail = int(api_tail_cmp["tail_count"])
         n_tot = int(api_tail_cmp["total_responses"])
         tau99 = float(api_tail_cmp["tail_threshold_99"])
-        t_hat = float(api_tail_cmp["aligned_temperature"])
-        est_rate = float(api_tail_cmp["estimated_substitution_rate"])
         tail_suspect = bool(api_tail_cmp.get("partial_substitution_suspect"))
-        tail_severe = bool(tail_suspect and (est_rate >= 0.20 or protocol_dna.mixed_backend_suspect))
-
+        t_status = "warn" if tail_suspect else "pass"
+        t_zh = f"低频回答 {k_tail}/{n_tot}，置换参考值 τ₉₉={tau99:.1f}。与短答分布共用样本，无法推算换模比例。"
+        t_en = f"Tail count {k_tail}/{n_tot}, permutation τ₉₉={tau99:.1f}. This reuses short answers and cannot measure a substitution rate."
         if tail_suspect:
-            red_flags.append(
-                f"API-TAIL 似然尾部异常：温度对齐后（T̂={t_hat:.2f}）仍有 {k_tail}/{n_tot} 条异常高惊奇度回复（超 99% 阈值 τ={tau99:.1f}），估算掺假/偷换比例约 {est_rate:.0%}！"
-            )
-        if tail_severe:
-            t_status = "fail"
-            t_zh = f"检测到显著掺假/部分偷换尾部（T̂={t_hat:.2f}, K={k_tail}/{n_tot} > τ={tau99:.1f}, 估算比例 ~{est_rate:.0%}）。"
-            t_en = f"API-TAIL detected partial substitution (T_hat={t_hat:.2f}, K={k_tail}/{n_tot} > tau={tau99:.1f}, est ~{est_rate:.0%})."
-        elif tail_suspect:
-            t_status = "warn"
-            t_zh = f"似然尾部偏高（T̂={t_hat:.2f}, K={k_tail}/{n_tot} > τ={tau99:.1f}），怀疑存在小比例掺假偷换（~{est_rate:.0%}）。"
-            t_en = f"Elevated likelihood tail (T_hat={t_hat:.2f}, K={k_tail}/{n_tot} > tau={tau99:.1f}, est ~{est_rate:.0%})."
-        else:
-            t_status = "pass"
-            t_zh = f"温度对齐似然尾部正常（T̂={t_hat:.2f}, K={k_tail}/{n_tot} ≤ τ={tau99:.1f}），未检出部分掺假。"
-            t_en = f"API-TAIL normal (T_hat={t_hat:.2f}, K={k_tail}/{n_tot} <= tau={tau99:.1f})."
-
+            red_flags.append(f"低频回答偏多，建议复测。{t_zh}")
         layers.append(
             LayerScore(
                 name="api_tail",
@@ -951,93 +1016,77 @@ def fuse_verification_verdict(
         if f not in dedup_flags:
             dedup_flags.append(f)
 
-    # Decision rules
-    st_fail = bool(st_cmp.get("available") and float(st_cmp["z_score"]) > 4.0 and float(st_cmp["excess_jsd"]) > 0.10)
-    st_warn = bool(
-        st_cmp.get("available")
-        and (
-            (float(st_cmp["z_score"]) > 2.5 and float(st_cmp["excess_jsd"]) > 0.05)
-            or float(st_cmp["excess_jsd"]) > 0.10
-        )
-    )
-    tok_fail = bool(
-        tok_cmp.get("available")
-        and int(tok_cmp["num_probes"]) >= 6
-        and (
-            float(tok_cmp["rel_l1_error"]) > 0.15
-            or (float(tok_cmp["rel_l1_error"]) > 0.08 and float(tok_cmp["exact_match_ratio"]) < 0.60)
-        )
-    )
-    tok_warn = bool(tok_cmp.get("available") and float(tok_cmp["rel_l1_error"]) > 0.05)
-
-    anomalous_layers = sum(1 for layer in layers if layer.available and layer.status in ("warn", "fail"))
-    corroborated_spoof = bool(
-        anomalous_layers >= 3
-        or (protocol_dna.model_echo_mismatch and (tok_warn or st_warn or hard_lc_suspect))
-    )
-
-    if protocol_dna.official_model_exists is False:
-        verdict: Verdict = "FAKE_SPOOFED"
-        confidence = 99.0
-        summary_zh = "高度疑似假模型：宣称的模型 ID 在官方接口的模型列表中根本不存在！"
-        summary_en = "Likely spoofed: the claimed model ID does not exist in the official provider's model list."
-    elif w_sum == 0:
+    # Missing IDs, aliases, protocol fields and self-reports are not identity tests.
+    # Preserve historical verdict codes for clients, with narrower interpretations.
+    strong_short = st_status in ("warn", "fail") and tok_status == "fail"
+    strong_long = hard_lc_severe and hard_cap_drop
+    if st_status == "skipped":
+        verdict: Verdict = "INCONCLUSIVE"
+        confidence = 0.0
+        summary_zh = "有效短答不足，无法核验。至少需要 6 道共同题、30 对有效回答、60% 覆盖率及足够的回答多样性。"
+        summary_en = "Inconclusive. Need 6 shared prompts, 30 paired usable answers, 60% coverage and diverse answers."
+    elif sampling_mismatch:
         verdict = "INCONCLUSIVE"
-        confidence = 20.0
-        summary_zh = "证据不足：未能采集到有效的对比数据，请检查 API 地址、Key 或网络状态。"
-        summary_en = "Inconclusive: insufficient probe data collected."
-    elif tok_fail or st_fail or hard_lc_severe or tail_severe or corroborated_spoof:
+        confidence = 0.0
+        summary_zh = "两端采用的采样或推理设置不同。请先对齐设置再复测，暂不能区分配置差异和换模。"
+        summary_en = "Sampling or reasoning settings differ. Align settings and repeat before attributing any drift."
+    elif strong_short or strong_long:
         verdict = "FAKE_SPOOFED"
-        if tok_fail and st_fail:
-            confidence = min(99.0, 90.0 + (1.0 - composite_sim) * 9.0)
-            summary_zh = "高度疑似假模型 / 偷换底层：单 Token 概率分布与分词器差分指纹双重不匹配！"
-            summary_en = "Strongly likely spoofed: both single-token distribution and differential tokenizer failed."
-        elif corroborated_spoof and not (tok_fail or st_fail or hard_lc_severe or tail_severe):
-            confidence = round(min(96.0, 84.0 + (1.0 - composite_sim) * 20.0), 1)
-            leaked = protocol_dna.echoed_models[0] if (protocol_dna.model_echo_mismatch and protocol_dna.echoed_models) else ""
-            if leaked:
-                summary_zh = f"高度疑似假模型：多层取证交叉指向偷换底层，且响应头已泄露真实模型名为 `{leaked}`！"
-                summary_en = f"Strongly likely spoofed: multi-layer evidence corroborates substitution and echoed model leaked `{leaked}`."
-            else:
-                summary_zh = f"高度疑似假模型：{anomalous_layers} 层取证同时出现异常信号（交叉印证底层不一致）！"
-                summary_en = f"Strongly likely spoofed: {anomalous_layers} layers independently flagged anomalies."
-        elif tail_severe and not (tok_fail or st_fail):
-            confidence = round(min(94.0, 82.0 + (1.0 - composite_sim) * 14.0), 1)
-            summary_zh = "高度疑似按比例掺假偷换：API-TAIL 温度对齐似然尾部与多后端抖动证实中转站混入了其他模型！"
-            summary_en = "Likely probabilistic substitution: API-TAIL likelihood tails and mixed-backend telemetry confirm partial spoofing."
-        elif hard_lc_severe and not (tok_fail or st_fail):
-            confidence = round(min(94.0, 82.0 + (1.0 - composite_sim) * 14.0), 1)
-            summary_zh = "高度疑似长短分流偷换：短题看似正常，但长上下文分词计数与难题表现和官方严重不符！"
-            summary_en = "Likely dynamic routing spoof: short probes pass, but long-context token counts & hard probes diverge sharply."
-        elif tok_fail:
-            confidence = min(97.0, 84.0 + float(tok_cmp["rel_l1_error"]) * 35.0)
-            summary_zh = "高度疑似假模型：底层分词器（Tokenizer）差分特征与官方明显不同。"
-            summary_en = "Strongly likely spoofed: underlying tokenizer deltas clearly differ from official."
+        confidence = min(99.0, 84.0 + (1.0 - composite_sim) * 20.0)
+        if strong_short:
+            summary_zh = "短答分布和分词计数均偏离基准，疑似换模。请核对版本、模板与采样设置后复测。"
+            summary_en = "Both short answers and token counts differ. Possible substitution. Check versions, templates and decoding before repeating."
         else:
-            confidence = min(95.0, 78.0 + min(float(st_cmp["z_score"]), 10.0) * 1.6)
-            summary_zh = "高度疑似假模型：单 Token 输出概率分布显著偏离官方基线。"
-            summary_en = "Strongly likely spoofed: single-token probability distribution diverges sharply."
+            summary_zh = "长文本计数偏差且难题得分下降，疑似分流。请用不同长度的请求复测。"
+            summary_en = "Long-context counts and task scores differ. Repeat with varied lengths to check for routing changes."
     elif (
-        st_warn
-        or tok_warn
-        or hard_lc_suspect
-        or hard_cap_drop
-        or tail_suspect
-        or protocol_dna.mixed_backend_suspect
-        or protocol_dna.model_echo_mismatch
+        st_status != "pass" or tok_status in ("warn", "fail") or hard_lc_suspect
+        or hard_cap_drop or tail_suspect or protocol_dna.mixed_backend_suspect
         or (style_cmp.get("available") and float(style_cmp["similarity"]) < 0.45)
     ):
         verdict = "SUSPICIOUS_MODIFIED"
-        confidence = round(min(85.0, 58.0 + (1.0 - composite_sim) * 28.0), 1)
-        summary_zh = "疑似套壳修改 / 混用：存在部分特征偏移、似然尾部异常、难题能力落差或同题多后端抖动。"
-        summary_en = "Suspicious / modified: partial drift, elevated likelihood tail, hard-task drop, or mixed-backend oscillation detected."
+        confidence = min(85.0, 58.0 + (1.0 - composite_sim) * 28.0)
+        summary_zh = "部分测量与基准有差异。模型版本、采样设置、系统提示词或混合路由都可能导致偏移。"
+        summary_en = "Some measurements differ. Check model revision, decoding, system prompts and routing."
     else:
         verdict = "VERIFIED_GENUINE"
-        confidence = round(min(97.0, 72.0 + composite_sim * 25.0), 1)
-        summary_zh = "通过鉴定（与官方一致）：单 Token 分布、分词器指纹、高难度防分流题、API-TAIL 尾部审计与风格特征均正常。"
-        summary_en = "Verified genuine: all distribution, tokenizer, hard-probe, API-TAIL, and stylometry checks match the official baseline."
+        confidence = min(97.0, 72.0 + composite_sim * 25.0)
+        summary_zh = "本批探针未检出明显差异。结果仅适用于本次配置和样本，无法证明底层模型身份或其他请求的路由。"
+        summary_en = "No substantial difference detected in this sample. Model identity and routing of other requests remain unverified."
 
     return verdict, round(float(confidence), 1), composite_sim, layers, dedup_flags, summary_zh, summary_en
+
+
+def select_references(
+    candidates: list[FingerprintProfile], *, probe_pack_version: str, simulated: bool
+) -> list[FingerprintProfile]:
+    """Choose one reference per family and ID without looking at the target answers."""
+    selected: dict[tuple[str, str], FingerprintProfile] = {}
+
+    def priority(p: FingerprintProfile) -> tuple[int, int, str, str]:
+        sizes = [sum(d.counts.values()) for d in p.single_token.values()]
+        return sum(n >= 3 for n in sizes), sum(sizes), p.created_at, p.profile_id
+
+    for cand in candidates:
+        if cand.probe_pack_version != probe_pack_version or cand.schema_version != "1.0":
+            continue
+        if simulated != (cand.provider == "mock" or cand.source == "demo"):
+            continue
+        if cand.protocol_dna.mixed_backend_suspect or not cand.model_id.strip():
+            continue
+        key = (cand.family, cand.model_id.strip().casefold())
+        if key not in selected or priority(cand) > priority(selected[key]):
+            selected[key] = cand
+    return list(selected.values())
+
+
+def _relative_weights(similarities: list[float], temperature: float) -> list[float | None]:
+    """For legacy JSON readers only. Never interpret these as correctness probabilities."""
+    if len(similarities) < 2:
+        return [None] * len(similarities)
+    logits = np.array(similarities) / max(temperature, 0.05)
+    weights = np.exp(logits - logits.max())
+    return [round(float(x), 4) for x in weights / weights.sum()]
 
 
 def rank_candidate_models(
@@ -1045,98 +1094,143 @@ def rank_candidate_models(
     candidates: list[FingerprintProfile],
     temperature: float = 0.14,
 ) -> tuple[list[dict[str, Any]], list[IdentificationMatch]]:
-    """Stage 2 (Family) & Stage 3 (Exact Model ID) ranking against enrolled profiles."""
-    if not candidates:
-        return [], []
-
-    scored: list[dict[str, Any]] = []
-    for cand in candidates:
-        st_cmp = compare_single_token_profiles(target_profile.single_token, cand.single_token)
-        tok_cmp = compare_tokenizer_profiles(target_profile.tokenizer, cand.tokenizer)
-        style_cmp = compare_stylometry_profiles(target_profile.stylometry, cand.stylometry)
-        hard_cmp = compare_hard_probe_profiles(target_profile.hard_probes, cand.hard_probes)
-
-        raw_w = {
-            "st": 0.42 if st_cmp["available"] else 0.0,
-            "tok": 0.25 if tok_cmp["available"] else 0.0,
-            "hard": 0.20 if hard_cmp["available"] else 0.0,
-            "sty": 0.13 if style_cmp["available"] else 0.0,
-        }
-        w_sum = sum(raw_w.values())
-        if w_sum <= 0:
-            continue
-
-        st_dist = 1.0 - float(st_cmp["similarity"]) if st_cmp["available"] else 0.5
-        tok_dist = float(tok_cmp["distance"]) if tok_cmp["available"] else None
-        hard_dist = float(hard_cmp["distance"]) if hard_cmp["available"] else None
-        sty_dist = float(style_cmp["distance"]) if style_cmp["available"] else None
-
-        comp_dist = (
-            raw_w["st"] * st_dist
-            + raw_w["tok"] * (tok_dist or 0.0)
-            + raw_w["hard"] * (hard_dist or 0.0)
-            + raw_w["sty"] * (sty_dist or 0.0)
-        ) / w_sum
-        comp_sim = max(0.0, min(1.0, 1.0 - comp_dist))
-
-        scored.append(
-            {
-                "candidate": cand,
-                "comp_dist": comp_dist,
-                "comp_sim": comp_sim,
-                "jsd_dist": float(st_cmp["mean_jsd"]) if st_cmp["available"] else 1.0,
-                "tok_dist": tok_dist,
-                "sty_dist": sty_dist,
-            }
-        )
-
-    if not scored:
-        return [], []
-
-    # Softmax over negative composite distance
-    logits = np.array([-item["comp_dist"] / max(temperature, 0.05) for item in scored], dtype=np.float64)
-    logits -= np.max(logits)
-    exp_l = np.exp(logits)
-    probs = exp_l / np.sum(exp_l)
-
+    """Rank by best similarity per ID and per family, independently of enrollment count."""
+    references = select_references(
+        candidates,
+        probe_pack_version=target_profile.probe_pack_version,
+        simulated=target_profile.provider == "mock" or target_profile.source == "demo",
+    )
     matches: list[IdentificationMatch] = []
-    family_probs: dict[str, float] = {}
-    family_best_sim: dict[str, float] = {}
-    for item, prob in zip(scored, probs, strict=False):
-        cand: FingerprintProfile = item["candidate"]
-        p_val = float(prob)
-        matches.append(
-            IdentificationMatch(
-                profile_id=cand.profile_id,
-                family=cand.family,
-                model_id=cand.model_id,
-                display_name=cand.display_name,
-                posterior_prob=round(p_val, 4),
-                composite_similarity=round(float(item["comp_sim"]), 4),
-                jsd_distance=round(float(item["jsd_dist"]), 4),
-                tokenizer_distance=round(float(item["tok_dist"]), 4) if item["tok_dist"] is not None else None,
-                stylometry_distance=round(float(item["sty_dist"]), 4) if item["sty_dist"] is not None else None,
-            )
-        )
-        family_probs[cand.family] = family_probs.get(cand.family, 0.0) + p_val
-        family_best_sim[cand.family] = max(family_best_sim.get(cand.family, 0.0), float(item["comp_sim"]))
+    for cand in references:
+        if cand.family == "unknown":
+            continue
+        st = compare_single_token_profiles(target_profile.single_token, cand.single_token)
+        if not st["available"]:
+            continue
+        tok = compare_tokenizer_profiles(target_profile.tokenizer, cand.tokenizer)
+        sty = compare_stylometry_profiles(target_profile.stylometry, cand.stylometry)
+        hard = compare_hard_probe_profiles(target_profile.hard_probes, cand.hard_probes)
+        layers = [(0.42, st)]
+        if _tokenizer_status(tok) != "skipped":
+            layers.append((0.25, tok))
+        if hard["available"]:
+            layers.append((0.20, hard))
+        if sty["available"]:
+            layers.append((0.13, sty))
+        sim = sum(w * layer["similarity"] for w, layer in layers) / sum(w for w, _ in layers)
+        matches.append(IdentificationMatch(
+            profile_id=cand.profile_id,
+            family=cand.family,
+            model_id=cand.model_id,
+            display_name=cand.display_name,
+            composite_similarity=round(sim, 4),
+            jsd_distance=st["mean_jsd"],
+            tokenizer_distance=tok["distance"] if _tokenizer_status(tok) != "skipped" else None,
+            stylometry_distance=sty["distance"] if sty["available"] else None,
+            shared_probes=st["num_probes"],
+            paired_answers=st["paired_answers"],
+            permutation_p=st["permutation_p"],
+            sufficient_data=_sufficient_answers(st),
+            compatible=(
+                _distribution_status(st) == "pass"
+                and _tokenizer_status(tok) != "fail"
+                and not hard["long_context_routing_suspect"]
+            ),
+        ))
 
-    matches.sort(key=lambda m: (m.posterior_prob, m.composite_similarity), reverse=True)
+    # A nearly empty reference must never outrank a well sampled alternative.
+    usable = [m for m in matches if m.sufficient_data]
+    matches = usable or matches
+    matches.sort(key=lambda m: (-m.composite_similarity, m.jsd_distance, m.family, m.model_id))
+    best: dict[str, float] = {}
+    weights = _relative_weights([m.composite_similarity for m in matches], temperature)
+    for match, weight in zip(matches, weights, strict=True):
+        match.posterior_prob = weight
+        best.setdefault(match.family, match.composite_similarity)
 
-    closest_families: list[dict[str, Any]] = []
-    for fam, prob in sorted(family_probs.items(), key=lambda x: x[1], reverse=True):
+    families = []
+    for fam, weight in zip(best, _relative_weights(list(best.values()), temperature), strict=True):
         labels = FAMILY_LABELS.get(fam, {"zh": fam, "en": fam})
-        closest_families.append(
-            {
-                "family": fam,
-                "label_zh": labels["zh"],
-                "label_en": labels["en"],
-                "probability": round(prob, 4),
-                "best_similarity": round(family_best_sim.get(fam, 0.0), 4),
-            }
+        families.append({
+            "family": fam,
+            "label_zh": labels["zh"],
+            "label_en": labels["en"],
+            "probability": weight,  # legacy relative weight
+            "best_similarity": best[fam],
+        })
+    return families, matches
+
+
+def assess_identification(
+    matches: list[IdentificationMatch], *, mixed_backend: bool = False
+) -> IdentificationDecision:
+    """Abstain on incomplete, weak, ambiguous or mixed observations.
+
+    Floors and margins are conservative operating heuristics, not calibrated
+    probabilities. A model candidate requires a distinct same-family alternative.
+    """
+    valid = [m for m in matches if m.sufficient_data]
+    result = IdentificationDecision(
+        compared_families=len({m.family for m in valid}), compared_models=len(valid)
+    )
+
+    def explain(reason: str, zh: str, en: str) -> IdentificationDecision:
+        result.reason, result.summary_zh, result.summary_en = reason, zh, en
+        return result
+
+    if not valid:
+        return explain(
+            "insufficient_data", "没有足够的共同短答样本，暂无法识别家族。",
+            "Insufficient shared short answers to identify a family.",
+        )
+    if mixed_backend:
+        return explain(
+            "unstable_counts", "相同输入的计数不稳定，暂不归因到单一家族。",
+            "Variable token counts for identical inputs. No single-family attribution.",
+        )
+    top = valid[0]
+    other = next((m for m in valid if m.family != top.family), None)
+    if other is None:
+        return explain(
+            "single_family", "仅有一个可比较家族，缺少其他家族对照。请补充参考指纹。",
+            "Only one comparable family. Enroll references from other families.",
+        )
+    result.family_margin = round(top.composite_similarity - other.composite_similarity, 4)
+    if not top.compatible or top.composite_similarity < 0.75:
+        return explain(
+            "weak_match", "最接近的参考仍有明显差异，目标可能不在库中。",
+            "Even the nearest reference differs. The target may be outside the registry.",
+        )
+    if result.family_margin < 0.08 or any(m.compatible and m.family != top.family for m in valid):
+        return explain(
+            "ambiguous_family", "多个家族难以区分，暂不指定家族。",
+            "Competing families cannot be distinguished with this sample.",
         )
 
-    return closest_families, matches
+    result.family, result.level = top.family, "family"
+    label = FAMILY_LABELS[top.family]
+    prefix_zh = f"候选家族为 {label['zh']}。"
+    prefix_en = f"Candidate family is {label['en']}. "
+    sibling = next((m for m in valid[1:] if m.family == top.family), None)
+    if sibling is None:
+        return explain(
+            "no_sibling", prefix_zh + "缺少同家族其他版本的对照，无法区分具体 ID。",
+            prefix_en + "No other version in this family is available for comparison.",
+        )
+    result.model_margin = round(top.composite_similarity - sibling.composite_similarity, 4)
+    if (
+        top.composite_similarity < 0.85 or result.model_margin < 0.10
+        or any(m.compatible for m in valid[1:]) or top.paired_answers < 100
+    ):
+        return explain(
+            "ambiguous_model", prefix_zh + "现有证据不足以区分同家族版本。",
+            prefix_en + "Insufficient evidence to distinguish versions in this family.",
+        )
+    result.level, result.model_id = "model_candidate", top.model_id
+    return explain(
+        "distinct_candidate", prefix_zh + f"库内最接近的模型 ID 为 `{top.model_id}`，仍需独立核验版本。",
+        prefix_en + f"Closest enrolled ID is `{top.model_id}`. Verify the revision independently.",
+    )
 
 
 def rank_probes_by_discriminative_power(profiles: list[FingerprintProfile]) -> list[tuple[str, float]]:

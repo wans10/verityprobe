@@ -23,7 +23,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.openai.com/v1",
         "env_var": "OPENAI_API_KEY",
         "group": "international",
-        "example_models": ["gpt-4.1", "gpt-4o", "o3-mini"],
+        "example_models": ["gpt-6.2-sol", "gpt-4.1", "gpt-4o"],
     },
     "anthropic": {
         "id": "anthropic",
@@ -34,7 +34,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.anthropic.com",
         "env_var": "ANTHROPIC_API_KEY",
         "group": "international",
-        "example_models": ["claude-opus-4-1", "claude-sonnet-4-5", "claude-3-7-sonnet-latest"],
+        "example_models": ["claude-opus-5-5", "claude-sonnet-4-5", "claude-opus-4-1"],
     },
     "gemini": {
         "id": "gemini",

@@ -70,12 +70,12 @@ async def test_spoofed_claude_as_kimi_caught_and_attributed(tmp_path: Path):
     assert any("chatcmpl-kimi" in flag for flag in report.red_flags)
 
 
-async def test_live_ab_duel_missing_model_id_caught(tmp_path: Path):
+async def test_unlisted_but_callable_reference_uses_measured_differences(tmp_path: Path):
     engine = _make_engine(tmp_path)
     target_ep = EndpointConfig(
         base_url="mock://spoof-gpt-as-deepseek",
         api_key="sk-relay",
-        model="gpt-6.2-sol",  # Does not exist in official list!
+        model="gpt-6.2-sol",  # Absent from the mock catalog.
         provider="mock",
     )
     off_ep = EndpointConfig(
@@ -86,8 +86,11 @@ async def test_live_ab_duel_missing_model_id_caught(tmp_path: Path):
     )
     report = await engine.verify_live_ab(target_ep, off_ep, depth="quick")
     assert report.verdict == "FAKE_SPOOFED"
-    assert report.confidence >= 98.0
-    assert any("不存在" in f for f in report.red_flags)
+    assert report.reference_info["listed_for_account"] is False
+    assert report.reference_info["type"] == "live_official"
+    assert report.probe_stats["official"]["total_calls"] > 0
+    assert {layer.name for layer in report.layers if layer.status == "fail"} >= {"single_token", "tokenizer"}
+    assert any("未列出" in f for f in report.red_flags)
 
 
 async def test_live_ab_duel_genuine_and_spoof(tmp_path: Path):

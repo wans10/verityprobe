@@ -69,6 +69,7 @@ class HistoryStore:
                     "claimed_model": item.get("claimed_model", ""),
                     "target_base_url": item.get("target_base_url", ""),
                     "verdict": item.get("verdict", "INCONCLUSIVE"),
+                    "identification": item.get("identification"),
                     "confidence": item.get("confidence", 0.0),
                     "composite_similarity": item.get("composite_similarity", 0.0),
                     "duration_s": ps.get("duration_s", 0.0),

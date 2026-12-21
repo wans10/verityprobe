@@ -165,9 +165,9 @@ async def presets() -> dict[str, Any]:
     return {
         "providers": get_preset_status(),
         "depths": [
-            {"id": "quick", "label_zh": "快速初筛 (~15s)", "label_en": "Quick (~15s)", "single_token_calls": DEPTH_CONFIG["quick"][0] * DEPTH_CONFIG["quick"][1]},
-            {"id": "standard", "label_zh": "标准鉴定 (~40s)", "label_en": "Standard (~40s)", "single_token_calls": DEPTH_CONFIG["standard"][0] * DEPTH_CONFIG["standard"][1]},
-            {"id": "deep", "label_zh": "深度取证 (~90s)", "label_en": "Deep (~90s)", "single_token_calls": DEPTH_CONFIG["deep"][0] * DEPTH_CONFIG["deep"][1]},
+            {"id": "quick", "label_zh": "快速初筛", "label_en": "Quick", "single_token_calls": DEPTH_CONFIG["quick"][0] * DEPTH_CONFIG["quick"][1]},
+            {"id": "standard", "label_zh": "标准鉴定", "label_en": "Standard", "single_token_calls": DEPTH_CONFIG["standard"][0] * DEPTH_CONFIG["standard"][1]},
+            {"id": "deep", "label_zh": "深度取证", "label_en": "Deep", "single_token_calls": DEPTH_CONFIG["deep"][0] * DEPTH_CONFIG["deep"][1]},
         ],
         "profile_count": len(_get_registry().list_profiles()),
     }
@@ -290,7 +290,7 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                     off_ep = EndpointConfig(
                         base_url=preset["base_url"],
                         api_key=off_key,
-                        model=(req.official_model or req.target_model).strip(),
+                        model=req.official_model.strip() or req.target_model.strip(),
                         provider=preset["provider"],
                     )
                     report = await engine.verify_live_ab(
@@ -302,7 +302,7 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                 else:
                     report = await engine.verify_against_registry(
                         target_ep,
-                        claimed_model=req.target_model.strip(),
+                        claimed_model=req.official_model.strip() or req.target_model.strip(),
                         depth=req.depth,
                         progress_cb=lambda evt: _push_progress(job_id, evt),
                     )

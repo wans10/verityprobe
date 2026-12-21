@@ -14,108 +14,108 @@ const _stopwatchTimers = {};
 
 const I18N = {
   zh: {
-    subtitle: "黑盒 LLM API 真伪鉴定 · 家族识别 · 精确模型 ID 溯源",
-    privacy_pill: "🔒 仅本地 127.0.0.1 运行 · 官Key绝不上传",
+    subtitle: "黑盒 LLM API 核验 · 家族识别 · 模型 ID 比对",
+    privacy_pill: "🔒 本地运行 · 官方密钥仅用于直连",
     tab_verify: "真伪鉴定",
     tab_enroll: "官Key指纹采集",
     tab_registry: "指纹库与溯源识别",
     tab_history: "结果历史记录",
     hist_title: "结果历史记录",
-    hist_desc: "自动保存每次鉴定与溯源报告到本机（绝不含 API Key），重启服务后依然可回看与导出。",
+    hist_desc: "报告保存在本机，可回看与导出。分享前请检查地址与诊断信息。",
     demo_title: "✨ 还没有填 Key？一键试跑模拟演示",
-    demo_desc: "1 秒体验完整五层取证报告（清楚标注为模拟数据，绝不混入正式指纹库）",
-    demo_gpt_ds: "GPT 冒充 DeepSeek",
-    demo_claude_kimi: "Claude 冒充 Kimi",
-    demo_partial: "25% 掺假偷换 (API-TAIL)",
-    demo_genuine: "真实官方模型",
+    demo_desc: "四组模拟数据，仅演示流程，不计入参考库。",
+    demo_gpt_ds: "DeepSeek 冒充 GPT",
+    demo_claude_kimi: "Kimi 冒充 Claude",
+    demo_partial: "模拟 25% 混合路由",
+    demo_genuine: "模拟同一模型",
     verify_form_title: "检测中转站接口",
-    verify_form_hint: "不需要懂技术：填入中转站给你的地址、Key 和它宣称的模型名称即可。",
+    verify_form_hint: "中转站可使用别名。请核对官方对照 ID，尽量固定版本和采样设置。",
     lbl_base_url: "中转站 API 地址 (Base URL)",
     lbl_api_key: "中转站 API Key",
     lbl_protocol: "接口协议",
-    lbl_claimed_model: "宣称的模型名称",
-    mode_ab_title: "官Key实时双盲对照（推荐）",
-    mode_ab_desc: "同时测中转站和官方接口，无需提前建库，还能直接校验模型名是否真实存在",
+    lbl_claimed_model: "中转站模型名",
+    mode_ab_title: "官方实时 A/B 对照（推荐）",
+    mode_ab_desc: "对两端发送同一批问题。两端均会产生调用费用。",
     mode_reg_title: "本地指纹库比对",
-    mode_reg_desc: "只调用中转站，与已采集的官方基准指纹对比（省官方额度）",
+    mode_reg_desc: "只调用中转站，对比已采集的同 ID 基准。",
     lbl_off_provider: "官方对照厂商",
-    lbl_off_model: "官方模型 ID（可选）",
+    lbl_off_model: "对照模型 ID（可选）",
     lbl_off_key: "官方 API Key（若已保存可留空）",
     lbl_depth: "检测深度",
     btn_start_verify: "开始鉴定",
     why_title: "为什么问“你是谁”没用？",
-    why_p1: "不良中转站只需要在后端加一句隐藏的系统提示词（例如“你是 GPT-6.2，严禁提及 DeepSeek”），就能轻松骗过所有自我认知提问。",
-    m1_title: "单 Token 概率分布指纹",
-    m1_desc: "让模型回答随机数字、颜色、成语等极短问题，统计其概率偏好（JSD 散度）。成本极低且极难伪造。",
+    why_p1: "系统提示词可以改写自我介绍，中转站也能修改响应字段。比较独立基准可以发现异常，但无法证明每次请求的底层身份。",
+    m1_title: "短答分布与置换检验",
+    m1_desc: "重复询问数字、颜色和成语等，再对比两端回答分布。共同题数和样本不足时保留未知。",
     m2_title: "差分 Tokenizer 词表探针",
-    m2_desc: "用“长文本减基准文本”抵消掉中转站隐藏的系统提示词，直接戳穿底层词表差异。",
-    m3_title: "风格特征与官方名单校验",
-    m3_desc: "检查排版习惯、协议 ID 前缀，并直接核实宣称的模型 ID 在官方接口是否存在。",
-    m4_title: "高难度防分流探针（专破偷梁换柱）",
-    m4_desc: "包含 ~2800 Token 长上下文多针计算、反直觉变体逻辑陷阱、6 重严格约束与异步代码 Bug 审计，专门揭穿“短题走真模型、长题/难题偷换便宜模型”的狡猾中转站。",
-    m5_title: "API-TAIL 掺假尾部审计 (arXiv:2610.36801)",
-    m5_desc: "结合 Shadow API 实证审计 (arXiv:2603.01919)，先用温度对齐吸收正常调温差异，再精准捕获小比例掺假偷换与同题多后端 Token 抖动。",
+    m2_desc: "用两次输入计数的差值抵消固定开销。动态模板、共享词表或重写用量都可能影响判断。",
+    m3_title: "风格与协议线索",
+    m3_desc: "响应模型名、ID 前缀和账号可见列表只提供线索，不能单独判假。",
+    m4_title: "长上下文与任务得分",
+    m4_desc: "比较长文本计数、逻辑题和结构化输出得分。异常时更换时段或长度复测。",
+    m5_title: "低频回答与计数波动",
+    m5_desc: "检查低频回答与同题计数波动。该层复用短答样本，不能据此估算换模比例。",
     enroll_title: "官Key安全托管与官方指纹采集",
-    enroll_desc: "你提供的官方 Key 只会保存在本机 ~/.modelprint/keys.json（权限 0600），绝不会上传到任何服务器，也绝不会写入开源指纹 JSON 文件。",
+    enroll_desc: "主动保存的密钥存于本机 ~/.modelprint/keys.json（权限 0600，明文）。采集时仅向对应厂商发送。",
     enroll_action_title: "一键采集官方基准指纹",
     lbl_provider: "官方厂商",
     lbl_model_id: "官方模型 ID",
     reg_title: "本地与官方指纹库",
-    reg_desc: "导出 JSON 即可提交 Pull Request，为开源社区贡献真实官方基准指纹（不含任何密钥）。",
-    identify_title: "未知模型溯源识别（Stage 2 & 3）",
-    identify_desc: "不知道接口背后到底是 Qwen、Kimi、GLM、Doubao 还是 DeepSeek？运行溯源识别，系统会自动匹配指纹库给出概率排名。",
+    reg_desc: "导出的指纹用于复核和共享。提交前请检查模型 ID、采集来源和输出片段。",
+    identify_title: "候选家族与模型 ID",
+    identify_desc: "比较 Qwen、Kimi、GLM、Doubao、DeepSeek 等已录入的家族。需要至少两个家族，同家族有多个版本才能进一步区分 ID。",
   },
   en: {
-    subtitle: "Black-box LLM API Verification · Family ID · Exact Model Attribution",
-    privacy_pill: "🔒 Local 127.0.0.1 only · Official keys never leave this machine",
+    subtitle: "LLM API verification · Family and model comparison",
+    privacy_pill: "🔒 Local processing · Direct provider authentication",
     tab_verify: "Verify Relay",
     tab_enroll: "Official Key & Enroll",
     tab_registry: "Registry & Identify",
     tab_history: "Results History",
     hist_title: "Results History",
-    hist_desc: "Every verification report is saved locally (zero API keys) and remains viewable & exportable across restarts.",
+    hist_desc: "Reports stay in local history. Review URLs and diagnostics before sharing.",
     demo_title: "✨ No API key handy? Run an instant demo",
-    demo_desc: "Preview the full 5-layer forensic report in 1 second (clearly marked simulated data)",
-    demo_gpt_ds: "GPT spoofed as DeepSeek",
-    demo_claude_kimi: "Claude spoofed as Kimi",
-    demo_partial: "25% Mixed Spoof (API-TAIL)",
-    demo_genuine: "Genuine Official Model",
+    demo_desc: "Four synthetic scenarios. Demo profiles stay outside the registry.",
+    demo_gpt_ds: "DeepSeek posing as GPT",
+    demo_claude_kimi: "Kimi posing as Claude",
+    demo_partial: "Simulated 25% mixed routing",
+    demo_genuine: "Simulated same model",
     verify_form_title: "Audit a Relay Endpoint",
-    verify_form_hint: "Enter the relay Base URL, API key, and claimed model name.",
+    verify_form_hint: "Check the reference ID and match versions and sampling settings when possible.",
     lbl_base_url: "Relay API Base URL",
     lbl_api_key: "Relay API Key",
     lbl_protocol: "Protocol",
-    lbl_claimed_model: "Claimed Model Name",
-    mode_ab_title: "Live Official Key A/B Duel (Recommended)",
-    mode_ab_desc: "Probes both relay and official endpoint simultaneously and verifies model ID existence.",
+    lbl_claimed_model: "Relay model name",
+    mode_ab_title: "Live reference A/B (recommended)",
+    mode_ab_desc: "Send the same probes to both endpoints. Both may incur charges.",
     mode_reg_title: "Local Registry Verification",
-    mode_reg_desc: "Probes only the relay and compares against enrolled official fingerprints.",
+    mode_reg_desc: "Call the relay only and compare against an enrolled ID.",
     lbl_off_provider: "Official Provider",
-    lbl_off_model: "Official Model ID (Optional)",
+    lbl_off_model: "Reference ID (optional)",
     lbl_off_key: "Official API Key (Optional if saved)",
     lbl_depth: "Scan Depth",
     btn_start_verify: "Start Verification",
     why_title: "Why asking 'Who are you?' fails",
-    why_p1: "Relays simply inject a hidden system prompt instructing the backend model to lie about its identity.",
-    m1_title: "Single-Token Distribution (JSD)",
-    m1_desc: "Measures cheap 1-token statistical preferences across numbers, colors, and idioms.",
+    why_p1: "Prompts and relays can rewrite an identity claim. Independent comparisons can detect drift but cannot prove identity.",
+    m1_title: "Short-answer permutation test",
+    m1_desc: "Compare repeated answers across prompts. Sparse samples stay inconclusive.",
     m2_title: "Differential Tokenizer Probing",
-    m2_desc: "Subtracts a baseline prompt length to cancel hidden system prompts and expose vocab mismatches.",
-    m3_title: "Stylometry & Model List Check",
-    m3_desc: "Checks formatting habits, ID prefixes, and whether the claimed model ID actually exists.",
-    m4_title: "Hard Anti-Routing Probes",
-    m4_desc: "Runs ~2800-token multi-needle recall, adversarial logic traps, 6-constraint JSON, and async code bug audits to catch dynamic downgrading.",
-    m5_title: "API-TAIL Partial Spoof Audit (arXiv:2610.36801)",
-    m5_desc: "Informed by Shadow API audits (arXiv:2603.01919): aligns effective temperature to ignore honest decoding tweaks while exposing mixed-backend substitution tails.",
+    m2_desc: "Subtract a baseline to remove constant overhead. Dynamic templates, shared vocabularies and rewritten usage can obscure differences.",
+    m3_title: "Style and protocol clues",
+    m3_desc: "Echoes, ID prefixes and account model lists are only diagnostic clues.",
+    m4_title: "Long context and task scores",
+    m4_desc: "Check long-context counts, logic and structured outputs. Retest anomalies at other lengths and times.",
+    m5_title: "Rare answers and token count changes",
+    m5_desc: "Inspect rare answers and varying counts for identical prompts. These reuse the short answers and cannot estimate a routing fraction.",
     enroll_title: "Official API Keys & Fingerprint Enrollment",
-    enroll_desc: "Keys are stored locally at ~/.modelprint/keys.json (0600) and never written into fingerprint JSONs.",
+    enroll_desc: "Saved keys are stored in plaintext at ~/.modelprint/keys.json with mode 0600. Enrollment sends them to the selected provider.",
     enroll_action_title: "Enroll an Official Reference Fingerprint",
     lbl_provider: "Official Provider",
     lbl_model_id: "Official Model ID",
     reg_title: "Local & Official Fingerprint Registry",
-    reg_desc: "Export any profile JSON to open a PR and contribute genuine official baselines.",
-    identify_title: "Unknown Model Identification (Stage 2 & 3)",
-    identify_desc: "Rank closest families (Qwen, Kimi, GLM, Doubao, DeepSeek, etc.) and exact model IDs.",
+    reg_desc: "Review model IDs, provenance and output excerpts before sharing exported profiles.",
+    identify_title: "Candidate families and model IDs",
+    identify_desc: "Compare at least two enrolled families. Distinguishing model IDs requires multiple versions in the same family.",
   },
 };
 
@@ -232,6 +232,8 @@ async function loadProfiles() {
   const res = await fetch("/api/profiles");
   const data = await res.json();
   state.profiles = data.profiles || [];
+  document.getElementById("enrolledModels").innerHTML = [...new Set(state.profiles.map(p => p.model_id))]
+    .map(id => `<option value="${escapeHtml(id)}"></option>`).join("");
   const wrap = document.getElementById("profilesTableWrap");
   if (!state.profiles.length) {
     wrap.innerHTML = `<div class="alert" style="background:rgba(148,163,184,0.08);border:1px solid var(--border);color:var(--text-muted)">
@@ -288,9 +290,9 @@ async function loadProfiles() {
 
 function verdictText(verdict) {
   const map = {
-    VERIFIED_GENUINE: { zh: "✅ 通过鉴定 · 与官方一致", en: "✅ VERIFIED GENUINE" },
-    SUSPICIOUS_MODIFIED: { zh: "⚠️ 疑似套壳修改 / 混用", en: "⚠️ SUSPICIOUS / MODIFIED" },
-    FAKE_SPOOFED: { zh: "🚨 高度疑似假模型", en: "🚨 LIKELY SPOOFED / FAKE" },
+    VERIFIED_GENUINE: { zh: "✅ 未检出明显差异", en: "✅ No substantial difference detected" },
+    SUSPICIOUS_MODIFIED: { zh: "⚠️ 存在差异，建议复测", en: "⚠️ SUSPICIOUS / MODIFIED" },
+    FAKE_SPOOFED: { zh: "🚨 明显偏离基准，疑似换模", en: "🚨 Suspected substitution" },
     INCONCLUSIVE: { zh: "❓ 证据不足", en: "❓ INCONCLUSIVE" },
   };
   return (map[verdict] || { zh: verdict, en: verdict })[state.lang];
@@ -301,6 +303,20 @@ function renderReport(report, containerId, jobId) {
   el.classList.remove("hidden");
 
   const summary = state.lang === "zh" ? report.summary_zh : report.summary_en;
+  const zh = state.lang === "zh";
+  const decision = report.identification;
+  const title = report.mode === "identify"
+    ? (zh ? "库内候选分析" : "Attribution only")
+    : verdictText(report.verdict);
+  const refId = report.reference_info?.model_id;
+  const stats = report.layers?.find((l) => l.name === "single_token")?.details;
+  const evidence = stats?.permutation_p != null && stats?.paired_answers != null
+    ? `<p class="card-hint">${zh ? "共同题数" : "Shared prompts"} ${Number(stats.num_probes)} ·
+        ${zh ? "有效回答对数" : "Paired answers"} ${Number(stats.paired_answers)} ·
+        ${zh ? "覆盖率" : "Coverage"} ${(Number(stats.coverage) * 100).toFixed(1)}% ·
+        ${Number(stats.n_permutations)} ${zh ? "次置换检验" : "permutations"} ·
+        p = ${Number(stats.permutation_p).toPrecision(3)}</p>`
+    : "";
   const demoBadge = report.mode === "demo" ? `<span class="demo-tag">模拟演示 / DEMO</span>` : "";
 
   const redFlagsHtml =
@@ -312,10 +328,10 @@ function renderReport(report, containerId, jobId) {
       : "";
 
   const layerNames = {
-    single_token: state.lang === "zh" ? "单 Token 概率分布 (JSD)" : "Single-Token Distribution",
+    single_token: state.lang === "zh" ? "短答分布 (JSD)" : "Short-answer distribution",
     tokenizer: state.lang === "zh" ? "差分 Tokenizer 指纹" : "Differential Tokenizer",
     hard_probes: state.lang === "zh" ? "高难度防分流探针" : "Hard Anti-Routing Probes",
-    api_tail: state.lang === "zh" ? "API-TAIL 掺假尾部审计" : "API-TAIL Likelihood Tail",
+    api_tail: state.lang === "zh" ? "低频回答检查" : "Short-answer tails",
     stylometry: state.lang === "zh" ? "写作风格与排版" : "Stylometry",
   };
   const statusLabels = {
@@ -348,14 +364,14 @@ function renderReport(report, containerId, jobId) {
   const famHtml =
     report.closest_families && report.closest_families.length
       ? `<div class="card" style="margin-bottom:0">
-          <h3 class="card-title">🎯 ${state.lang === "zh" ? "它真正可能是哪个家族？" : "Most Likely Model Family"}</h3>
+          <h3 class="card-title">🎯 ${state.lang === "zh" ? "家族相似度排名" : "Family similarity"}</h3>
           ${report.closest_families
             .map((f, idx) => {
-              const pct = (f.probability * 100).toFixed(1);
+              const pct = (f.best_similarity * 100).toFixed(1);
               return `
                 <div class="bar-row">
                   <span>#${idx + 1} ${escapeHtml(state.lang === "zh" ? f.label_zh : f.label_en)}</span>
-                  <div class="bar-track"><div class="bar-fill ${idx === 0 ? "bar-fill-ok" : ""}" style="width:${Math.max(2, f.probability * 100)}%"></div></div>
+                  <div class="bar-track"><div class="bar-fill ${idx === 0 ? "bar-fill-ok" : ""}" style="width:${Math.max(2, f.best_similarity * 100)}%"></div></div>
                   <strong style="text-align:right">${pct}%</strong>
                 </div>
               `;
@@ -367,10 +383,10 @@ function renderReport(report, containerId, jobId) {
   const modelHtml =
     report.closest_models && report.closest_models.length
       ? `<div class="card" style="margin-bottom:0">
-          <h3 class="card-title">🔎 ${state.lang === "zh" ? "最接近的具体模型 ID" : "Closest Model IDs"}</h3>
+          <h3 class="card-title">🔎 ${state.lang === "zh" ? "库内模型相似度排名" : "Model similarity"}</h3>
           ${report.closest_models
             .map((m, idx) => {
-              const pct = (m.posterior_prob * 100).toFixed(1);
+              const pct = (m.composite_similarity * 100).toFixed(1);
               return `
                 <div class="bar-row">
                   <span>#${idx + 1} <code>${escapeHtml(m.model_id)}</code></span>
@@ -383,7 +399,12 @@ function renderReport(report, containerId, jobId) {
         </div>`
       : "";
 
-  const subgridHtml = famHtml || modelHtml ? `<div class="report-subgrid">${famHtml}${modelHtml}</div>` : "";
+  const subgridHtml = famHtml || modelHtml ? `
+    <div class="card">
+      ${decision && report.mode !== "identify" ? `<p class="verdict-summary">${escapeHtml(zh ? decision.summary_zh : decision.summary_en)}</p>` : ""}
+      <p class="card-hint">${zh ? "只比较已录入的样本。相似度不能解释为身份概率。" : "Similarity only compares enrolled samples. It does not measure identity probability."}</p>
+      <div class="report-subgrid">${famHtml}${modelHtml}</div>
+    </div>` : "";
 
   const probeJsdHtml =
     report.per_probe_jsd && report.per_probe_jsd.length
@@ -412,17 +433,17 @@ function renderReport(report, containerId, jobId) {
       ? (() => {
           const at = report.api_tail;
           const badge = at.partial_substitution_suspect
-            ? `<span class="status-chip chip-fail">${state.lang === "zh" ? "检出掺假尾部" : "SUBSTITUTION SUSPECT"}</span>`
+            ? `<span class="status-chip chip-fail">${state.lang === "zh" ? "低频回答偏多" : "Excess rare answers"}</span>`
             : `<span class="status-chip chip-pass">${state.lang === "zh" ? "尾部正常" : "NORMAL"}</span>`;
           return `<div class="card">
             <div class="layer-head">
-              <h3 class="card-title" style="margin:0">📈 ${state.lang === "zh" ? "API-TAIL 温度对齐似然尾部审计（arXiv:2610.36801）" : "API-TAIL Likelihood Tail Audit"}</h3>
+              <h3 class="card-title" style="margin:0">📈 ${state.lang === "zh" ? "短答尾部统计（探索性）" : "Short-answer tails Audit"}</h3>
               ${badge}
             </div>
             <div class="diag-grid" style="margin-top:12px;margin-bottom:0">
               <div class="diag-card"><div class="metric-lbl">对齐温度 T̂</div><div style="font-size:1.25rem;font-weight:700">${escapeHtml(at.aligned_temperature)}</div></div>
               <div class="diag-card"><div class="metric-lbl">异常尾部 K / N</div><div style="font-size:1.25rem;font-weight:700">${escapeHtml(at.tail_count)} / ${escapeHtml(at.total_responses)}</div><div class="diag-meta">99% 阈值 τ = ${escapeHtml(at.tail_threshold_99)}</div></div>
-              <div class="diag-card"><div class="metric-lbl">估算掺假比例 ρ̂</div><div style="font-size:1.25rem;font-weight:700">${(Number(at.estimated_substitution_rate || 0) * 100).toFixed(1)}%</div><div class="diag-meta">尾部 Z-score = ${escapeHtml(at.tail_z_score)}</div></div>
+              <div class="diag-card"><div class="metric-lbl">超额尾部指数（非换模率）</div><div style="font-size:1.25rem;font-weight:700">${(Number(at.tail_excess ?? at.estimated_substitution_rate ?? 0) * 100).toFixed(1)}%</div><div class="diag-meta">尾部 Z-score = ${escapeHtml(at.tail_z_score)}</div></div>
             </div>
           </div>`;
         })()
@@ -434,7 +455,7 @@ function renderReport(report, containerId, jobId) {
           <h3 class="card-title">🔤 ${state.lang === "zh" ? "Tokenizer 差分 Token 数对比（已抵消隐藏系统提示词）" : "Differential Tokenizer Deltas"}</h3>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>测试样本</th><th>目标增量</th><th>官方增量</th><th>差值</th><th>状态</th></tr></thead>
+              <thead><tr><th>测试样本</th><th>目标增量</th><th>基准增量</th><th>差值</th><th>状态</th></tr></thead>
               <tbody>
                 ${report.tokenizer_comparison
                   .map(
@@ -458,10 +479,10 @@ function renderReport(report, containerId, jobId) {
   const hardHtml =
     report.hard_probe_comparison && report.hard_probe_comparison.length
       ? `<div class="card">
-          <h3 class="card-title">🧠 ${state.lang === "zh" ? "高难度防分流题逐题对比（专抓“短题真模型、长题/难题偷换”）" : "Hard Anti-Routing Probe Comparison"}</h3>
+          <h3 class="card-title">🧠 ${state.lang === "zh" ? "长上下文与任务得分对比" : "Hard Anti-Routing Probe Comparison"}</h3>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>题目</th><th>中转站得分</th><th>官方得分</th><th>差值</th><th>未通过检查项</th></tr></thead>
+              <thead><tr><th>题目</th><th>中转站得分</th><th>基准得分</th><th>差值</th><th>未通过检查项</th></tr></thead>
               <tbody>
                 ${report.hard_probe_comparison
                   .map((h) => {
@@ -470,7 +491,7 @@ function renderReport(report, containerId, jobId) {
                     const fails = (h.target_checks_failed || []).join(", ") || "全部通过";
                     const tokInfo =
                       h.probe_id === "long_context_multi_needle" && h.target_prompt_tokens && h.ref_prompt_tokens
-                        ? `<div style="font-size:0.74rem;color:var(--text-muted)">长文本 Token: ${escapeHtml(h.target_prompt_tokens)} vs 官方 ${escapeHtml(h.ref_prompt_tokens)}</div>`
+                        ? `<div style="font-size:0.74rem;color:var(--text-muted)">长文本 Token: ${escapeHtml(h.target_prompt_tokens)} vs 基准 ${escapeHtml(h.ref_prompt_tokens)}</div>`
                         : "";
                     const cls = h.diff < -0.25 ? "chip-fail" : h.target_score >= 0.99 ? "chip-pass" : "chip-warn";
                     return `
@@ -547,19 +568,18 @@ function renderReport(report, containerId, jobId) {
   el.innerHTML = `
     <div class="verdict-banner verdict-${escapeHtml(report.verdict)}">
       <div>
-        <h2 class="verdict-title">${demoBadge}${escapeHtml(verdictText(report.verdict))}</h2>
+        <h2 class="verdict-title">${demoBadge}${escapeHtml(title)}</h2>
         <p class="verdict-summary">${escapeHtml(summary)}</p>
         <div style="font-size:0.8rem;color:var(--text-muted);margin-top:8px;">
-          宣称模型: <code>${escapeHtml(report.claimed_model)}</code> · 目标: <code>${escapeHtml(report.target_base_url)}</code>
+          ${zh ? "请求模型" : "Requested model"} <code>${escapeHtml(report.claimed_model)}</code>
+          ${refId ? ` · ${zh ? "对照模型" : "Reference"} <code>${escapeHtml(refId)}</code>` : ""}
+          · <code>${escapeHtml(report.target_base_url)}</code>
         </div>
+        ${evidence}
       </div>
       <div class="verdict-metrics">
         <div class="metric-pill">
-          <div class="metric-val">${report.confidence.toFixed(1)}%</div>
-          <div class="metric-lbl">${state.lang === "zh" ? "置信度" : "Confidence"}</div>
-        </div>
-        <div class="metric-pill">
-          <div class="metric-val">${(report.composite_similarity * 100).toFixed(1)}%</div>
+          <div class="metric-val">${report.layers?.length || report.closest_models?.length ? (report.composite_similarity * 100).toFixed(1) + "%" : "—"}</div>
           <div class="metric-lbl">${state.lang === "zh" ? "相似度" : "Similarity"}</div>
         </div>
       </div>
@@ -699,9 +719,9 @@ function streamJob(jobId, prefix, onDone, subtitleText) {
 
 function verdictBadgeShort(verdict) {
   const m = {
-    VERIFIED_GENUINE: { cls: "chip-pass", zh: "真模型", en: "GENUINE" },
+    VERIFIED_GENUINE: { cls: "chip-pass", zh: "未见明显差异", en: "CONSISTENT" },
     SUSPICIOUS_MODIFIED: { cls: "chip-warn", zh: "疑似修改", en: "SUSPICIOUS" },
-    FAKE_SPOOFED: { cls: "chip-fail", zh: "假模型", en: "SPOOFED" },
+    FAKE_SPOOFED: { cls: "chip-fail", zh: "疑似换模", en: "POSSIBLE SUBSTITUTION" },
     INCONCLUSIVE: { cls: "chip-skipped", zh: "证据不足", en: "INCONCLUSIVE" },
   };
   const item = m[verdict] || { cls: "chip-skipped", zh: verdict, en: verdict };
@@ -805,7 +825,7 @@ function renderHistoryTable() {
           <th>目标地址</th>
           <th>模式</th>
           <th>结论</th>
-          <th>置信度</th>
+          <th>候选家族</th>
           <th>相似度</th>
           <th>耗时</th>
           <th>操作</th>
@@ -819,9 +839,9 @@ function renderHistoryTable() {
             <td style="white-space:nowrap;font-size:0.78rem;color:var(--text-muted)">${escapeHtml(formatDateTime(it.created_at))}</td>
             <td><code>${escapeHtml(it.claimed_model)}</code></td>
             <td style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.78rem;color:var(--text-muted)" title="${escapeHtml(it.target_base_url)}">${escapeHtml(it.target_base_url)}</td>
-            <td style="font-size:0.78rem">${it.mode === "demo" ? "模拟" : it.mode === "live_ab" ? "实时双盲" : it.mode === "identify" ? "溯源" : "指纹库"}</td>
-            <td>${verdictBadgeShort(it.verdict)}</td>
-            <td>${Number(it.confidence || 0).toFixed(1)}%</td>
+            <td style="font-size:0.78rem">${it.mode === "demo" ? "模拟" : it.mode === "live_ab" ? "实时对照" : it.mode === "identify" ? "溯源" : "指纹库"}</td>
+            <td>${it.mode === "identify" ? "候选分析" : verdictBadgeShort(it.verdict)}</td>
+            <td>${it.identification && it.identification.level !== "unknown" ? escapeHtml(it.identification.family) : "—"}</td>
             <td>${(Number(it.composite_similarity || 0) * 100).toFixed(1)}%</td>
             <td style="white-space:nowrap">${Number(it.duration_s || 0).toFixed(1)}s</td>
             <td style="display:flex;gap:6px;">
@@ -870,6 +890,7 @@ async function loadHistory() {
 // Event Wiring
 document.addEventListener("DOMContentLoaded", () => {
   loadPresets();
+  loadProfiles();
   loadHistory();
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -1068,6 +1089,7 @@ document.addEventListener("DOMContentLoaded", () => {
         body: JSON.stringify({
           target_base_url: document.getElementById("iBaseUrl").value,
           target_api_key: document.getElementById("iApiKey").value,
+          target_provider: document.getElementById("iProvider").value,
           target_model: targetModel,
           depth: document.getElementById("iDepth").value,
         }),
