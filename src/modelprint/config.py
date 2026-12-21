@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +16,44 @@ from modelprint.models import ModelFamily, ProviderType
 DEFAULT_HOME = Path.home() / ".modelprint"
 KEYS_FILE = DEFAULT_HOME / "keys.json"
 USER_FINGERPRINTS_DIR = DEFAULT_HOME / "fingerprints"
+
+_KEY_LOCKS_GUARD = threading.Lock()
+_KEY_FILE_LOCKS: dict[Path, threading.Lock] = {}
+
+_SECRET_VALUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("openai_proj_key", re.compile(r"sk-proj-[A-Za-z0-9_-]{12,}")),
+    ("anthropic_key", re.compile(r"sk-ant-[A-Za-z0-9_-]{12,}")),
+    ("sk_api_key", re.compile(r"sk-[A-Za-z0-9_-]{20,}")),
+    ("google_api_key", re.compile(r"AIza[0-9A-Za-z_-]{20,}")),
+    ("xai_api_key", re.compile(r"xai-[A-Za-z0-9_-]{12,}")),
+    ("bearer_token", re.compile(r"(?i)Bearer\s+[A-Za-z0-9._-]{16,}")),
+)
+
+
+def _get_file_lock(path: Path) -> threading.Lock:
+    resolved = path.resolve()
+    with _KEY_LOCKS_GUARD:
+        lock = _KEY_FILE_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.Lock()
+            _KEY_FILE_LOCKS[resolved] = lock
+        return lock
+
+
+def find_secret_value(text: str) -> str | None:
+    """Return a safe label if `text` contains a raw API key or bearer token."""
+    for label, pattern in _SECRET_VALUE_PATTERNS:
+        if pattern.search(text):
+            return label
+    return None
+
+
+def redact_secret_values(text: str) -> str:
+    """Replace raw API key / bearer token substrings with `[REDACTED_SECRET]`."""
+    redacted = text
+    for _label, pattern in _SECRET_VALUE_PATTERNS:
+        redacted = pattern.sub("[REDACTED_SECRET]", redacted)
+    return redacted
 
 PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
     "openai": {
@@ -178,21 +220,38 @@ def load_saved_keys(keys_file: Path | None = None) -> dict[str, str]:
 def save_keys(keys: dict[str, str], keys_file: Path | None = None) -> None:
     """Persist provider keys locally with strict 0o600 permissions."""
     target = keys_file or KEYS_FILE
-    target.parent.mkdir(parents=True, exist_ok=True)
-    existing = load_saved_keys(target)
-    for k, v in keys.items():
-        if k not in PROVIDER_PRESETS:
-            continue
-        cleaned = (v or "").strip()
-        if cleaned:
-            existing[k] = cleaned
-        else:
-            existing.pop(k, None)
-    tmp_path = target.with_suffix(".tmp")
-    tmp_path.write_text(json.dumps(existing, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.chmod(tmp_path, 0o600)
-    tmp_path.replace(target)
-    os.chmod(target, 0o600)
+    lock = _get_file_lock(target)
+    with lock:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        existing = load_saved_keys(target)
+        for k, v in keys.items():
+            if k not in PROVIDER_PRESETS:
+                continue
+            cleaned = (v or "").strip()
+            if cleaned:
+                existing[k] = cleaned
+            else:
+                existing.pop(k, None)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=target.parent,
+                prefix=".keys.",
+                suffix=".tmp",
+                delete=False,
+            ) as fh:
+                tmp_path = Path(fh.name)
+                fh.write(json.dumps(existing, indent=2, ensure_ascii=False))
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, target)
+            os.chmod(target, 0o600)
+        except Exception:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+            raise
 
 
 def resolve_provider_key(preset_id: str, keys_file: Path | None = None) -> str:

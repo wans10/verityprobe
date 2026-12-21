@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
+import modelprint.config as mp_config
+import modelprint.web.app as web_app
 from modelprint.web.app import app
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_user_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(web_app, "HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(mp_config, "KEYS_FILE", tmp_path / "keys.json")
+    web_app._JOBS.clear()
+    yield
+    web_app._JOBS.clear()
 
 
 def test_index_and_health():
@@ -117,3 +129,50 @@ def test_history_api_persistence_export_and_delete(tmp_path, monkeypatch):
         assert dele.json()["deleted"] is True
 
         assert tc.get("/api/history").json()["items"] == []
+
+
+def test_export_enroll_job_returns_400():
+    web_app._JOBS["job_enroll_test"] = {
+        "job_id": "job_enroll_test",
+        "kind": "enroll",
+        "status": "completed",
+        "progress": {"done": 1, "total": 1, "message": "ok"},
+        "result": {"profile_id": "p1", "family": "openai", "model_id": "gpt-6"},
+        "error": None,
+        "queue": None,
+    }
+    r = client.get("/api/jobs/job_enroll_test/export?format=markdown")
+    assert r.status_code == 400
+
+
+def test_strict_api_input_validation():
+    assert client.post("/api/demo", json={"scenario": "nonexistent_scenario"}).status_code == 422
+    assert (
+        client.post(
+            "/api/jobs/verify",
+            json={
+                "target_base_url": "https://relay.test/v1",
+                "target_api_key": "sk-test",
+                "target_model": "gpt-6",
+                "target_provider": "bogus_provider",
+            },
+        ).status_code
+        == 422
+    )
+    assert client.post("/api/keys", json={"keys": {"unknown_prov": "sk-test"}}).status_code == 400
+
+
+def test_jobs_store_evicts_oldest_completed():
+    for i in range(web_app._MAX_JOBS + 15):
+        web_app._JOBS[f"done_{i}"] = {
+            "job_id": f"done_{i}",
+            "kind": "demo",
+            "status": "completed",
+            "progress": {},
+            "result": {},
+            "error": None,
+            "queue": None,
+        }
+    web_app._create_job("verify")
+    assert len(web_app._JOBS) <= web_app._MAX_JOBS
+    assert "done_0" not in web_app._JOBS

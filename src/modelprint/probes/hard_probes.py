@@ -241,6 +241,33 @@ def _extract_json_obj(raw_text: str) -> dict[str, Any] | None:
     return None
 
 
+_RE_NEGATION_PREFIX = re.compile(
+    r"(?:\bno\b|\bnot\b|\bwithout\b|\bnone\b|\babsent\b|\bnever\b|"
+    r"\bdoesn['’]t\b|\bdoes\s+not\b|\bisn['’]t\b|\bis\s+not\b|"
+    r"\baren['’]t\b|\bare\s+not\b|\bfree\s+of\b|"
+    r"没有|不存在|并未|未发现|无此|并非|不是)",
+    re.IGNORECASE,
+)
+_RE_CLAUSE_BOUNDARY = re.compile(r"[.!?;\n。；]")
+
+
+def _has_affirmed_keyword(lower_text: str, keywords: tuple[str, ...]) -> bool:
+    """Return True if at least one keyword occurrence is not locally negated."""
+    for kw in keywords:
+        start = 0
+        while True:
+            idx = lower_text.find(kw, start)
+            if idx == -1:
+                break
+            window = lower_text[max(0, idx - 35) : idx]
+            parts = _RE_CLAUSE_BOUNDARY.split(window)
+            clause_prefix = parts[-1] if parts else window
+            if not _RE_NEGATION_PREFIX.search(clause_prefix):
+                return True
+            start = idx + len(kw)
+    return False
+
+
 def evaluate_hard_probe(
     probe_id: str,
     raw_text: str,
@@ -332,19 +359,40 @@ def evaluate_hard_probe(
     elif probe_id == "subtle_code_bug_audit":
         lower = (raw_text or "").lower()
         obj = _extract_json_obj(raw_text)
-        bug_labels = [str(b).lower() for b in (obj or {}).get("bugs", [])] if isinstance((obj or {}).get("bugs"), list) else []
+        raw_bugs = (obj or {}).get("bugs")
+        has_explicit_bug_list = isinstance(raw_bugs, list)
+        bug_labels = [str(b).lower() for b in raw_bugs] if has_explicit_bug_list else []
+        allow_prose = not (has_explicit_bug_list and len(bug_labels) == 0)
 
-        if "mutable_default" in bug_labels or any(k in lower for k in ("mutable default", "默认参数", "buckets: dict = {}", "shared across instances", "可变默认")):
+        if "mutable_default" in bug_labels or (
+            allow_prose
+            and _has_affirmed_keyword(
+                lower,
+                ("mutable default", "默认参数", "buckets: dict = {}", "shared across instances", "可变默认"),
+            )
+        ):
             passed_checks.append("mutable_default")
         else:
             failed_checks.append("missed_mutable_default")
 
-        if "off_by_one" in bug_labels or any(k in lower for k in ("off-by-one", "off_by_one", "len(history) >=", ">=", "limit + 1", "差一", "边界")):
+        if "off_by_one" in bug_labels or (
+            allow_prose
+            and _has_affirmed_keyword(
+                lower,
+                ("off-by-one", "off_by_one", "len(history) >=", ">=", "limit + 1", "差一", "边界"),
+            )
+        ):
             passed_checks.append("off_by_one")
         else:
             failed_checks.append("missed_off_by_one")
 
-        if "race_condition" in bug_labels or any(k in lower for k in ("race condition", "race_condition", "toctou", "atomic", "lock", "竞态", "并发", "await asyncio.sleep")):
+        if "race_condition" in bug_labels or (
+            allow_prose
+            and _has_affirmed_keyword(
+                lower,
+                ("race condition", "race_condition", "toctou", "atomic", "lock", "竞态", "并发", "await asyncio.sleep"),
+            )
+        ):
             passed_checks.append("race_condition")
         else:
             failed_checks.append("missed_race_condition")

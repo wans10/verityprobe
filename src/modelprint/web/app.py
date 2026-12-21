@@ -8,12 +8,12 @@ import json
 import uuid
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from modelprint import __version__
 from modelprint.config import (
@@ -39,7 +39,18 @@ if STATIC_DIR.is_dir():
 
 # In-memory job store (single local user)
 _JOBS: dict[str, dict[str, Any]] = {}
+_MAX_JOBS = 200
 HISTORY_FILE: Path = DEFAULT_HISTORY_FILE
+
+
+def _prune_jobs() -> None:
+    if len(_JOBS) <= _MAX_JOBS:
+        return
+    removable = [jid for jid, job in _JOBS.items() if job.get("status") in ("completed", "failed")]
+    for jid in removable:
+        if len(_JOBS) <= _MAX_JOBS:
+            break
+        _JOBS.pop(jid, None)
 
 
 def _get_registry() -> FingerprintRegistry:
@@ -51,6 +62,7 @@ def _get_history() -> HistoryStore:
 
 
 def _create_job(kind: str) -> tuple[str, asyncio.Queue[dict[str, Any]]]:
+    _prune_jobs()
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     _JOBS[job_id] = {
@@ -62,6 +74,7 @@ def _create_job(kind: str) -> tuple[str, asyncio.Queue[dict[str, Any]]]:
         "error": None,
         "queue": queue,
     }
+    _prune_jobs()
     return job_id, queue
 
 
@@ -112,8 +125,8 @@ class VerifyJobRequest(BaseModel):
     target_base_url: str
     target_api_key: str
     target_model: str
-    target_provider: str = "openai_compat"
-    mode: str = "live_ab"  # "live_ab" | "registry"
+    target_provider: Literal["openai_compat", "anthropic", "gemini", "mock"] = "openai_compat"
+    mode: Literal["live_ab", "registry"] = "live_ab"  # "live_ab" | "registry"
     official_preset: str = "openai"
     official_api_key: str = ""
     official_model: str = ""
@@ -133,12 +146,12 @@ class IdentifyJobRequest(BaseModel):
     target_base_url: str
     target_api_key: str
     target_model: str
-    target_provider: str = "openai_compat"
+    target_provider: Literal["openai_compat", "anthropic", "gemini", "mock"] = "openai_compat"
     depth: ScanDepth = "standard"
 
 
 class DemoRequest(BaseModel):
-    scenario: str = "gpt_as_deepseek"
+    scenario: Literal["gpt_as_deepseek", "claude_as_kimi", "genuine_gpt", "partial_spoof_25pct"] = "gpt_as_deepseek"
     depth: ScanDepth = "standard"
 
 
@@ -175,6 +188,12 @@ async def presets() -> dict[str, Any]:
 
 @app.post("/api/keys")
 async def update_keys(req: SaveKeysRequest) -> dict[str, Any]:
+    unknown = [k for k in req.keys if k not in PROVIDER_PRESETS]
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"未知的提供商 / Unknown provider preset(s): {', '.join(unknown)}",
+        )
     save_keys(req.keys)
     return {"status": "saved", "providers": get_preset_status()}
 
@@ -260,6 +279,7 @@ async def run_demo(req: DemoRequest) -> dict[str, Any]:
         "error": None,
         "queue": asyncio.Queue(),
     }
+    _prune_jobs()
     return {"job_id": job_id, "report": report.model_dump()}
 
 
@@ -447,7 +467,18 @@ async def export_job(job_id: str, format: str = Query("markdown", pattern="^(mar
     job = _JOBS.get(job_id)
     if not job or not job.get("result"):
         raise HTTPException(status_code=404, detail="Report not available")
-    report = VerificationReport.model_validate(job["result"])
+    if job.get("kind") == "enroll":
+        raise HTTPException(
+            status_code=400,
+            detail="指纹采集任务不支持导出鉴定报告 / Enrollment jobs cannot be exported as verification reports",
+        )
+    try:
+        report = VerificationReport.model_validate(job["result"])
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="任务结果不是有效的鉴定报告 / Job result is not an exportable verification report",
+        ) from exc
     if format == "json":
         return PlainTextResponse(
             content=report_to_json(report),

@@ -2,16 +2,41 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
-from modelprint.config import DEFAULT_HOME
+from modelprint.config import DEFAULT_HOME, find_secret_value, redact_secret_values
 from modelprint.models import VerificationReport
 
 DEFAULT_HISTORY_FILE = DEFAULT_HOME / "history.json"
 _FORBIDDEN_MARKERS = ('"api_key"', '"x-api-key"', '"authorization"')
+_LOCKS_GUARD = threading.Lock()
+_FILE_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def _get_file_lock(path: Path) -> threading.Lock:
+    resolved = path.resolve()
+    with _LOCKS_GUARD:
+        lock = _FILE_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.Lock()
+            _FILE_LOCKS[resolved] = lock
+        return lock
+
+
+def _sanitize_values(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_secret_values(value)
+    if isinstance(value, list):
+        return [_sanitize_values(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _sanitize_values(v) for k, v in value.items()}
+    return value
 
 
 def _assert_no_secrets(raw_json: str) -> None:
@@ -19,6 +44,9 @@ def _assert_no_secrets(raw_json: str) -> None:
     for marker in _FORBIDDEN_MARKERS:
         if marker in lower:
             raise ValueError(f"Refusing to persist history containing secret field {marker}")
+    secret_kind = find_secret_value(raw_json)
+    if secret_kind is not None:
+        raise ValueError(f"Refusing to persist history containing secret value ({secret_kind})")
 
 
 class HistoryStore:
@@ -43,19 +71,36 @@ class HistoryStore:
         self.history_file.parent.mkdir(parents=True, exist_ok=True)
         raw = json.dumps(items[: self.max_items], ensure_ascii=False, indent=2)
         _assert_no_secrets(raw)
-        tmp = self.history_file.with_suffix(".tmp")
-        tmp.write_text(raw, encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        tmp.replace(self.history_file)
-        os.chmod(self.history_file, 0o600)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self.history_file.parent,
+                prefix=".history.",
+                suffix=".tmp",
+                delete=False,
+            ) as fh:
+                tmp_path = Path(fh.name)
+                fh.write(raw)
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, self.history_file)
+            os.chmod(self.history_file, 0o600)
+        except Exception:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+            raise
 
     def add_report(self, report: VerificationReport) -> None:
-        items = self._read_all()
-        record = report.model_dump()
-        # Deduplicate by report_id while keeping newest first
-        filtered = [item for item in items if item.get("report_id") != report.report_id]
-        filtered.insert(0, record)
-        self._write_all(filtered)
+        lock = _get_file_lock(self.history_file)
+        with lock:
+            items = self._read_all()
+            record = _sanitize_values(report.model_dump())
+            # Deduplicate by report_id while keeping newest first
+            filtered = [item for item in items if item.get("report_id") != report.report_id]
+            filtered.insert(0, record)
+            self._write_all(filtered)
 
     def list_summaries(self) -> list[dict[str, Any]]:
         summaries: list[dict[str, Any]] = []
@@ -91,15 +136,19 @@ class HistoryStore:
         return None
 
     def delete_report(self, report_id: str) -> bool:
-        items = self._read_all()
-        kept = [item for item in items if item.get("report_id") != report_id]
-        if len(kept) == len(items):
-            return False
-        self._write_all(kept)
-        return True
+        lock = _get_file_lock(self.history_file)
+        with lock:
+            items = self._read_all()
+            kept = [item for item in items if item.get("report_id") != report_id]
+            if len(kept) == len(items):
+                return False
+            self._write_all(kept)
+            return True
 
     def clear_all(self) -> int:
-        items = self._read_all()
-        count = len(items)
-        self._write_all([])
-        return count
+        lock = _get_file_lock(self.history_file)
+        with lock:
+            items = self._read_all()
+            count = len(items)
+            self._write_all([])
+            return count

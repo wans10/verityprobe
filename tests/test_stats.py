@@ -213,3 +213,136 @@ def test_kimi_k3_spoofing_gpt6_luna_triggers_fake_spoofed():
     tok_layer = next(layer for layer in layers if layer.name == "tokenizer")
     assert tok_layer.status == "fail"
     assert any("kimi-k3" in f for f in flags)
+
+
+def test_same_tokenizer_extreme_divergence_triggers_fake_spoofed():
+    st_extreme = {
+        "available": True,
+        "num_probes": 18,
+        "paired_answers": 180,
+        "coverage": 1.0,
+        "diverse_answers": True,
+        "sufficient_data": True,
+        "mean_jsd": 0.971,
+        "null_mean": 0.237,
+        "null_std": 0.029,
+        "null_p95": 0.285,
+        "excess_jsd": 0.734,
+        "z_score": 25.68,
+        "permutation_p": 0.001,
+        "similarity": 0.0,
+    }
+    tok_match = {
+        "available": True,
+        "num_probes": 12,
+        "rel_l1_error": 0.0,
+        "exact_match_ratio": 1.0,
+        "cosine_similarity": 1.0,
+        "distance": 0.0,
+        "similarity": 1.0,
+    }
+    verdict, conf, _sim, _layers, _flags, _zh, _en = fuse_verification_verdict(
+        st_extreme, tok_match, {"available": False}, ProtocolDNA()
+    )
+    assert verdict == "FAKE_SPOOFED"
+    assert conf >= 84.0
+
+
+def test_corroborated_st_and_style_failure_triggers_fake_spoofed():
+    st_fail = {
+        "available": True,
+        "num_probes": 10,
+        "mean_jsd": 0.35,
+        "null_mean": 0.14,
+        "null_std": 0.04,
+        "null_p95": 0.20,
+        "excess_jsd": 0.21,
+        "z_score": 5.2,
+        "permutation_p": 0.002,
+        "similarity": 0.30,
+    }
+    tok_unavailable = {"available": False}
+    style_fail = {"available": True, "similarity": 0.35, "distance": 0.65}
+    verdict, _conf, _sim, _layers, _flags, _zh, _en = fuse_verification_verdict(
+        st_fail, tok_unavailable, style_fail, ProtocolDNA()
+    )
+    assert verdict == "FAKE_SPOOFED"
+
+
+def test_history_store_concurrent_writes_and_secret_redaction(tmp_path):
+    import threading
+
+    from modelprint.history import HistoryStore
+    from modelprint.models import VerificationReport
+
+    store = HistoryStore(tmp_path / "history.json")
+    errors: list[Exception] = []
+
+    def worker(idx: int) -> None:
+        try:
+            rep = VerificationReport(
+                report_id=f"rep-{idx}",
+                mode="live_ab",
+                verdict="VERIFIED_GENUINE",
+                confidence=90.0,
+                composite_similarity=0.95,
+                claimed_model=f"m-{idx}",
+                target_base_url="https://example.test/v1",
+                summary_zh="ok",
+                summary_en="ok",
+                red_flags=[],
+                total_requests=10,
+                failed_requests=0,
+                duration_seconds=1.0,
+            )
+            store.add_report(rep)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert len(store.list_summaries()) == 12
+
+    secret_rep = VerificationReport(
+        report_id="rep-secret",
+        mode="live_ab",
+        verdict="SUSPICIOUS_MODIFIED",
+        confidence=70.0,
+        composite_similarity=0.6,
+        claimed_model="gpt-6",
+        target_base_url="https://example.test/v1",
+        summary_zh="error Bearer sk-proj-1234567890abcdefghijklmnop",
+        summary_en="error",
+        red_flags=["Auth failed for sk-ant-api03-1234567890abcdefghijkl"],
+        total_requests=10,
+        failed_requests=1,
+        duration_seconds=1.0,
+    )
+    store.add_report(secret_rep)
+    raw = (tmp_path / "history.json").read_text(encoding="utf-8")
+    assert "sk-proj-1234567890" not in raw
+    assert "sk-ant-api03-1234567890" not in raw
+    assert "[REDACTED_SECRET]" in raw
+
+
+def test_registry_rejects_raw_api_key_values_in_notes(tmp_path):
+    import pytest
+
+    from modelprint.registry import FingerprintRegistry
+
+    reg = FingerprintRegistry(tmp_path / "off", tmp_path / "user")
+    fp = FingerprintProfile(
+        profile_id="sec-test",
+        provider="openai",
+        family="openai",
+        model_id="gpt-6",
+        display_name="gpt-6",
+        notes="Bearer sk-proj-1234567890abcdefghijklmnop",
+    )
+    with pytest.raises(ValueError, match="secret value"):
+        reg.save_profile(fp)

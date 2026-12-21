@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-from modelprint.config import USER_FINGERPRINTS_DIR
+from modelprint.config import USER_FINGERPRINTS_DIR, find_secret_value
 from modelprint.models import FingerprintProfile
 
 _REPO_OFFICIAL_DIR = Path(__file__).resolve().parents[2] / "fingerprints" / "official"
@@ -29,6 +29,9 @@ def _assert_no_secrets(raw_json: str) -> None:
     for marker in forbidden_markers:
         if marker in lower:
             raise ValueError(f"Refusing to save fingerprint containing secret field {marker}")
+    secret_kind = find_secret_value(raw_json)
+    if secret_kind is not None:
+        raise ValueError(f"Refusing to save fingerprint containing secret value ({secret_kind})")
 
 
 class FingerprintRegistry:

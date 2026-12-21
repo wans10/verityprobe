@@ -70,6 +70,26 @@ def test_subtle_code_bug_audit_evaluator():
     partial = evaluate_hard_probe("subtle_code_bug_audit", "发现 buckets={} 可变默认参数问题。")
     assert abs(partial.score - (1 / 3)) < 1e-3
 
+    negated = evaluate_hard_probe(
+        "subtle_code_bug_audit",
+        "No bugs found: there is no mutable default, no off-by-one, and no race condition.",
+    )
+    assert negated.score == 0.0
+    assert negated.passed is False
+
+    negated_zh = evaluate_hard_probe(
+        "subtle_code_bug_audit",
+        "未发现任何问题：不存在可变默认参数，没有差一错误，也并未存在竞态条件。",
+    )
+    assert negated_zh.score == 0.0
+    assert negated_zh.passed is False
+
+    empty_json_with_prose = evaluate_hard_probe(
+        "subtle_code_bug_audit",
+        '{"bugs":[]} There is no mutable default, no off-by-one, no race condition.',
+    )
+    assert empty_json_with_prose.score == 0.0
+
 
 def test_strict_tool_call_schema_evaluator():
     good = evaluate_hard_probe(

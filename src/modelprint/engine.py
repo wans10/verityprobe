@@ -820,9 +820,9 @@ class ModelPrintEngine:
                 "模拟场景（API-TAIL）：中转站 75% 走真 GPT、25% 偷换成 DeepSeek，模拟最隐蔽的按比例掺假偷换",
             ),
         }
-        route, claimed_display, ref_model_id, note = scenario_map.get(
-            scenario, scenario_map["gpt_as_deepseek"]
-        )
+        if scenario not in scenario_map:
+            raise ValueError(f"Unknown demo scenario: {scenario}")
+        route, claimed_display, ref_model_id, note = scenario_map[scenario]
 
         target_ep = EndpointConfig(base_url=route, api_key="", model=claimed_display, provider="mock")
         target_fp, t_stats = await demo_engine.collect_fingerprint(

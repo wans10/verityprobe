@@ -743,9 +743,9 @@ def _distribution_status(st: dict[str, Any]) -> str:
         return "fail" if st["z_score"] > 4 and excess > 0.10 else (
             "warn" if st["z_score"] > 2.5 and excess > 0.05 else "pass"
         )
-    if p <= 0.01 and excess >= 0.05:
+    if p <= 0.005 and excess >= 0.06:
         return "fail"
-    if p <= 0.05 and excess >= 0.02:
+    if p <= 0.015 and excess >= 0.04:
         return "warn"
     return "pass"
 
@@ -1020,6 +1020,21 @@ def fuse_verification_verdict(
     # Preserve historical verdict codes for clients, with narrower interpretations.
     strong_short = st_status in ("warn", "fail") and tok_status == "fail"
     strong_long = hard_lc_severe and hard_cap_drop
+    strong_extreme_st = bool(
+        st_status == "fail"
+        and int(st_cmp.get("num_probes", 0)) >= 12
+        and float(st_cmp.get("excess_jsd", 0.0)) >= 0.45
+        and float(st_cmp.get("z_score", 0.0)) >= 8.0
+        and (st_cmp.get("permutation_p") is None or float(st_cmp["permutation_p"]) <= 0.002)
+    )
+    strong_corroborated = bool(
+        st_status == "fail"
+        and (
+            (style_cmp.get("available") and float(style_cmp["similarity"]) < 0.45)
+            or hard_cap_drop
+            or hard_lc_severe
+        )
+    )
     if st_status == "skipped":
         verdict: Verdict = "INCONCLUSIVE"
         confidence = 0.0
@@ -1030,15 +1045,18 @@ def fuse_verification_verdict(
         confidence = 0.0
         summary_zh = "两端采用的采样或推理设置不同。请先对齐设置再复测，暂不能区分配置差异和换模。"
         summary_en = "Sampling or reasoning settings differ. Align settings and repeat before attributing any drift."
-    elif strong_short or strong_long:
+    elif strong_short or strong_long or strong_extreme_st or strong_corroborated:
         verdict = "FAKE_SPOOFED"
         confidence = min(99.0, 84.0 + (1.0 - composite_sim) * 20.0)
         if strong_short:
             summary_zh = "短答分布和分词计数均偏离基准，疑似换模。请核对版本、模板与采样设置后复测。"
             summary_en = "Both short answers and token counts differ. Possible substitution. Check versions, templates and decoding before repeating."
-        else:
+        elif strong_long:
             summary_zh = "长文本计数偏差且难题得分下降，疑似分流。请用不同长度的请求复测。"
             summary_en = "Long-context counts and task scores differ. Repeat with varied lengths to check for routing changes."
+        else:
+            summary_zh = "即使分词计数一致或缺失，短答分布出现极端偏离或已有多层交叉印证异常，疑似同词表换模。请核对版本与采样设置后复测。"
+            summary_en = "Extreme short-answer divergence or corroborated multi-layer failure suggests substitution even with matching/missing token counts."
     elif (
         st_status != "pass" or tok_status in ("warn", "fail") or hard_lc_suspect
         or hard_cap_drop or tail_suspect or protocol_dna.mixed_backend_suspect

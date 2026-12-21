@@ -538,8 +538,21 @@ def _join_url(base_url: str, path: str) -> str:
     return f"{base}/{path}"
 
 
+_OPENAI_RESOURCE_SUFFIXES = ("/chat/completions", "/completions", "/responses", "/models")
+
+
 def _openai_endpoint_url(base_url: str, resource: str) -> str:
     base = base_url.rstrip("/")
+    for _ in range(2):
+        lower = base.lower()
+        stripped = False
+        for suffix in _OPENAI_RESOURCE_SUFFIXES:
+            if lower.endswith(suffix):
+                base = base[: -len(suffix)].rstrip("/")
+                stripped = True
+                break
+        if not stripped:
+            break
     if base.endswith("/v1") or base.endswith("/v3") or base.endswith("/v4"):
         return f"{base}/{resource.lstrip('/')}"
     # Preserve explicit OpenAI-compatible paths like DashScope compatible-mode

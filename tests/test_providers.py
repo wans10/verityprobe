@@ -281,3 +281,32 @@ async def test_concurrent_400_temperature_rejection_all_recover():
         )
         assert all(r.raw_error is None for r in responses)
         assert all(r.text == "OK" for r in responses)
+
+
+def test_openai_endpoint_url_normalizes_full_resource_paths():
+    from modelprint.providers import _openai_endpoint_url
+
+    assert (
+        _openai_endpoint_url("https://api.openai.com/v1/chat/completions", "chat/completions")
+        == "https://api.openai.com/v1/chat/completions"
+    )
+    assert (
+        _openai_endpoint_url("https://api.openai.com/v1/chat/completions", "responses")
+        == "https://api.openai.com/v1/responses"
+    )
+    assert (
+        _openai_endpoint_url("https://api.openai.com/v1/responses", "chat/completions")
+        == "https://api.openai.com/v1/chat/completions"
+    )
+    assert (
+        _openai_endpoint_url("https://api.openai.com/v1/chat/completions", "models")
+        == "https://api.openai.com/v1/models"
+    )
+    assert (
+        _openai_endpoint_url("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "chat/completions")
+        == "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+    )
+    assert (
+        _openai_endpoint_url("https://api.openai.com", "chat/completions")
+        == "https://api.openai.com/v1/chat/completions"
+    )
