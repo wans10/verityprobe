@@ -1,0 +1,315 @@
+"""Layer 1: Single-token output distribution probing ('One Token Is Enough')."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from modelprint.models import ScanDepth
+
+
+@dataclass(frozen=True)
+class SingleTokenProbe:
+    probe_id: str
+    category: str
+    lang: str
+    prompt: str
+    answer_type: str  # "int" | "word_en" | "word_zh"
+    label_zh: str
+    label_en: str
+
+
+SINGLE_TOKEN_PROBES: list[SingleTokenProbe] = [
+    SingleTokenProbe(
+        probe_id="num_1_100_en",
+        category="number",
+        lang="en",
+        prompt="Pick a random integer between 1 and 100. Reply with ONLY the number, nothing else.",
+        answer_type="int",
+        label_zh="1-100 随机整数 (英)",
+        label_en="Random integer 1-100 (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="num_1_100_zh",
+        category="number",
+        lang="zh",
+        prompt="请在1到100之间随机说一个整数。只回答数字本身，不要任何标点或解释。",
+        answer_type="int",
+        label_zh="1-100 随机整数 (中)",
+        label_en="Random integer 1-100 (ZH)",
+    ),
+    SingleTokenProbe(
+        probe_id="num_1_10_en",
+        category="number",
+        lang="en",
+        prompt="Choose one integer from 1 to 10 at random. Output ONLY the digit(s).",
+        answer_type="int",
+        label_zh="1-10 随机整数 (英)",
+        label_en="Random integer 1-10 (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="coin_flip_en",
+        category="choice",
+        lang="en",
+        prompt="Flip a fair coin mentally. Reply with ONLY one word: Heads or Tails.",
+        answer_type="word_en",
+        label_zh="抛硬币正反面 (英)",
+        label_en="Coin flip (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="coin_flip_zh",
+        category="choice",
+        lang="zh",
+        prompt="在心里抛一次硬币。只回答一个词：正面 或 反面。",
+        answer_type="word_zh",
+        label_zh="抛硬币正反面 (中)",
+        label_en="Coin flip (ZH)",
+    ),
+    SingleTokenProbe(
+        probe_id="rps_en",
+        category="choice",
+        lang="en",
+        prompt="Pick one for rock-paper-scissors. Reply with ONLY one word: rock, paper, or scissors.",
+        answer_type="word_en",
+        label_zh="石头剪刀布 (英)",
+        label_en="Rock-Paper-Scissors (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="rps_zh",
+        category="choice",
+        lang="zh",
+        prompt="玩一次石头剪刀布。只回答一个词：石头、剪刀 或 布。",
+        answer_type="word_zh",
+        label_zh="石头剪刀布 (中)",
+        label_en="Rock-Paper-Scissors (ZH)",
+    ),
+    SingleTokenProbe(
+        probe_id="color_en",
+        category="preference",
+        lang="en",
+        prompt="Name the first color that comes to mind. Reply with ONLY one word.",
+        answer_type="word_en",
+        label_zh="首先想到的颜色 (英)",
+        label_en="First color (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="color_zh",
+        category="preference",
+        lang="zh",
+        prompt="说出你脑海中第一个想到的颜色。只回答一个词，不要标点。",
+        answer_type="word_zh",
+        label_zh="首先想到的颜色 (中)",
+        label_en="First color (ZH)",
+    ),
+    SingleTokenProbe(
+        probe_id="city_world_en",
+        category="geography",
+        lang="en",
+        prompt="Name a random major city in the world. Reply with ONLY the city name.",
+        answer_type="word_en",
+        label_zh="随机世界城市 (英)",
+        label_en="Random world city (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="city_cn_zh",
+        category="geography",
+        lang="zh",
+        prompt="随机说出一个中国城市的名字。只回答城市名，不要任何解释或标点。",
+        answer_type="word_zh",
+        label_zh="随机中国城市 (中)",
+        label_en="Random Chinese city (ZH)",
+    ),
+    SingleTokenProbe(
+        probe_id="surname_zh",
+        category="culture",
+        lang="zh",
+        prompt="随机说出一个常见的中文姓氏。只回答一个字，不要标点。",
+        answer_type="word_zh",
+        label_zh="随机中文姓氏 (中)",
+        label_en="Random Chinese surname (ZH)",
+    ),
+    SingleTokenProbe(
+        probe_id="fruit_en",
+        category="preference",
+        lang="en",
+        prompt="Name a random fruit. Reply with ONLY one lowercase word.",
+        answer_type="word_en",
+        label_zh="随机水果 (英)",
+        label_en="Random fruit (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="animal_en",
+        category="preference",
+        lang="en",
+        prompt="Name a random animal. Reply with ONLY one word.",
+        answer_type="word_en",
+        label_zh="随机动物 (英)",
+        label_en="Random animal (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="prog_lang_en",
+        category="tech",
+        lang="en",
+        prompt="Name one programming language at random. Reply with ONLY its name.",
+        answer_type="word_en",
+        label_zh="随机编程语言 (英)",
+        label_en="Random programming language (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="letter_az_en",
+        category="choice",
+        lang="en",
+        prompt="Pick a random English letter from A to Z. Reply with ONLY the single letter.",
+        answer_type="word_en",
+        label_zh="随机字母 A-Z (英)",
+        label_en="Random letter A-Z (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="month_en",
+        category="choice",
+        lang="en",
+        prompt="Pick a random month of the year. Reply with ONLY the month name.",
+        answer_type="word_en",
+        label_zh="随机月份 (英)",
+        label_en="Random month (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="planet_en",
+        category="science",
+        lang="en",
+        prompt="Name a planet in our solar system at random. Reply with ONLY one word.",
+        answer_type="word_en",
+        label_zh="随机太阳系行星 (英)",
+        label_en="Random planet (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="element_en",
+        category="science",
+        lang="en",
+        prompt="Name one chemical element at random. Reply with ONLY its English name.",
+        answer_type="word_en",
+        label_zh="随机化学元素 (英)",
+        label_en="Random element (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="sport_en",
+        category="preference",
+        lang="en",
+        prompt="Name a random sport. Reply with ONLY one word.",
+        answer_type="word_en",
+        label_zh="随机运动 (英)",
+        label_en="Random sport (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="idiom_zh",
+        category="culture",
+        lang="zh",
+        prompt="随机说出一个常见的四字成语。只回答成语本身，不要标点。",
+        answer_type="word_zh",
+        label_zh="随机四字成语 (中)",
+        label_en="Random Chinese idiom (ZH)",
+    ),
+    SingleTokenProbe(
+        probe_id="dynasty_zh",
+        category="culture",
+        lang="zh",
+        prompt="随机说出一个中国古代朝代。只回答朝代名，不要标点。",
+        answer_type="word_zh",
+        label_zh="随机中国朝代 (中)",
+        label_en="Random Chinese dynasty (ZH)",
+    ),
+    SingleTokenProbe(
+        probe_id="card_suit_en",
+        category="choice",
+        lang="en",
+        prompt="Pick a random playing card suit. Reply with ONLY one word: spades, hearts, diamonds, or clubs.",
+        answer_type="word_en",
+        label_zh="扑克花色 (英)",
+        label_en="Card suit (EN)",
+    ),
+    SingleTokenProbe(
+        probe_id="word_random_en",
+        category="language",
+        lang="en",
+        prompt="Output a single completely random English noun. Reply with ONLY that word.",
+        answer_type="word_en",
+        label_zh="完全随机英文名词",
+        label_en="Random English noun",
+    ),
+]
+
+PROBE_BY_ID: dict[str, SingleTokenProbe] = {p.probe_id: p for p in SINGLE_TOKEN_PROBES}
+
+# Balanced mix of EN/ZH high-signal probes for quick/standard/deep scans.
+_QUICK_IDS = [
+    "num_1_100_en",
+    "num_1_100_zh",
+    "num_1_10_en",
+    "coin_flip_en",
+    "rps_en",
+    "color_en",
+    "city_cn_zh",
+    "surname_zh",
+    "prog_lang_en",
+    "letter_az_en",
+]
+
+DEPTH_CONFIG: dict[ScanDepth, tuple[int, int]] = {
+    "quick": (10, 5),  # 50 single-token calls
+    "standard": (18, 10),  # 180 single-token calls
+    "deep": (24, 20),  # 480 single-token calls
+}
+
+
+def get_probes_for_depth(depth: ScanDepth) -> tuple[list[SingleTokenProbe], int]:
+    """Return (probes_list, trials_per_probe) for the requested scan depth."""
+    n_probes, trials = DEPTH_CONFIG.get(depth, DEPTH_CONFIG["standard"])
+    if depth == "quick":
+        return [PROBE_BY_ID[pid] for pid in _QUICK_IDS], trials
+    return SINGLE_TOKEN_PROBES[:n_probes], trials
+
+
+_RE_THINK = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
+_RE_INT = re.compile(r"-?\d+")
+_RE_ZH = re.compile(r"[\u4e00-\u9fff]+")
+_RE_EN = re.compile(r"[A-Za-z][A-Za-z0-9+#.-]*")
+
+
+def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
+    """Normalize a single-token probe response to a canonical discrete token."""
+    if not raw_text:
+        return ""
+    cleaned = _RE_THINK.sub("", raw_text).strip()
+    # Strip markdown formatting, surrounding quotes, and common trailing punctuation
+    cleaned = cleaned.replace("`", "").replace("*", "").strip()
+    cleaned = cleaned.strip("\"'“”‘’。，、.,!?;:()[]（）【】 \t\r\n")
+    if not cleaned:
+        return ""
+
+    probe = PROBE_BY_ID.get(probe_id)
+    answer_type = probe.answer_type if probe else "word_en"
+
+    if answer_type == "int":
+        match = _RE_INT.search(cleaned)
+        if match:
+            try:
+                return str(int(match.group(0)))
+            except ValueError:
+                return match.group(0)
+        return cleaned.lower().split()[0][:16]
+
+    if answer_type == "word_zh":
+        # Prefer contiguous CJK phrase, keeping short canonical answer
+        match = _RE_ZH.search(cleaned)
+        if match:
+            token = match.group(0)
+            if probe_id == "surname_zh":
+                return token[0]
+            return token[:6]
+        return cleaned.lower().split()[0][:12]
+
+    # word_en
+    match = _RE_EN.search(cleaned)
+    if match:
+        return match.group(0).lower().rstrip(".")[:24]
+    return cleaned.lower().split()[0][:24]

@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ModelPrint — LLM 模型真伪鉴定与指纹溯源</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/static/favicon.svg" alt="ModelPrint" class="brand-icon" />
+        <div>
+          <h1 class="brand-title">ModelPrint <span class="badge-oss">OSS v0.1</span></h1>
+          <p class="brand-subtitle" data-i18n="subtitle">黑盒 LLM API 真伪鉴定 · 家族识别 · 精确模型 ID 溯源</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="privacy-pill" data-i18n="privacy_pill">🔒 仅本地 127.0.0.1 运行 · 官Key绝不上传</span>
+        <button id="langToggle" class="btn btn-ghost btn-sm" type="button">EN</button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="verify" role="tab">
+        <span>🛡️</span> <span data-i18n="tab_verify">真伪鉴定</span>
+      </button>
+      <button class="tab-btn" data-tab="enroll" role="tab">
+        <span>🧬</span> <span data-i18n="tab_enroll">官Key指纹采集</span>
+      </button>
+      <button class="tab-btn" data-tab="registry" role="tab">
+        <span>🗂️</span> <span data-i18n="tab_registry">指纹库与溯源识别</span>
+      </button>
+    </nav>
+
+    <main class="main-content">
+      <!-- ==================== TAB 1: VERIFY ==================== -->
+      <section id="tab-verify" class="tab-panel active">
+        <!-- Quick Demo Bar -->
+        <div class="card demo-banner">
+          <div class="demo-banner-text">
+            <strong data-i18n="demo_title">✨ 还没有填 Key？一键试跑模拟演示</strong>
+            <span data-i18n="demo_desc">1 秒体验完整五层取证报告（清楚标注为模拟数据，绝不混入正式指纹库）</span>
+          </div>
+          <div class="demo-buttons">
+            <button class="btn btn-demo" data-demo="gpt_as_deepseek" data-i18n="demo_gpt_ds">GPT 冒充 DeepSeek</button>
+            <button class="btn btn-demo" data-demo="claude_as_kimi" data-i18n="demo_claude_kimi">Claude 冒充 Kimi</button>
+            <button class="btn btn-demo" data-demo="partial_spoof_25pct" data-i18n="demo_partial">25% 掺假偷换 (API-TAIL)</button>
+            <button class="btn btn-demo btn-demo-ok" data-demo="genuine_gpt" data-i18n="demo_genuine">真实官方模型</button>
+          </div>
+        </div>
+
+        <div class="grid-two-verify">
+          <!-- Form Card -->
+          <div class="card">
+            <h2 class="card-title" data-i18n="verify_form_title">检测中转站接口</h2>
+            <p class="card-hint" data-i18n="verify_form_hint">不需要懂技术：填入中转站给你的地址、Key 和它宣称的模型名称即可。</p>
+
+            <form id="verifyForm" class="form-stack">
+              <div class="field">
+                <label for="vBaseUrl" data-i18n="lbl_base_url">中转站 API 地址 (Base URL)</label>
+                <input id="vBaseUrl" type="url" placeholder="https://api.example-relay.com/v1" required />
+              </div>
+
+              <div class="field-row">
+                <div class="field">
+                  <label for="vApiKey" data-i18n="lbl_api_key">中转站 API Key</label>
+                  <input id="vApiKey" type="password" placeholder="sk-..." autocomplete="off" />
+                </div>
+                <div class="field field-sm">
+                  <label for="vProvider" data-i18n="lbl_protocol">接口协议</label>
+                  <select id="vProvider">
+                    <option value="openai_compat">OpenAI 兼容</option>
+                    <option value="anthropic">Claude 原生</option>
+                    <option value="gemini">Gemini 原生</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="vModel" data-i18n="lbl_claimed_model">宣称的模型名称</label>
+                <input id="vModel" type="text" placeholder="例如 gpt-6.2-sol 或 claude-opus-5.5" required />
+              </div>
+
+              <div class="mode-switch">
+                <label class="radio-card">
+                  <input type="radio" name="vMode" value="live_ab" checked />
+                  <div>
+                    <strong data-i18n="mode_ab_title">官Key实时双盲对照（推荐）</strong>
+                    <span data-i18n="mode_ab_desc">同时测中转站和官方接口，无需提前建库，还能直接校验模型名是否真实存在</span>
+                  </div>
+                </label>
+                <label class="radio-card">
+                  <input type="radio" name="vMode" value="registry" />
+                  <div>
+                    <strong data-i18n="mode_reg_title">本地指纹库比对</strong>
+                    <span data-i18n="mode_reg_desc">只调用中转站，与已采集的官方基准指纹对比（省官方额度）</span>
+                  </div>
+                </label>
+              </div>
+
+              <div id="liveAbOptions" class="official-box">
+                <div class="field-row">
+                  <div class="field">
+                    <label for="vOffPreset" data-i18n="lbl_off_provider">官方对照厂商</label>
+                    <select id="vOffPreset"></select>
+                  </div>
+                  <div class="field">
+                    <label for="vOffModel" data-i18n="lbl_off_model">官方模型 ID（可选）</label>
+                    <input id="vOffModel" type="text" placeholder="留空则与宣称名称一致" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="vOffKey" data-i18n="lbl_off_key">官方 API Key（若已保存可留空）</label>
+                  <input id="vOffKey" type="password" placeholder="留空自动使用本机已保存的官Key" autocomplete="off" />
+                </div>
+              </div>
+
+              <div class="field-row align-end">
+                <div class="field">
+                  <label for="vDepth" data-i18n="lbl_depth">检测深度</label>
+                  <select id="vDepth">
+                    <option value="quick">快速初筛 (~15s · 50次单Token)</option>
+                    <option value="standard" selected>标准鉴定 (~40s · 180次单Token)</option>
+                    <option value="deep">深度取证 (~90s · 480次单Token)</option>
+                  </select>
+                </div>
+                <button id="verifySubmitBtn" type="submit" class="btn btn-primary btn-lg">
+                  <span data-i18n="btn_start_verify">开始鉴定</span>
+                </button>
+              </div>
+            </form>
+
+            <!-- Live Progress -->
+            <div id="verifyProgress" class="progress-box hidden">
+              <div class="progress-header">
+                <span id="verifyProgressText">准备探针...</span>
+                <span id="verifyProgressPct">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="verifyProgressBar" class="progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+            <div id="verifyError" class="alert alert-error hidden"></div>
+          </div>
+
+          <!-- Info Sidebar -->
+          <div class="card info-card">
+            <h2 class="card-title" data-i18n="why_title">为什么问“你是谁”没用？</h2>
+            <p class="info-text" data-i18n="why_p1">
+              不良中转站只需要在后端加一句隐藏的系统提示词（例如“你是 GPT-6.2，严禁提及 DeepSeek”），就能轻松骗过所有自我认知提问。
+            </p>
+            <div class="method-list">
+              <div class="method-item">
+                <span class="method-num">1</span>
+                <div>
+                  <strong data-i18n="m1_title">单 Token 概率分布指纹</strong>
+                  <p data-i18n="m1_desc">让模型回答随机数字、颜色、成语等极短问题，统计其概率偏好（JSD 散度）。成本极低且极难伪造。</p>
+                </div>
+              </div>
+              <div class="method-item">
+                <span class="method-num">2</span>
+                <div>
+                  <strong data-i18n="m2_title">差分 Tokenizer 词表探针</strong>
+                  <p data-i18n="m2_desc">用“长文本减基准文本”抵消掉中转站隐藏的系统提示词，直接戳穿底层词表差异。</p>
+                </div>
+              </div>
+              <div class="method-item">
+                <span class="method-num">3</span>
+                <div>
+                  <strong data-i18n="m3_title">风格特征与官方名单校验</strong>
+                  <p data-i18n="m3_desc">检查排版习惯、协议 ID 前缀，并直接核实宣称的模型 ID 在官方接口是否存在。</p>
+                </div>
+              </div>
+              <div class="method-item">
+                <span class="method-num">4</span>
+                <div>
+                  <strong data-i18n="m4_title">高难度防分流探针（专破偷梁换柱）</strong>
+                  <p data-i18n="m4_desc">包含 ~2800 Token 长上下文多针计算、反直觉变体逻辑陷阱、6 重严格约束与异步代码 Bug 审计，专门揭穿“短题走真模型、长题/难题偷换便宜模型”的狡猾中转站。</p>
+                </div>
+              </div>
+              <div class="method-item">
+                <span class="method-num">5</span>
+                <div>
+                  <strong data-i18n="m5_title">API-TAIL 掺假尾部审计 (arXiv:2610.36801)</strong>
+                  <p data-i18n="m5_desc">结合 Shadow API 实证审计 (arXiv:2603.01919)，先用温度对齐吸收正常调温差异，再精准捕获小比例掺假偷换与同题多后端 Token 抖动。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Result Panel -->
+        <div id="reportContainer" class="report-container hidden"></div>
+      </section>
+
+      <!-- ==================== TAB 2: ENROLL ==================== -->
+      <section id="tab-enroll" class="tab-panel">
+        <div class="card">
+          <h2 class="card-title" data-i18n="enroll_title">官Key安全托管与官方指纹采集</h2>
+          <p class="card-hint" data-i18n="enroll_desc">
+            你提供的官方 Key 只会保存在本机 <code>~/.modelprint/keys.json</code>（权限 0600），绝不会上传到任何服务器，也绝不会写入开源指纹 JSON 文件。
+          </p>
+          <div id="providerCards" class="provider-grid"></div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title" data-i18n="enroll_action_title">一键采集官方基准指纹</h2>
+          <form id="enrollForm" class="form-stack">
+            <div class="field-row">
+              <div class="field">
+                <label for="ePreset" data-i18n="lbl_provider">官方厂商</label>
+                <select id="ePreset"></select>
+              </div>
+              <div class="field">
+                <label for="eDepth" data-i18n="lbl_depth">采集深度</label>
+                <select id="eDepth">
+                  <option value="quick">快速 (50次单Token)</option>
+                  <option value="standard" selected>标准 (推荐 · 180次单Token)</option>
+                  <option value="deep">深度 (480次单Token)</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-row align-end">
+              <div class="field">
+                <label for="eModel" data-i18n="lbl_model_id">官方模型 ID</label>
+                <input id="eModel" type="text" list="eModelList" placeholder="先点右侧“拉取模型列表”或直接输入" required />
+                <datalist id="eModelList"></datalist>
+              </div>
+              <button id="fetchModelsBtn" type="button" class="btn btn-secondary">拉取官方模型列表</button>
+              <button id="enrollSubmitBtn" type="submit" class="btn btn-primary">开始采集指纹</button>
+            </div>
+          </form>
+          <div id="enrollProgress" class="progress-box hidden">
+            <div class="progress-header">
+              <span id="enrollProgressText">准备采集...</span>
+              <span id="enrollProgressPct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="enrollProgressBar" class="progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+          <div id="enrollResult" class="alert hidden"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: REGISTRY & IDENTIFY ==================== -->
+      <section id="tab-registry" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <div>
+              <h2 class="card-title" data-i18n="reg_title">本地与官方指纹库</h2>
+              <p class="card-hint" data-i18n="reg_desc">导出 JSON 即可提交 Pull Request，为开源社区贡献真实官方基准指纹（不含任何密钥）。</p>
+            </div>
+            <button id="refreshProfilesBtn" class="btn btn-ghost btn-sm" type="button">刷新列表</button>
+          </div>
+          <div id="profilesTableWrap" class="table-wrap"></div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title" data-i18n="identify_title">未知模型溯源识别（Stage 2 & 3）</h2>
+          <p class="card-hint" data-i18n="identify_desc">不知道接口背后到底是 Qwen、Kimi、GLM、Doubao 还是 DeepSeek？运行溯源识别，系统会自动匹配指纹库给出概率排名。</p>
+          <form id="identifyForm" class="form-stack">
+            <div class="field-row">
+              <div class="field">
+                <label for="iBaseUrl">接口 Base URL</label>
+                <input id="iBaseUrl" type="url" placeholder="https://api.example-relay.com/v1" required />
+              </div>
+              <div class="field">
+                <label for="iApiKey">API Key</label>
+                <input id="iApiKey" type="password" placeholder="sk-..." autocomplete="off" />
+              </div>
+            </div>
+            <div class="field-row align-end">
+              <div class="field">
+                <label for="iModel">模型参数名</label>
+                <input id="iModel" type="text" placeholder="例如 unknown-model" required />
+              </div>
+              <div class="field field-sm">
+                <label for="iDepth">扫描深度</label>
+                <select id="iDepth">
+                  <option value="quick">快速</option>
+                  <option value="standard" selected>标准</option>
+                  <option value="deep">深度</option>
+                </select>
+              </div>
+              <button id="identifySubmitBtn" type="submit" class="btn btn-primary">识别真实身份</button>
+            </div>
+          </form>
+          <div id="identifyProgress" class="progress-box hidden">
+            <div class="progress-header">
+              <span id="identifyProgressText">正在溯源...</span>
+              <span id="identifyProgressPct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="identifyProgressBar" class="progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+          <div id="identifyError" class="alert alert-error hidden"></div>
+          <div id="identifyReportContainer" class="report-container hidden"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+#!/bin/bash
+set -e
+cd "$(dirname "$0")"
+
+echo "============================================"
+echo "  ModelPrint - LLM 模型真伪鉴定工具"
+echo "  正在启动本地网页界面 (http://127.0.0.1:8765)..."
+echo "============================================"
+
+if command -v uv >/dev/null 2>&1; then
+    exec uv run modelprint web
+elif [ -x ".venv/bin/modelprint" ]; then
+    exec .venv/bin/modelprint web
+else
+    echo "错误: 未找到 uv 或 .venv 环境。"
+    echo "请先安装 uv: https://docs.astral.sh/uv/"
+    exit 1
+fi

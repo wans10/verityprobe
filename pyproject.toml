@@ -1,0 +1,75 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "modelprint"
+version = "0.1.0"
+description = "Open-source black-box LLM API fingerprinting, authenticity verification, family classification, and model ID identification."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "ModelPrint Contributors" }]
+keywords = [
+    "llm",
+    "fingerprinting",
+    "api-verification",
+    "model-spoofing",
+    "tokenizer",
+    "jsd",
+    "security",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "httpx>=0.27",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "typer>=0.12",
+    "rich>=13.9",
+    "numpy>=2.0",
+    "tiktoken>=0.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.7",
+]
+
+[project.urls]
+Homepage = "https://github.com/wans10/modelprint"
+Repository = "https://github.com/wans10/modelprint"
+Issues = "https://github.com/wans10/modelprint/issues"
+
+[project.scripts]
+modelprint = "modelprint.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/modelprint"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/modelprint/web/static" = "modelprint/web/static"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501", "B008"]

@@ -1,0 +1,308 @@
+"""Typer + Rich command-line interface for ModelPrint."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+import typer
+import uvicorn
+from rich.console import Console
+from rich.panel import Panel
+from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
+from rich.table import Table
+
+from modelprint.config import PROVIDER_PRESETS, get_provider_type, resolve_provider_key
+from modelprint.engine import ModelPrintEngine
+from modelprint.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
+from modelprint.registry import FingerprintRegistry
+from modelprint.report import report_to_json, report_to_markdown
+
+app = typer.Typer(
+    name="modelprint",
+    help="ModelPrint — 黑盒 LLM API 模型真伪鉴定与指纹溯源工具",
+    no_args_is_help=True,
+)
+console = Console()
+
+_VERDICT_COLORS = {
+    "VERIFIED_GENUINE": "bold green",
+    "SUSPICIOUS_MODIFIED": "bold yellow",
+    "FAKE_SPOOFED": "bold red",
+    "INCONCLUSIVE": "bold cyan",
+}
+
+_VERDICT_ZH = {
+    "VERIFIED_GENUINE": "通过鉴定（与官方一致）",
+    "SUSPICIOUS_MODIFIED": "疑似套壳修改 / 混用",
+    "FAKE_SPOOFED": "高度疑似假模型",
+    "INCONCLUSIVE": "证据不足",
+}
+
+
+def _render_report(report: VerificationReport) -> None:
+    color = _VERDICT_COLORS.get(report.verdict, "white")
+    title = f"[{color}]{_VERDICT_ZH.get(report.verdict, report.verdict)}[/]  (置信度 {report.confidence:.1f}%)"
+    body = (
+        f"[bold]宣称模型:[/] {report.claimed_model}\n"
+        f"[bold]目标地址:[/] {report.target_base_url}\n"
+        f"[bold]综合相似度:[/] {report.composite_similarity * 100:.1f}%\n\n"
+        f"{report.summary_zh}"
+    )
+    console.print(Panel(body, title=title, border_style=color.replace("bold ", "")))
+
+    if report.layers:
+        table = Table(title="五层取证证据", show_lines=False)
+        table.add_column("检测层", style="cyan")
+        table.add_column("状态")
+        table.add_column("相似度", justify="right")
+        table.add_column("权重", justify="right")
+        table.add_column("说明")
+        names = {
+            "single_token": "单Token分布(JSD)",
+            "tokenizer": "差分Tokenizer",
+            "hard_probes": "高难度防分流探针",
+            "api_tail": "API-TAIL 掺假尾部审计",
+            "stylometry": "行为风格",
+        }
+        s_map = {"pass": "[green]通过[/]", "warn": "[yellow]警告[/]", "fail": "[red]失败[/]", "skipped": "[dim]跳过[/]"}
+        for layer in report.layers:
+            table.add_row(
+                names.get(layer.name, layer.name),
+                s_map.get(layer.status, layer.status),
+                f"{layer.score * 100:.1f}%",
+                f"{layer.weight * 100:.0f}%",
+                layer.summary_zh,
+            )
+        console.print(table)
+
+    if report.closest_families:
+        ft = Table(title="疑似真实家族排名 (Stage 2)")
+        ft.add_column("排名", width=6)
+        ft.add_column("家族", style="magenta")
+        ft.add_column("置信概率", justify="right")
+        ft.add_column("最高相似度", justify="right")
+        for idx, fam in enumerate(report.closest_families, start=1):
+            ft.add_row(
+                f"#{idx}",
+                fam["label_zh"],
+                f"{fam['probability'] * 100:.1f}%",
+                f"{fam['best_similarity'] * 100:.1f}%",
+            )
+        console.print(ft)
+
+    if report.closest_models:
+        mt = Table(title="最接近的具体模型 ID (Stage 3)")
+        mt.add_column("排名", width=6)
+        mt.add_column("模型 ID", style="green")
+        mt.add_column("家族")
+        mt.add_column("置信概率", justify="right")
+        mt.add_column("综合相似度", justify="right")
+        for idx, m in enumerate(report.closest_models, start=1):
+            mt.add_row(
+                f"#{idx}",
+                m.model_id,
+                m.family,
+                f"{m.posterior_prob * 100:.1f}%",
+                f"{m.composite_similarity * 100:.1f}%",
+            )
+        console.print(mt)
+
+
+def _save_report_if_requested(report: VerificationReport, json_out: Path | None, md_out: Path | None) -> None:
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(report_to_json(report), encoding="utf-8")
+        console.print(f"[dim]JSON 报告已保存到: {json_out}[/]")
+    if md_out is not None:
+        md_out.parent.mkdir(parents=True, exist_ok=True)
+        md_out.write_text(report_to_markdown(report), encoding="utf-8")
+        console.print(f"[dim]Markdown 报告已保存到: {md_out}[/]")
+
+
+@app.command()
+def web(
+    host: str = typer.Option("127.0.0.1", help="监听地址（建议保持 127.0.0.1 仅本机访问）"),
+    port: int = typer.Option(8765, help="监听端口"),
+    no_browser: bool = typer.Option(False, "--no-browser", help="启动时不自动打开浏览器"),
+) -> None:
+    """启动本地可视化 Web 鉴定界面。"""
+    url = f"http://{host}:{port}"
+    console.print(f"[bold green]ModelPrint Web 界面已启动:[/] {url}")
+    if not no_browser:
+        def _open() -> None:
+            time.sleep(0.8)
+            webbrowser.open(url)
+        threading.Thread(target=_open, daemon=True).start()
+    uvicorn.run("modelprint.web.app:app", host=host, port=port, log_level="warning")
+
+
+@app.command()
+def demo(
+    scenario: str = typer.Option(
+        "gpt_as_deepseek",
+        help="模拟场景: gpt_as_deepseek | claude_as_kimi | genuine_gpt | partial_spoof_25pct",
+    ),
+    depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
+    json_out: Path | None = typer.Option(None, "--json-out", help="导出 JSON 报告路径"),
+) -> None:
+    """运行完全离线的模拟鉴定演示（无需任何 API Key）。"""
+    engine = ModelPrintEngine()
+    report = asyncio.run(engine.run_demo(scenario=scenario, depth=depth))
+    _render_report(report)
+    _save_report_if_requested(report, json_out, None)
+
+
+@app.command()
+def verify(
+    base_url: str = typer.Option(..., "--base-url", help="待检测中转站的 Base URL"),
+    api_key: str = typer.Option(..., "--api-key", help="待检测中转站的 API Key"),
+    model: str = typer.Option(..., "--model", help="中转站宣称的模型 ID"),
+    provider: str = typer.Option("openai_compat", help="中转站协议: openai_compat | anthropic | gemini"),
+    official_provider: str | None = typer.Option(None, "--official-provider", help="官方提供商（启用实时双盲对照）"),
+    official_key: str | None = typer.Option(None, "--official-key", help="官方 API Key（可留空自动读取环境变量/本地保存）"),
+    official_model: str | None = typer.Option(None, "--official-model", help="官方模型 ID（默认与 --model 相同）"),
+    depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
+    json_out: Path | None = typer.Option(None, "--json-out", help="导出 JSON 报告路径"),
+    md_out: Path | None = typer.Option(None, "--md-out", help="导出 Markdown 报告路径"),
+) -> None:
+    """鉴定某个中转站接口的模型真伪。"""
+    target_ep = EndpointConfig(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        provider=provider,  # type: ignore[arg-type]
+    )
+    engine = ModelPrintEngine()
+
+    async def _run() -> VerificationReport:
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("{task.description}"),
+            BarColumn(),
+            TextColumn("{task.completed}/{task.total}"),
+            console=console,
+        ) as progress:
+            task = progress.add_task("准备探针...", total=100)
+
+            def cb(evt: dict) -> None:
+                progress.update(task, total=max(evt.get("total", 100), 1), completed=evt.get("done", 0), description=evt.get("message", ""))
+
+            if official_provider:
+                preset = PROVIDER_PRESETS.get(official_provider)
+                if not preset:
+                    raise typer.BadParameter(f"未知的官方提供商: {official_provider}")
+                resolved_key = official_key or resolve_provider_key(official_provider)
+                if not resolved_key:
+                    raise typer.BadParameter(f"请提供 --official-key 或先配置 {preset['env_var']}")
+                off_ep = EndpointConfig(
+                    base_url=preset["base_url"],
+                    api_key=resolved_key,
+                    model=official_model or model,
+                    provider=preset["provider"],
+                )
+                return await engine.verify_live_ab(target_ep, off_ep, depth=depth, progress_cb=cb)
+            return await engine.verify_against_registry(target_ep, claimed_model=model, depth=depth, progress_cb=cb)
+
+    report = asyncio.run(_run())
+    _render_report(report)
+    _save_report_if_requested(report, json_out, md_out)
+
+
+@app.command()
+def enroll(
+    provider: str = typer.Option(..., "--provider", help="官方提供商: openai | anthropic | gemini | xai | deepseek | qwen | kimi | glm | doubao"),
+    model: str = typer.Option(..., "--model", help="官方模型 ID"),
+    api_key: str | None = typer.Option(None, "--api-key", help="官方 API Key（可留空读取环境变量/本地保存）"),
+    display_name: str | None = typer.Option(None, "--name", help="展示名称"),
+    depth: ScanDepth = typer.Option("standard", help="采集深度: quick | standard | deep"),
+    save_dir: Path | None = typer.Option(None, "--save-dir", help="自定义保存目录"),
+) -> None:
+    """使用官方 API Key 采集并保存一份纯净的官方基准指纹。"""
+    preset = PROVIDER_PRESETS.get(provider)
+    if not preset:
+        raise typer.BadParameter(f"未知的提供商: {provider}")
+    key = api_key or resolve_provider_key(provider)
+    if not key:
+        raise typer.BadParameter(f"未找到 API Key，请传入 --api-key 或设置 {preset['env_var']}")
+
+    ep = EndpointConfig(
+        base_url=preset["base_url"],
+        api_key=key,
+        model=model,
+        provider=get_provider_type(provider),
+    )
+    family: ModelFamily = preset["family"]
+    engine = ModelPrintEngine()
+
+    async def _run() -> Path:
+        with Progress(SpinnerColumn(), TextColumn("{task.description}"), BarColumn(), console=console) as progress:
+            task = progress.add_task("采集官方指纹...", total=100)
+
+            def cb(evt: dict) -> None:
+                progress.update(task, total=max(evt.get("total", 100), 1), completed=evt.get("done", 0), description=evt.get("message", ""))
+
+            profile, path = await engine.enroll_official(
+                ep,
+                family=family,
+                display_name=display_name or model,
+                depth=depth,
+                save_dir=save_dir,
+                progress_cb=cb,
+            )
+            console.print(f"[green]采集完成![/] 指纹 ID: `{profile.profile_id}` | Self-JSD 基线: {profile.self_jsd_baseline}")
+            return path
+
+    out_path = asyncio.run(_run())
+    console.print(f"已保存至: {out_path}")
+
+
+@app.command()
+def identify(
+    base_url: str = typer.Option(..., "--base-url", help="待溯源接口的 Base URL"),
+    api_key: str = typer.Option(..., "--api-key", help="API Key"),
+    model: str = typer.Option(..., "--model", help="接口使用的模型参数名"),
+    provider: str = typer.Option("openai_compat", help="协议类型: openai_compat | anthropic | gemini"),
+    depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
+    json_out: Path | None = typer.Option(None, "--json-out", help="导出 JSON 报告路径"),
+) -> None:
+    """对未知接口进行家族与精确模型 ID 溯源识别。"""
+    ep = EndpointConfig(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        provider=provider,  # type: ignore[arg-type]
+    )
+    engine = ModelPrintEngine()
+    report = asyncio.run(engine.identify(ep, depth=depth))
+    _render_report(report)
+    _save_report_if_requested(report, json_out, None)
+
+
+@app.command("list")
+def list_profiles(
+    as_json: bool = typer.Option(False, "--json", help="以 JSON 格式输出"),
+) -> None:
+    """列出本地指纹库中的所有官方/用户基准指纹。"""
+    registry = FingerprintRegistry()
+    profiles = registry.list_profiles()
+    if as_json:
+        console.print(json.dumps([p.model_dump() for p in profiles], indent=2, ensure_ascii=False))
+        return
+    if not profiles:
+        console.print("[yellow]当前本地指纹库为空。[/] 请运行 `modelprint web` 或 `modelprint enroll` 采集官方模型指纹，或运行 `modelprint demo` 体验离线模拟。")
+        return
+    table = Table(title="已录入的模型指纹库")
+    table.add_column("指纹 ID", style="cyan")
+    table.add_column("家族", style="magenta")
+    table.add_column("模型 ID", style="green")
+    table.add_column("深度")
+    table.add_column("来源")
+    table.add_column("探针数", justify="right")
+    for p in profiles:
+        table.add_row(p.profile_id, p.family, p.model_id, p.depth, p.source, str(len(p.single_token)))
+    console.print(table)

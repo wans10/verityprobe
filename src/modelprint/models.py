@@ -1,0 +1,198 @@
+"""Core Pydantic schemas for ModelPrint."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_serializer
+
+ProviderType = Literal["openai", "anthropic", "gemini", "xai", "openai_compat", "mock"]
+
+ModelFamily = Literal[
+    "openai",
+    "anthropic",
+    "google",
+    "xai",
+    "deepseek",
+    "qwen",
+    "kimi",
+    "glm",
+    "doubao",
+    "llama",
+    "mistral",
+    "unknown",
+]
+
+Verdict = Literal[
+    "VERIFIED_GENUINE",
+    "SUSPICIOUS_MODIFIED",
+    "FAKE_SPOOFED",
+    "INCONCLUSIVE",
+]
+
+ScanDepth = Literal["quick", "standard", "deep"]
+
+
+def utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+class EndpointConfig(BaseModel):
+    """Connection config for an LLM endpoint. Secrets are redacted in repr/serialization."""
+
+    base_url: str
+    api_key: str = Field(default="", repr=False)
+    model: str
+    provider: ProviderType = "openai_compat"
+    timeout_s: float = 30.0
+    extra_headers: dict[str, str] = Field(default_factory=dict, repr=False)
+
+    @field_serializer("api_key")
+    def _redact_api_key(self, value: str) -> str:
+        if not value:
+            return ""
+        if len(value) <= 8:
+            return "***"
+        return f"{value[:3]}...{value[-4:]}"
+
+    def safe_url(self) -> str:
+        return self.base_url.rstrip("/")
+
+
+class LLMResponse(BaseModel):
+    """Normalized response returned by UnifiedLLMClient."""
+
+    text: str = ""
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    response_id: str | None = None
+    echoed_model: str | None = None
+    system_fingerprint: str | None = None
+    latency_ms: float = 0.0
+    ttft_ms: float | None = None
+    raw_error: str | None = None
+    supports_logprobs: bool | None = None
+
+
+class SingleTokenDistribution(BaseModel):
+    probe_id: str
+    counts: dict[str, int] = Field(default_factory=dict)
+    total_trials: int = 0
+    error_count: int = 0
+    prompt_token_variants: list[int] = Field(default_factory=list)
+
+
+class TokenizerProfile(BaseModel):
+    baseline_prompt_tokens: int | None = None
+    deltas: dict[str, int] = Field(default_factory=dict)
+    available: bool = False
+
+
+class StylometryProfile(BaseModel):
+    features: dict[str, float] = Field(default_factory=dict)
+    sample_outputs: dict[str, str] = Field(default_factory=dict)
+
+
+class HardProbeResult(BaseModel):
+    probe_id: str
+    label_zh: str
+    label_en: str
+    score: float = 0.0
+    passed: bool = False
+    checks_passed: list[str] = Field(default_factory=list)
+    checks_failed: list[str] = Field(default_factory=list)
+    prompt_tokens: int | None = None
+    latency_ms: float = 0.0
+    output_snippet: str = ""
+
+
+class HardProbeProfile(BaseModel):
+    results: dict[str, HardProbeResult] = Field(default_factory=dict)
+    avg_score: float = 0.0
+    long_context_prompt_tokens: int | None = None
+    available: bool = False
+
+
+class ProtocolDNA(BaseModel):
+    id_prefixes: list[str] = Field(default_factory=list)
+    echoed_models: list[str] = Field(default_factory=list)
+    system_fingerprints: list[str] = Field(default_factory=list)
+    supports_logprobs: bool | None = None
+    avg_ttft_ms: float | None = None
+    avg_latency_ms: float | None = None
+    model_echo_mismatch: bool = False
+    official_model_exists: bool | None = None
+    mixed_backend_suspect: bool = False
+    same_prompt_token_oscillations: int = 0
+    red_flags: list[str] = Field(default_factory=list)
+
+
+class FingerprintProfile(BaseModel):
+    """Public, secret-free statistical fingerprint of a model."""
+
+    schema_version: str = "1.0"
+    profile_id: str
+    provider: ProviderType
+    family: ModelFamily = "unknown"
+    model_id: str
+    display_name: str
+    created_at: str = Field(default_factory=utc_now_iso)
+    probe_pack_version: str = "1.0"
+    depth: ScanDepth = "standard"
+    single_token: dict[str, SingleTokenDistribution] = Field(default_factory=dict)
+    self_jsd_baseline: dict[str, float] = Field(default_factory=dict)
+    tokenizer: TokenizerProfile = Field(default_factory=TokenizerProfile)
+    stylometry: StylometryProfile = Field(default_factory=StylometryProfile)
+    hard_probes: HardProbeProfile = Field(default_factory=HardProbeProfile)
+    protocol_dna: ProtocolDNA = Field(default_factory=ProtocolDNA)
+    content_sha256: str = ""
+    source: Literal["official", "user", "demo"] = "user"
+    notes: str = ""
+
+
+class LayerScore(BaseModel):
+    name: str
+    available: bool = True
+    score: float = 0.0  # 0..1 similarity (1 = identical)
+    distance: float = 0.0  # 0..1 distance (0 = identical)
+    weight: float = 0.0
+    status: Literal["pass", "warn", "fail", "skipped"] = "skipped"
+    summary_zh: str = ""
+    summary_en: str = ""
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class IdentificationMatch(BaseModel):
+    profile_id: str
+    family: ModelFamily
+    model_id: str
+    display_name: str
+    posterior_prob: float
+    composite_similarity: float
+    jsd_distance: float
+    tokenizer_distance: float | None = None
+    stylometry_distance: float | None = None
+
+
+class VerificationReport(BaseModel):
+    report_id: str
+    created_at: str = Field(default_factory=utc_now_iso)
+    mode: Literal["registry", "live_ab", "identify", "demo"]
+    claimed_model: str
+    target_base_url: str
+    verdict: Verdict
+    confidence: float  # 0..100
+    composite_similarity: float  # 0..1
+    layers: list[LayerScore] = Field(default_factory=list)
+    red_flags: list[str] = Field(default_factory=list)
+    summary_zh: str = ""
+    summary_en: str = ""
+    closest_families: list[dict[str, Any]] = Field(default_factory=list)
+    closest_models: list[IdentificationMatch] = Field(default_factory=list)
+    probe_stats: dict[str, Any] = Field(default_factory=dict)
+    per_probe_jsd: list[dict[str, Any]] = Field(default_factory=list)
+    tokenizer_comparison: list[dict[str, Any]] = Field(default_factory=list)
+    hard_probe_comparison: list[dict[str, Any]] = Field(default_factory=list)
+    api_tail: dict[str, Any] = Field(default_factory=dict)
+    reference_info: dict[str, Any] = Field(default_factory=dict)
