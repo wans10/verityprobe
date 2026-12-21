@@ -59,9 +59,15 @@ class EndpointConfig(BaseModel):
         return f"{value[:3]}...{value[-4:]}"
 
     def safe_url(self) -> str:
-        """Strip URL credentials, query strings and fragments before reporting."""
+        """Strip URL credentials, query strings, fragments, and secrets in path."""
+        from modelprint.config import redact_secret_values
+
         url = urlsplit(self.base_url)
-        return urlunsplit((url.scheme, url.netloc.rsplit("@", 1)[-1], url.path.rstrip("/"), "", ""))
+        safe_path = redact_secret_values(
+            url.path.rstrip("/"),
+            extra_secrets=(self.api_key,) if self.api_key else (),
+        )
+        return urlunsplit((url.scheme, url.netloc.rsplit("@", 1)[-1], safe_path, "", ""))
 
 
 class LLMResponse(BaseModel):
@@ -73,6 +79,8 @@ class LLMResponse(BaseModel):
     response_id: str | None = None
     echoed_model: str | None = None
     system_fingerprint: str | None = None
+    finish_reason: str | None = None
+    truncated: bool = False
     latency_ms: float = 0.0
     ttft_ms: float | None = None
     raw_error: str | None = None
@@ -128,6 +136,7 @@ class ProtocolDNA(BaseModel):
     model_echo_mismatch: bool = False
     official_model_exists: bool | None = None
     mixed_backend_suspect: bool = False
+    constant_template_suspect: bool = False
     same_prompt_token_oscillations: int = 0
     red_flags: list[str] = Field(default_factory=list)
 
@@ -184,6 +193,7 @@ class IdentificationMatch(BaseModel):
     permutation_p: float | None = None
     sufficient_data: bool = False
     compatible: bool = False
+    sampling_mismatch: bool = False
 
 
 class IdentificationDecision(BaseModel):

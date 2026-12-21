@@ -25,11 +25,12 @@ def test_long_context_multi_needle_evaluator():
     assert good.prompt_tokens == 2840
 
     partial = evaluate_hard_probe("long_context_multi_needle", '{"codename":"KESTREL-9","net_rps":360}')
-    assert partial.score == 0.5
+    assert abs(partial.score - (2 / 3)) < 1e-3
     assert partial.passed is False
 
     bad = evaluate_hard_probe("long_context_multi_needle", '{"codename":"OTHER","net_rps":100}')
-    assert bad.score == 0.0
+    assert bad.passed is False
+    assert abs(bad.score - (1 / 3)) < 1e-3
 
 
 def test_adversarial_logic_trap_evaluator():
@@ -89,6 +90,17 @@ def test_subtle_code_bug_audit_evaluator():
         '{"bugs":[]} There is no mutable default, no off-by-one, no race condition.',
     )
     assert empty_json_with_prose.score == 0.0
+
+    # Strict format/schema rejections from audit F07
+    assert evaluate_hard_probe("long_context_multi_needle", '{"codename":"KESTREL-9","net_rps":315.1}').passed is False
+    assert evaluate_hard_probe("long_context_multi_needle", '```json\n{"codename":"KESTREL-9","net_rps":315}\n```').passed is False
+    assert evaluate_hard_probe("adversarial_logic_trap", "FINAL_ANSWER: 53\nFINAL_ANSWER: 42").passed is False
+    assert evaluate_hard_probe("adversarial_logic_trap", "FINAL_ANSWER: 53\nCorrection: 42.").passed is False
+    assert evaluate_hard_probe("adversarial_logic_trap", "Total 53").passed is False
+    assert evaluate_hard_probe("multi_constraint_strict", 'Here:\n{"title":"备份","bullets":["[DB]新增备份。","[DB]自动校验。","[DB]可恢复。"],"risk_level":"LOW","checksum":2}').passed is False
+    assert evaluate_hard_probe("subtle_code_bug_audit", '{"bugs":["mutable_default","off_by_one","race_condition"]}').passed is False
+    assert evaluate_hard_probe("subtle_code_bug_audit", '{"bugs":["mutable_default","off_by_one","race_condition"],"explanations":[]}').passed is False
+    assert evaluate_hard_probe("strict_tool_call_schema", '{"order_id":"ORD-8841","item_ids":["A-05","A-19","B-12"],"total_cny":1140,"extra":1}').passed is False
 
 
 def test_strict_tool_call_schema_evaluator():

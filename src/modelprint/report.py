@@ -46,11 +46,18 @@ def report_to_markdown(report: VerificationReport) -> str:
     for layer in report.layers:
         if layer.name == "single_token" and layer.details.get("permutation_p") is not None:
             data = layer.details
+            extra_cov = ""
+            if data.get("target_valid_rate") is not None and data.get("ref_valid_rate") is not None:
+                extra_cov = (
+                    f"（目标有效率 {data['target_valid_rate']:.1%}，"
+                    f"基准有效率 {data['ref_valid_rate']:.1%}，"
+                    f"配对覆盖率 {data.get('paired_coverage', data['coverage']):.1%}）"
+                )
             lines.extend([
                 "## 短答分布检验",
                 "",
                 f"共同题数 {data['num_probes']}，有效回答对数 {data['paired_answers']}，"
-                f"覆盖率 {data['coverage']:.1%}，平均 JSD {data['mean_jsd']:.4f}，"
+                f"有效覆盖率 {data['coverage']:.1%}{extra_cov}，平均 JSD {data['mean_jsd']:.4f}，"
                 f"置换均值 {data['null_mean']:.4f}，p = {data['permutation_p']:.4g} "
                 f"（{data['n_permutations']} 次置换，种子 {data['seed']}）。",
                 "",

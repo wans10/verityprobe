@@ -176,3 +176,30 @@ def test_jobs_store_evicts_oldest_completed():
     web_app._create_job("verify")
     assert len(web_app._JOBS) <= web_app._MAX_JOBS
     assert "done_0" not in web_app._JOBS
+
+
+async def test_url_path_secret_redacted_in_job_and_history():
+    opaque = "opaque-secret-token-xyz987654"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as ac:
+        r = await ac.post(
+            "/api/jobs/verify",
+            json={
+                "target_base_url": f"https://relay.invalid/token/{opaque}/v1",
+                "target_api_key": opaque,
+                "target_model": "gpt-6",
+                "target_provider": "openai_compat",
+                "mode": "registry",
+                "depth": "quick",
+            },
+        )
+        assert r.status_code == 200
+        job_id = r.json()["job_id"]
+        async with ac.stream("GET", f"/api/jobs/{job_id}/events") as stream:
+            await stream.aread()
+        job = (await ac.get(f"/api/jobs/{job_id}")).json()
+        assert opaque not in str(job)
+        hist = (await ac.get("/api/history")).json()
+        assert opaque not in str(hist)

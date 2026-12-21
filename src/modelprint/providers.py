@@ -1008,7 +1008,8 @@ class UnifiedLLMClient:
                 text = "".join(chunks)
 
             incomplete = (data.get("incomplete_details") or {}).get("reason")
-            if not text.strip() and incomplete == "max_output_tokens" and attempt < 4:
+            is_truncated = incomplete == "max_output_tokens"
+            if is_truncated and (not text.strip() or probe_kind == "single_token") and attempt < 4:
                 if not tried_disable_reasoning and not caps.requires_reasoning and caps.reasoning_effort != "none":
                     caps.reasoning_effort = "none"
                     tried_disable_reasoning = True
@@ -1018,6 +1019,13 @@ class UnifiedLLMClient:
                     self._bump_min_tokens(caps, probe_kind, cur_limit)
                     tried_bump_tokens = True
                     continue
+            if is_truncated and probe_kind == "single_token":
+                return LLMResponse(
+                    raw_error="Output truncated at token limit",
+                    finish_reason=incomplete,
+                    truncated=True,
+                    latency_ms=round(latency_ms, 1),
+                )
 
             caps.negotiated = True
             usage = data.get("usage") or {}
@@ -1027,6 +1035,8 @@ class UnifiedLLMClient:
                 completion_tokens=usage.get("output_tokens"),
                 response_id=data.get("id"),
                 echoed_model=data.get("model"),
+                finish_reason=incomplete,
+                truncated=is_truncated,
                 latency_ms=round(latency_ms, 1),
             )
 
@@ -1154,7 +1164,8 @@ class UnifiedLLMClient:
                         part.get("text", "") for part in content if isinstance(part, dict)
                     )
 
-            if not text.strip() and finish_reason == "length" and attempt < 4:
+            is_truncated = finish_reason == "length"
+            if is_truncated and (not text.strip() or probe_kind == "single_token") and attempt < 4:
                 if not tried_disable_reasoning and not caps.requires_reasoning and caps.reasoning_effort != "none":
                     caps.reasoning_effort = "none"
                     tried_disable_reasoning = True
@@ -1164,6 +1175,13 @@ class UnifiedLLMClient:
                     self._bump_min_tokens(caps, probe_kind, cur_limit)
                     tried_bump_tokens = True
                     continue
+            if is_truncated and probe_kind == "single_token":
+                return LLMResponse(
+                    raw_error="Output truncated at token limit",
+                    finish_reason=finish_reason,
+                    truncated=True,
+                    latency_ms=round(latency_ms, 1),
+                )
 
             caps.negotiated = True
             usage = data.get("usage") or {}
@@ -1174,6 +1192,8 @@ class UnifiedLLMClient:
                 response_id=data.get("id"),
                 echoed_model=data.get("model"),
                 system_fingerprint=data.get("system_fingerprint"),
+                finish_reason=finish_reason,
+                truncated=is_truncated,
                 latency_ms=round(latency_ms, 1),
             )
 
@@ -1242,12 +1262,19 @@ class UnifiedLLMClient:
             text = "".join(
                 str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text"
             )
-            if data.get("stop_reason") == "max_tokens" and not text.strip():
+            stop_reason = data.get("stop_reason")
+            is_truncated = stop_reason == "max_tokens"
+            if is_truncated and (not text.strip() or probe_kind == "single_token"):
                 if attempt < 5 and payload["max_tokens"] == max_tokens:
                     payload["max_tokens"] = max(256, 2 * max_tokens)
                     self._bump_min_tokens(caps, probe_kind, payload["max_tokens"])
                     continue
-                return LLMResponse(raw_error="Output truncated before visible answer", latency_ms=latency_ms)
+                return LLMResponse(
+                    raw_error="Output truncated at token limit" if text.strip() else "Output truncated before visible answer",
+                    finish_reason=stop_reason,
+                    truncated=True,
+                    latency_ms=round(latency_ms, 1),
+                )
             caps.negotiated = True
             usage = data.get("usage") or {}
             return LLMResponse(
@@ -1256,6 +1283,8 @@ class UnifiedLLMClient:
                 completion_tokens=usage.get("output_tokens"),
                 response_id=data.get("id"),
                 echoed_model=data.get("model"),
+                finish_reason=stop_reason,
+                truncated=is_truncated,
                 latency_ms=round(latency_ms, 1),
             )
 
@@ -1335,11 +1364,19 @@ class UnifiedLLMClient:
                 parts = (candidates[0].get("content") or {}).get("parts") or []
                 text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and not p.get("thought"))
 
-            if not text.strip() and finish_reason == "MAX_TOKENS" and attempt < 3:
+            is_truncated = finish_reason == "MAX_TOKENS"
+            if is_truncated and (not text.strip() or probe_kind == "single_token") and attempt < 3:
                 caps.gemini_disable_thinking = False
                 cur_limit = max(cur_limit * 2, 640 if probe_kind == "behavioral" else 256)
                 self._bump_min_tokens(caps, probe_kind, cur_limit)
                 continue
+            if is_truncated and probe_kind == "single_token":
+                return LLMResponse(
+                    raw_error="Output truncated at token limit",
+                    finish_reason=finish_reason,
+                    truncated=True,
+                    latency_ms=round(latency_ms, 1),
+                )
 
             caps.negotiated = True
             usage = data.get("usageMetadata") or {}
@@ -1349,6 +1386,8 @@ class UnifiedLLMClient:
                 completion_tokens=usage.get("candidatesTokenCount"),
                 response_id=data.get("responseId"),
                 echoed_model=data.get("modelVersion") or endpoint.model,
+                finish_reason=finish_reason,
+                truncated=is_truncated,
                 latency_ms=round(latency_ms, 1),
             )
 

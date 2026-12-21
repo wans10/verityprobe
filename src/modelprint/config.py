@@ -8,8 +8,10 @@ import os
 import re
 import tempfile
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from modelprint.models import ModelFamily, ProviderType
 
@@ -27,6 +29,9 @@ _SECRET_VALUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("google_api_key", re.compile(r"AIza[0-9A-Za-z_-]{20,}")),
     ("xai_api_key", re.compile(r"xai-[A-Za-z0-9_-]{12,}")),
     ("bearer_token", re.compile(r"(?i)Bearer\s+[A-Za-z0-9._-]{16,}")),
+)
+_SENSITIVE_URL_PATH_PATTERN = re.compile(
+    r"(?i)(/(?:api[-_]?key|apikey|key|token|secret)/)[^/?#\s]+"
 )
 
 
@@ -48,12 +53,40 @@ def find_secret_value(text: str) -> str | None:
     return None
 
 
-def redact_secret_values(text: str) -> str:
-    """Replace raw API key / bearer token substrings with `[REDACTED_SECRET]`."""
+def redact_secret_values(text: str, extra_secrets: Iterable[str] = ()) -> str:
+    """Replace explicit secrets, sensitive URL path segments, and key patterns."""
     redacted = text
+    candidates: list[str] = []
+    for raw in extra_secrets:
+        if not raw:
+            continue
+        cleaned = str(raw).strip()
+        if len(cleaned) >= 6:
+            candidates.append(cleaned)
+            encoded = quote(cleaned, safe="")
+            if encoded != cleaned:
+                candidates.append(encoded)
+    for secret in sorted(set(candidates), key=len, reverse=True):
+        if secret in redacted:
+            redacted = redacted.replace(secret, "[REDACTED_SECRET]")
+    redacted = _SENSITIVE_URL_PATH_PATTERN.sub(r"\1[REDACTED_SECRET]", redacted)
     for _label, pattern in _SECRET_VALUE_PATTERNS:
         redacted = pattern.sub("[REDACTED_SECRET]", redacted)
     return redacted
+
+
+def sanitize_payload(value: Any, extra_secrets: Iterable[str] = ()) -> Any:
+    """Recursively redact secrets across nested dicts, lists, tuples, and strings."""
+    secrets = tuple(s for s in extra_secrets if s and len(str(s).strip()) >= 6)
+    if isinstance(value, str):
+        return redact_secret_values(value, extra_secrets=secrets)
+    if isinstance(value, list):
+        return [sanitize_payload(item, extra_secrets=secrets) for item in value]
+    if isinstance(value, tuple):
+        return [sanitize_payload(item, extra_secrets=secrets) for item in value]
+    if isinstance(value, dict):
+        return {k: sanitize_payload(v, extra_secrets=secrets) for k, v in value.items()}
+    return value
 
 PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
     "openai": {

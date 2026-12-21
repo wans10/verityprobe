@@ -18,3 +18,28 @@ jobs:
         run: uv run ruff check src tests benchmarks
       - name: Run tests
         run: uv run pytest -v
+      - name: Build sdist and wheel
+        run: |
+          uv build --sdist --out-dir dist-ci
+          uv build --wheel --out-dir dist-ci
+          mkdir -p dist-from-sdist/src dist-from-sdist/out
+          tar -xzf dist-ci/*.tar.gz -C dist-from-sdist/src --strip-components=1
+          uv build --wheel --out-dir dist-from-sdist/out dist-from-sdist/src
+          python - <<'PY'
+          import zipfile
+          from pathlib import Path
+
+          required = {
+              "modelprint/web/static/app.js",
+              "modelprint/web/static/favicon.svg",
+              "modelprint/web/static/index.html",
+              "modelprint/web/static/styles.css",
+          }
+          for whl in (*Path("dist-ci").glob("*.whl"), *Path("dist-from-sdist/out").glob("*.whl")):
+              with zipfile.ZipFile(whl) as zf:
+                  names = zf.namelist()
+                  assert len(names) == len(set(names)), f"Duplicate entries in {whl}"
+                  missing = required - set(names)
+                  assert not missing, f"Missing static assets in {whl}: {missing}"
+          print("Wheel verification passed for direct and sdist builds.")
+          PY

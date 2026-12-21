@@ -283,6 +283,28 @@ _ALLOWED_CHOICES = {
 }
 
 
+_RE_ERROR_OR_REFUSAL = re.compile(
+    r"(?:"
+    r"service\s+(?:temporarily\s+|currently\s+)?unavailable|"
+    r"internal\s+server\s+error|"
+    r"bad\s+gateway|"
+    r"gateway\s+timeout|"
+    r"rate\s+limit|"
+    r"too\s+many\s+requests|"
+    r"try\s+again\s+later|"
+    r"retry\s+in\s+\d+|"
+    r"please\s+retry|"
+    r"\berror\s*(?:4\d\d|5\d\d)\b|"
+    r"i\s+cannot\s+answer|"
+    r"i\s+can['’]t\s+answer|"
+    r"cannot\s+fulfill|"
+    r"服务繁忙|服务器繁忙|系统繁忙|请稍后再试|请稍后重试|无法回答|请求过于频繁|限流|"
+    r"<!doctype|<html\b"
+    r")",
+    flags=re.IGNORECASE,
+)
+
+
 def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
     """Normalize a single-token probe response to a canonical discrete token."""
     if not raw_text:
@@ -292,6 +314,8 @@ def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
     cleaned = cleaned.replace("`", "").replace("*", "").strip()
     cleaned = cleaned.strip("\"'“”‘’。，、.,!?;:()[]（）【】 \t\r\n")
     if not cleaned or "<think>" in cleaned.casefold():
+        return ""
+    if _RE_ERROR_OR_REFUSAL.search(cleaned):
         return ""
 
     probe = PROBE_BY_ID.get(probe_id)

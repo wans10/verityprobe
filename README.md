@@ -83,7 +83,7 @@ To distinguish versions, enroll more than one ID from the same family. The defau
 
 The `verdict` field keeps legacy codes. `VERIFIED_GENUINE` means no substantial difference was detected in this sample. `FAKE_SPOOFED` indicates corroborated discrepancies consistent with possible substitution. `SUSPICIOUS_MODIFIED` calls for a repeat. `INCONCLUSIVE` means there was insufficient evidence or no claim was tested. For `identify`, use `identification.level`, `family` and `model_id`. Legacy fields `confidence`, `posterior_prob`, `probability` and `estimated_substitution_rate` are uncalibrated scores.
 
-**Offline benchmark** on 98 OpenRouter request labels yielded 88 family candidates and 60 model ID candidates on English and Chinese prompts. Withholding the correct ID produced 21 incorrect version calls. These results cover short answers and the attribution logic on a separate prompt set. They do not estimate live relay accuracy. [Method, denominators and replication commands](benchmarks/README.md).
+**Offline benchmark** on 98 OpenRouter request labels yielded 91 family candidates and 57 model ID candidates on English and Chinese prompts (91 and 54 on Arabic and Russian prompts). Withholding the correct ID produced 17 incorrect version calls on EN/ZH and 14 on AR/RU (0 wrong families in both). These results cover short answers and the attribution logic on a separate prompt set. They do not estimate live relay accuracy, and low-rate mixed routing (such as 25% substitution) may go undetected without token-usage counts or `deep` sampling. [Method, denominators and replication commands](benchmarks/README.md).
 
 ## Privacy and research
 

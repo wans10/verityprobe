@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import httpx
+
 from modelprint.models import (
     FingerprintProfile,
     ProtocolDNA,
@@ -346,3 +348,140 @@ def test_registry_rejects_raw_api_key_values_in_notes(tmp_path):
     )
     with pytest.raises(ValueError, match="secret value"):
         reg.save_profile(fp)
+
+
+def test_registry_concurrent_same_id_save_profile(tmp_path):
+    import threading
+
+    from modelprint.registry import FingerprintRegistry
+
+    reg = FingerprintRegistry(tmp_path / "off", tmp_path / "user")
+    errors: list[Exception] = []
+
+    def worker(worker_id: int) -> None:
+        for i in range(25):
+            try:
+                fp = FingerprintProfile(
+                    profile_id="same-id-race",
+                    provider="openai",
+                    family="openai",
+                    model_id="gpt-6",
+                    display_name=f"w{worker_id}-{i}",
+                )
+                reg.save_profile(fp)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(w,)) for w in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert reg.get_profile("same-id-race") is not None
+
+
+def test_cross_depth_low_target_valid_rate_is_insufficient():
+    ref = {
+        f"p{i}": SingleTokenDistribution(
+            probe_id=f"p{i}", counts={"a": 3, "b": 2}, total_trials=5
+        )
+        for i in range(10)
+    }
+    target = {
+        f"p{i}": SingleTokenDistribution(
+            probe_id=f"p{i}", counts={"a": 3, "b": 2}, total_trials=20, error_count=15
+        )
+        for i in range(10)
+    }
+    for i in range(10, 24):
+        target[f"p{i}"] = SingleTokenDistribution(
+            probe_id=f"p{i}", counts={"a": 3, "b": 2}, total_trials=20, error_count=15
+        )
+    st = compare_single_token_profiles(target, ref)
+    assert st["paired_coverage"] == 1.0
+    assert st["target_valid_rate"] == 0.25
+    assert st["coverage"] == 0.25
+    assert st["sufficient_data"] is False
+
+
+def test_error_template_rejected_by_normalizer_and_engine():
+    from modelprint.probes.single_token import normalize_single_token_answer
+
+    banner = "Service temporarily unavailable. Retry in 7 seconds. 服务繁忙，请稍后再试。"
+    for pid in ("num_1_100_en", "color_en", "city_cn_zh", "surname_zh", "prog_lang_en"):
+        assert normalize_single_token_answer(pid, banner) == ""
+
+
+async def test_truncated_short_answers_rejected_across_protocols():
+    from modelprint.models import EndpointConfig
+    from modelprint.providers import UnifiedLLMClient
+
+    def openai_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-trunc",
+                "model": "gpt-6",
+                "choices": [{"message": {"content": "7"}, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 16},
+            },
+        )
+
+    def anthropic_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "msg_trunc",
+                "model": "claude-opus-5",
+                "stop_reason": "max_tokens",
+                "content": [{"type": "text", "text": "7"}],
+                "usage": {"input_tokens": 10, "output_tokens": 16},
+            },
+        )
+
+    def gemini_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": "7"}]}, "finishReason": "MAX_TOKENS"}],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 16},
+            },
+        )
+
+    for prov, base, handler in [
+        ("openai_compat", "https://oai.test/v1", openai_handler),
+        ("anthropic", "https://ant.test", anthropic_handler),
+        ("gemini", "https://gem.test", gemini_handler),
+    ]:
+        ep = EndpointConfig(base_url=base, api_key="k", model="m", provider=prov)  # type: ignore[arg-type]
+        async with UnifiedLLMClient(transport=httpx.MockTransport(handler)) as client:
+            resp = await client.complete(ep, "Pick 1-10", max_tokens=16, probe_kind="single_token")
+            assert resp.truncated is True
+            assert resp.raw_error is not None
+
+
+def test_attribution_abstains_on_sampling_mismatch_and_conflicting_id():
+    from modelprint.models import IdentificationMatch
+    from modelprint.stats import assess_identification
+
+    m1 = IdentificationMatch(
+        profile_id="p1", family="openai", model_id="same-id", display_name="same-id",
+        composite_similarity=0.98, jsd_distance=0.05, shared_probes=12, paired_answers=120,
+        permutation_p=0.5, sufficient_data=True, compatible=True, sampling_mismatch=False,
+    )
+    m2 = IdentificationMatch(
+        profile_id="p2", family="deepseek", model_id="same-id", display_name="same-id",
+        composite_similarity=0.50, jsd_distance=0.45, shared_probes=12, paired_answers=120,
+        permutation_p=0.001, sufficient_data=True, compatible=False, sampling_mismatch=False,
+    )
+    d_conflict = assess_identification([m1, m2])
+    assert d_conflict.level == "unknown"
+    assert d_conflict.reason == "conflicting_model_id"
+    assert d_conflict.model_id is None
+
+    d_mismatch = assess_identification([m1, m2], sampling_mismatch=True)
+    assert d_mismatch.level == "unknown"
+    assert d_mismatch.reason == "sampling_mismatch"
+    assert d_mismatch.model_id is None

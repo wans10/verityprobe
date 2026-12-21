@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from modelprint.config import DEFAULT_HOME, find_secret_value, redact_secret_values
+from modelprint.config import DEFAULT_HOME, find_secret_value, sanitize_payload
 from modelprint.models import VerificationReport
 
 DEFAULT_HISTORY_FILE = DEFAULT_HOME / "history.json"
@@ -27,16 +27,6 @@ def _get_file_lock(path: Path) -> threading.Lock:
             lock = threading.Lock()
             _FILE_LOCKS[resolved] = lock
         return lock
-
-
-def _sanitize_values(value: Any) -> Any:
-    if isinstance(value, str):
-        return redact_secret_values(value)
-    if isinstance(value, list):
-        return [_sanitize_values(item) for item in value]
-    if isinstance(value, dict):
-        return {k: _sanitize_values(v) for k, v in value.items()}
-    return value
 
 
 def _assert_no_secrets(raw_json: str) -> None:
@@ -96,7 +86,7 @@ class HistoryStore:
         lock = _get_file_lock(self.history_file)
         with lock:
             items = self._read_all()
-            record = _sanitize_values(report.model_dump())
+            record = sanitize_payload(report.model_dump())
             # Deduplicate by report_id while keeping newest first
             filtered = [item for item in items if item.get("report_id") != report.report_id]
             filtered.insert(0, record)

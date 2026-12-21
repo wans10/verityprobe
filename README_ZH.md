@@ -83,7 +83,7 @@ uv run modelprint identify --base-url https://relay.example/v1 \
 
 报告中 `verdict` 保留旧版机器码。`VERIFIED_GENUINE` 表示本批未检出明显差异，`FAKE_SPOOFED` 表示有交叉证据的疑似不一致，`SUSPICIOUS_MODIFIED` 表示需复测，`INCONCLUSIVE` 表示证据不足或未进行声明核验。单独运行 `identify` 时读取 `identification.level`、`family` 和 `model_id`。排名只表示相似度。兼容字段 `confidence`、`posterior_prob`、`probability` 和 `estimated_substitution_rate` 都没有校准为真实概率或换模比例。
 
-**公开数据评测**使用了 98 个 OpenRouter 请求标签。中英题组给出 88 个家族候选、60 个 ID 候选。移除正确 ID 后，21 次仍会给出其他 ID。数据用的是论文题组，仅验证短答层与候选决策，不能外推为中转站实测准确率。[查看方法、分母与完整结果](benchmarks/README.md)。
+**公开数据评测**使用了 98 个 OpenRouter 请求标签。中英题组给出 91 个家族候选、57 个 ID 候选（阿俄题组为 91 和 54）。移除正确 ID 后，中英有 17 次、阿俄有 14 次仍会给出其他 ID（两组移除整个正确家族后误报均为 0）。数据用的是论文题组，仅验证短答层与候选决策，不能外推为中转站实测准确率；缺少 `usage` 分词计数或样本较小时，也无法排除小比例掺假（如 25% 混合路由）。[查看方法、分母与完整结果](benchmarks/README.md)。
 
 ## 隐私与复核
 

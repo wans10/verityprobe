@@ -9,7 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from modelprint.config import infer_family_from_model_name
+from modelprint.config import find_secret_value, infer_family_from_model_name, sanitize_payload
 from modelprint.models import (
     PROBE_PACK_VERSION,
     EndpointConfig,
@@ -32,7 +32,11 @@ from modelprint.probes.behavioral import (
     extract_stylometry_features,
 )
 from modelprint.probes.hard_probes import evaluate_hard_probe, get_hard_probes_for_depth
-from modelprint.probes.single_token import get_probes_for_depth, normalize_single_token_answer
+from modelprint.probes.single_token import (
+    PROBE_BY_ID,
+    get_probes_for_depth,
+    normalize_single_token_answer,
+)
 from modelprint.probes.tokenizer import (
     BASELINE_PROMPT,
     TOKENIZER_PAYLOADS,
@@ -51,6 +55,7 @@ from modelprint.stats import (
     compute_self_split_half_jsd,
     fuse_verification_verdict,
     rank_candidate_models,
+    sampling_settings_differ,
     select_references,
 )
 
@@ -68,11 +73,14 @@ def _slug(value: str) -> str:
 
 def _sampling_differs(target: FingerprintProfile, reference: FingerprintProfile) -> bool:
     """Only compare settings both profiles actually recorded."""
-    left, right = target.sampling_settings, reference.sampling_settings
-    return any(
-        left[key] != right[key] for key in ("supports_temperature", "reasoning_effort")
-        if key in left and key in right
-    )
+    return sampling_settings_differ(target.sampling_settings, reference.sampling_settings)
+
+
+def _sanitize_report(
+    report: VerificationReport, *endpoints: EndpointConfig | None
+) -> VerificationReport:
+    extra = [ep.api_key for ep in endpoints if ep is not None and ep.api_key]
+    return VerificationReport.model_validate(sanitize_payload(report.model_dump(), extra_secrets=extra))
 
 
 def _compare_layers(
@@ -295,6 +303,7 @@ class ModelPrintEngine:
         st_counts: dict[str, dict[str, int]] = {p.probe_id: {} for p in st_probes}
         st_errors: dict[str, int] = {p.probe_id: 0 for p in st_probes}
         st_prompt_tokens: dict[str, set[int]] = {p.probe_id: set() for p in st_probes}
+        st_raw_records: list[tuple[str, str, str]] = []  # (probe_id, raw_key, normalized_ans)
 
         async def _run_st(probe_id: str, prompt: str) -> None:
             async with sem:
@@ -312,11 +321,15 @@ class ModelPrintEngine:
             else:
                 if resp.prompt_tokens is not None and resp.prompt_tokens > 0:
                     st_prompt_tokens[probe_id].add(int(resp.prompt_tokens))
+                raw_key = " ".join(resp.text.strip().lower().split())
                 ans = normalize_single_token_answer(probe_id, resp.text)
                 if ans:
                     st_counts[probe_id][ans] = st_counts[probe_id].get(ans, 0) + 1
+                    st_raw_records.append((probe_id, raw_key, ans))
                 else:
                     st_errors[probe_id] += 1
+                    if raw_key:
+                        st_raw_records.append((probe_id, raw_key, ""))
             _emit(
                 progress_cb,
                 {
@@ -338,6 +351,38 @@ class ModelPrintEngine:
             claimed_model=endpoint.model,
             official_models_set=official_models_set,
         )
+
+        # Reject cross-prompt constant raw templates (e.g., HTTP-200 error banners)
+        if st_raw_records:
+            total_non_empty = len(st_raw_records)
+            raw_counts: dict[str, int] = {}
+            raw_probes: dict[str, set[str]] = {}
+            raw_types: dict[str, set[str]] = {}
+            for pid, raw_key, _ans in st_raw_records:
+                if not raw_key:
+                    continue
+                raw_counts[raw_key] = raw_counts.get(raw_key, 0) + 1
+                raw_probes.setdefault(raw_key, set()).add(pid)
+                p_meta = PROBE_BY_ID.get(pid)
+                if p_meta is not None:
+                    raw_types.setdefault(raw_key, set()).add(p_meta.answer_type)
+            flagged_templates = {
+                raw_key
+                for raw_key, cnt in raw_counts.items()
+                if (len(raw_probes.get(raw_key, ())) >= 4 and cnt / total_non_empty >= 0.40)
+                or (len(raw_types.get(raw_key, ())) >= 3 and cnt / total_non_empty >= 0.30)
+            }
+            if flagged_templates:
+                protocol_dna.constant_template_suspect = True
+                for pid, raw_key, ans in st_raw_records:
+                    if raw_key in flagged_templates and ans:
+                        st_counts[pid][ans] = st_counts[pid].get(ans, 0) - 1
+                        if st_counts[pid][ans] <= 0:
+                            st_counts[pid].pop(ans, None)
+                        st_errors[pid] += 1
+                protocol_dna.red_flags.append(
+                    "检测到跨题重复固定回复（疑似网关错误页或模板），已拒绝将其计为有效模型指纹。"
+                )
 
         st_distributions = {
             p.probe_id: SingleTokenDistribution(
@@ -420,11 +465,18 @@ class ModelPrintEngine:
             progress_cb=progress_cb,
         )
         quality = compare_single_token_profiles(profile.single_token, profile.single_token, n_permutations=1)
-        if not quality["sufficient_data"] or profile.protocol_dna.mixed_backend_suspect:
-            raise RuntimeError("参考样本不足或同题计数不稳定，已保留原指纹。请检查限流及模型设置。")
+        if (
+            not quality["sufficient_data"]
+            or profile.protocol_dna.mixed_backend_suspect
+            or profile.protocol_dna.constant_template_suspect
+        ):
+            raise RuntimeError("参考样本不足、存在固定错误模板或同题计数不稳定，已保留原指纹。请检查限流及模型设置。")
         profile.self_jsd_baseline = compute_self_split_half_jsd(profile.single_token)
         profile.notes = notes
-        if endpoint.api_key and len(endpoint.api_key) >= 8 and endpoint.api_key in profile.model_dump_json():
+        dumped_profile = profile.model_dump_json()
+        if (endpoint.api_key and len(endpoint.api_key) >= 6 and endpoint.api_key in dumped_profile) or (
+            find_secret_value(dumped_profile) is not None
+        ):
             raise ValueError("指纹包含请求密钥，已取消保存。")
         out_path = self.registry.save_profile(profile, save_dir=save_dir)
         return profile, out_path
@@ -442,7 +494,7 @@ class ModelPrintEngine:
     ) -> VerificationReport:
         summary_zh = "预检失败，已立即中止（未浪费多余 Token）。" + "；".join(red_flags)
         summary_en = "Preflight check failed; scan aborted immediately. " + " | ".join(red_flags)
-        return VerificationReport(
+        report = VerificationReport(
             report_id=f"rep_{uuid.uuid4().hex[:10]}",
             mode=mode,  # type: ignore[arg-type]
             claimed_model=claimed_model,
@@ -466,6 +518,7 @@ class ModelPrintEngine:
             },
             reference_info={"type": "preflight_abort"},
         )
+        return _sanitize_report(report, target_endpoint)
 
     async def verify_live_ab(
         self,
@@ -574,7 +627,7 @@ class ModelPrintEngine:
         candidates = self.registry.list_profiles()
         closest_families, closest_models = rank_candidate_models(target_fp, candidates)
 
-        return VerificationReport(
+        report = VerificationReport(
             report_id=f"rep_{uuid.uuid4().hex[:10]}",
             mode="live_ab",
             claimed_model=target_endpoint.model,
@@ -587,7 +640,9 @@ class ModelPrintEngine:
             summary_zh=summary_zh,
             summary_en=summary_en,
             identification=assess_identification(
-                closest_models, mixed_backend=target_fp.protocol_dna.mixed_backend_suspect
+                closest_models,
+                mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
+                sampling_mismatch=_sampling_differs(target_fp, official_fp),
             ) if candidates else None,
             closest_families=closest_families[:5],
             closest_models=closest_models[:5],
@@ -598,6 +653,7 @@ class ModelPrintEngine:
             api_tail=api_tail_cmp,
             reference_info=ref_info,
         )
+        return _sanitize_report(report, target_endpoint, official_endpoint)
 
     async def verify_against_registry(
         self,
@@ -667,8 +723,11 @@ class ModelPrintEngine:
             tokenizer_only=ref is None and len(families) < 2,
         )
         closest_families, closest_models = rank_candidate_models(target_fp, candidates)
+        ref_sampling_mismatch = _sampling_differs(target_fp, ref) if ref is not None else False
         decision = assess_identification(
-            closest_models, mixed_backend=target_fp.protocol_dna.mixed_backend_suspect
+            closest_models,
+            mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
+            sampling_mismatch=ref_sampling_mismatch,
         )
         layers: list[LayerScore] = []
         st_cmp: dict[str, Any] = {}
@@ -711,7 +770,7 @@ class ModelPrintEngine:
                     ))
                     ref_info["type"] = "local_tokenizer"
 
-        return VerificationReport(
+        report = VerificationReport(
             report_id=f"rep_{uuid.uuid4().hex[:10]}",
             mode=mode_label,  # type: ignore[arg-type]
             claimed_model=target_endpoint.model,
@@ -745,6 +804,7 @@ class ModelPrintEngine:
             api_tail=api_tail_cmp,
             reference_info=ref_info,
         )
+        return _sanitize_report(report, target_endpoint)
 
     async def identify(
         self,

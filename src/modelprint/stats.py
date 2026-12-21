@@ -284,7 +284,20 @@ def compare_single_token_profiles(
         )
         for pid in target.keys() & reference.keys()
     )
-    coverage = paired / max(planned, 1)
+    target_planned_all = sum(
+        max(d.total_trials, sum(d.counts.values()) + d.error_count)
+        for d in target.values()
+    )
+    ref_planned_all = sum(
+        max(d.total_trials, sum(d.counts.values()) + d.error_count)
+        for d in reference.values()
+    )
+    target_usable_all = sum(sum(d.counts.values()) for d in target.values())
+    ref_usable_all = sum(sum(d.counts.values()) for d in reference.values())
+    target_valid_rate = target_usable_all / max(target_planned_all, 1)
+    ref_valid_rate = ref_usable_all / max(ref_planned_all, 1)
+    paired_coverage = paired / max(planned, 1)
+    coverage = min(paired_coverage, target_valid_rate, ref_valid_rate)
     # Uniform placeholders and empty/replayed completions carry no identity evidence.
     diverse = all(
         len({tok for pid in shared_ids for tok in side[pid].counts}) >= 3
@@ -316,6 +329,9 @@ def compare_single_token_profiles(
         "num_probes": len(shared_ids),
         "paired_answers": paired,
         "coverage": round(coverage, 4),
+        "paired_coverage": round(paired_coverage, 4),
+        "target_valid_rate": round(target_valid_rate, 4),
+        "ref_valid_rate": round(ref_valid_rate, 4),
         "diverse_answers": diverse,
         "repeated_probes": repeated_probes,
         "sufficient_data": sufficient,
@@ -1071,6 +1087,9 @@ def fuse_verification_verdict(
         confidence = min(97.0, 72.0 + composite_sim * 25.0)
         summary_zh = "本批探针未检出明显差异。结果仅适用于本次配置和样本，无法证明底层模型身份或其他请求的路由。"
         summary_en = "No substantial difference detected in this sample. Model identity and routing of other requests remain unverified."
+        if tok_status == "skipped" or int(st_cmp.get("paired_answers", 0)) < 150:
+            summary_zh += " 提示：当前缺少分词计数或样本量偏小，无法排除低比例掺假（如 25% 混合路由），建议启用 deep 深度并确认接口返回 usage。"
+            summary_en += " Note: without token-usage counts or larger sample size (deep), low-rate mixed routing (e.g., 25%) may go undetected."
 
     return verdict, round(float(confidence), 1), composite_sim, layers, dedup_flags, summary_zh, summary_en
 
@@ -1107,6 +1126,15 @@ def _relative_weights(similarities: list[float], temperature: float) -> list[flo
     return [round(float(x), 4) for x in weights / weights.sum()]
 
 
+def sampling_settings_differ(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    """Return True if two profiles recorded conflicting decoding/reasoning settings."""
+    return any(
+        left[key] != right[key]
+        for key in ("supports_temperature", "reasoning_effort")
+        if key in left and key in right
+    )
+
+
 def rank_candidate_models(
     target_profile: FingerprintProfile,
     candidates: list[FingerprintProfile],
@@ -1128,6 +1156,7 @@ def rank_candidate_models(
         tok = compare_tokenizer_profiles(target_profile.tokenizer, cand.tokenizer)
         sty = compare_stylometry_profiles(target_profile.stylometry, cand.stylometry)
         hard = compare_hard_probe_profiles(target_profile.hard_probes, cand.hard_probes)
+        sm_mismatch = sampling_settings_differ(target_profile.sampling_settings, cand.sampling_settings)
         layers = [(0.42, st)]
         if _tokenizer_status(tok) != "skipped":
             layers.append((0.25, tok))
@@ -1149,8 +1178,10 @@ def rank_candidate_models(
             paired_answers=st["paired_answers"],
             permutation_p=st["permutation_p"],
             sufficient_data=_sufficient_answers(st),
+            sampling_mismatch=sm_mismatch,
             compatible=(
-                _distribution_status(st) == "pass"
+                not sm_mismatch
+                and _distribution_status(st) == "pass"
                 and _tokenizer_status(tok) != "fail"
                 and not hard["long_context_routing_suspect"]
             ),
@@ -1180,9 +1211,12 @@ def rank_candidate_models(
 
 
 def assess_identification(
-    matches: list[IdentificationMatch], *, mixed_backend: bool = False
+    matches: list[IdentificationMatch],
+    *,
+    mixed_backend: bool = False,
+    sampling_mismatch: bool = False,
 ) -> IdentificationDecision:
-    """Abstain on incomplete, weak, ambiguous or mixed observations.
+    """Abstain on incomplete, weak, ambiguous, conflicting or mixed observations.
 
     Floors and margins are conservative operating heuristics, not calibrated
     probabilities. A model candidate requires a distinct same-family alternative.
@@ -1207,6 +1241,21 @@ def assess_identification(
             "Variable token counts for identical inputs. No single-family attribution.",
         )
     top = valid[0]
+    if sampling_mismatch or top.sampling_mismatch:
+        return explain(
+            "sampling_mismatch", "采样或推理设置不一致，暂不归因模型身份。",
+            "Sampling or reasoning settings differ. No identity attribution.",
+        )
+    id_families: dict[str, set[str]] = {}
+    for m in matches:
+        key = m.model_id.strip().casefold()
+        if key:
+            id_families.setdefault(key, set()).add(m.family)
+    if len(id_families.get(top.model_id.strip().casefold(), set())) >= 2:
+        return explain(
+            "conflicting_model_id", "参考库中同一模型 ID 归属多个冲突家族，暂不输出单一模型候选。",
+            "Conflicting families share the same model ID in the registry. Abstaining.",
+        )
     other = next((m for m in valid if m.family != top.family), None)
     if other is None:
         return explain(
@@ -1237,8 +1286,9 @@ def assess_identification(
         )
     result.model_margin = round(top.composite_similarity - sibling.composite_similarity, 4)
     if (
-        top.composite_similarity < 0.85 or result.model_margin < 0.10
+        top.composite_similarity < 0.88 or result.model_margin < 0.10
         or any(m.compatible for m in valid[1:]) or top.paired_answers < 100
+        or (top.permutation_p is not None and top.permutation_p < 0.05)
     ):
         return explain(
             "ambiguous_model", prefix_zh + "现有证据不足以区分同家族版本。",

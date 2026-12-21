@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
+import tempfile
+import threading
 from pathlib import Path
 
 from modelprint.config import USER_FINGERPRINTS_DIR, find_secret_value
@@ -12,6 +16,18 @@ from modelprint.models import FingerprintProfile
 
 _REPO_OFFICIAL_DIR = Path(__file__).resolve().parents[2] / "fingerprints" / "official"
 _SAFE_SLUG = re.compile(r"[^a-zA-Z0-9._-]+")
+_LOCKS_GUARD = threading.Lock()
+_FILE_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def _get_file_lock(path: Path) -> threading.Lock:
+    resolved = path.resolve()
+    with _LOCKS_GUARD:
+        lock = _FILE_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.Lock()
+            _FILE_LOCKS[resolved] = lock
+        return lock
 
 
 def _compute_profile_sha256(profile: FingerprintProfile) -> str:
@@ -107,9 +123,26 @@ class FingerprintRegistry:
         raw = json.dumps(profile.model_dump(), indent=2, ensure_ascii=False)
         _assert_no_secrets(raw)
 
-        tmp_path = out_path.with_suffix(".tmp")
-        tmp_path.write_text(raw, encoding="utf-8")
-        tmp_path.replace(out_path)
+        lock = _get_file_lock(out_path)
+        with lock:
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=out_dir,
+                    prefix=f".{id_slug}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as fh:
+                    tmp_path = Path(fh.name)
+                    fh.write(raw)
+                os.replace(tmp_path, out_path)
+            except Exception:
+                if tmp_path is not None:
+                    with contextlib.suppress(OSError):
+                        tmp_path.unlink(missing_ok=True)
+                raise
         return out_path
 
     def delete_profile(self, profile_id: str) -> bool:

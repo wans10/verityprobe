@@ -20,6 +20,7 @@ from modelprint.config import (
     PROVIDER_PRESETS,
     get_preset_status,
     get_provider_type,
+    redact_secret_values,
     resolve_provider_key,
     save_keys,
 )
@@ -330,7 +331,17 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                 _get_history().add_report(report)
             _finish_job(job_id, report.model_dump())
         except Exception as exc:  # noqa: BLE001
-            _fail_job(job_id, str(exc))
+            _fail_job(
+                job_id,
+                redact_secret_values(
+                    str(exc),
+                    extra_secrets=(
+                        req.target_api_key.strip(),
+                        req.official_api_key.strip(),
+                        resolve_provider_key(req.official_preset) if req.mode == "live_ab" else "",
+                    ),
+                ),
+            )
 
     asyncio.create_task(_worker())
     return {"job_id": job_id}
@@ -382,7 +393,13 @@ async def start_enroll_job(req: EnrollJobRequest) -> dict[str, Any]:
                 },
             )
         except Exception as exc:  # noqa: BLE001
-            _fail_job(job_id, str(exc))
+            _fail_job(
+                job_id,
+                redact_secret_values(
+                    str(exc),
+                    extra_secrets=(req.api_key.strip(), key),
+                ),
+            )
 
     asyncio.create_task(_worker())
     return {"job_id": job_id}
@@ -414,7 +431,13 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
                 _get_history().add_report(report)
             _finish_job(job_id, report.model_dump())
         except Exception as exc:  # noqa: BLE001
-            _fail_job(job_id, str(exc))
+            _fail_job(
+                job_id,
+                redact_secret_values(
+                    str(exc),
+                    extra_secrets=(req.target_api_key.strip(),),
+                ),
+            )
 
     asyncio.create_task(_worker())
     return {"job_id": job_id}
