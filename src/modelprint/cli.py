@@ -47,10 +47,15 @@ _VERDICT_ZH = {
 def _render_report(report: VerificationReport) -> None:
     color = _VERDICT_COLORS.get(report.verdict, "white")
     title = "库内候选分析" if report.mode == "identify" else _VERDICT_ZH[report.verdict]
+    similarity_text = (
+        f"不适用（核心短答证据不足；其余可用层参考均值 {report.composite_similarity * 100:.1f}%）"
+        if report.verdict == "INCONCLUSIVE" and report.mode != "identify"
+        else f"{report.composite_similarity * 100:.1f}%"
+    )
     body = (
         f"[bold]宣称模型:[/] {report.claimed_model}\n"
         f"[bold]目标地址:[/] {report.target_base_url}\n"
-        f"[bold]综合相似度:[/] {report.composite_similarity * 100:.1f}%\n\n"
+        f"[bold]综合相似度:[/] {similarity_text}\n\n"
         f"{report.summary_zh}"
     )
     console.print(Panel(body, title=title, border_style=color.replace("bold ", "")))
@@ -88,8 +93,14 @@ def _render_report(report: VerificationReport) -> None:
         for layer in report.layers:
             d = layer.details
             if layer.name == "single_token" and d.get("permutation_p") is not None:
+                extra_cov = ""
+                if d.get("target_valid_rate") is not None and d.get("ref_valid_rate") is not None:
+                    extra_cov = (
+                        f"（目标有效率 {d['target_valid_rate']:.1%}，"
+                        f"基准有效率 {d['ref_valid_rate']:.1%}）"
+                    )
                 console.print(
-                    f"有效回答 {d['paired_answers']} 对，覆盖率 {d['coverage']:.1%}，"
+                    f"有效回答 {d['paired_answers']} 对，有效覆盖率 {d['coverage']:.1%}{extra_cov}，"
                     f"{d['n_permutations']} 次置换检验 p = {d['permutation_p']:.4g}"
                 )
 

@@ -240,3 +240,38 @@ async def test_equivalent_url_encodings_redacted_everywhere():
             for surface in (job_txt, hist_txt, md_txt, js_txt):
                 assert encoded_variant.lower() not in surface.lower()
                 assert raw_secret not in surface
+
+
+async def test_raw_secret_with_query_and_fragment_delimiters_redacted_completely():
+    cases = [
+        ("secprefix?secsuffix", "secprefix"),
+        ("hashpre#hashfrag", "hashpre"),
+        ("mixpre/mid?q=1#end", "mixpre"),
+    ]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as ac:
+        for raw_secret, prefix in cases:
+            r = await ac.post(
+                "/api/jobs/verify",
+                json={
+                    "target_base_url": f"https://relay.invalid/path/{raw_secret}/v1",
+                    "target_api_key": raw_secret,
+                    "target_model": "gpt-6",
+                    "target_provider": "openai_compat",
+                    "mode": "registry",
+                    "depth": "quick",
+                },
+            )
+            assert r.status_code == 200
+            job_id = r.json()["job_id"]
+            async with ac.stream("GET", f"/api/jobs/{job_id}/events") as stream:
+                await stream.aread()
+            job_txt = str((await ac.get(f"/api/jobs/{job_id}")).json())
+            hist_txt = str((await ac.get("/api/history")).json())
+            md_txt = (await ac.get(f"/api/jobs/{job_id}/export?format=markdown")).text
+            js_txt = (await ac.get(f"/api/jobs/{job_id}/export?format=json")).text
+            for surface in (job_txt, hist_txt, md_txt, js_txt):
+                assert raw_secret not in surface
+                assert prefix not in surface

@@ -295,6 +295,9 @@ _RE_ERROR_OR_REFUSAL = re.compile(
     r"retry\s+in\s+\d+|"
     r"please\s+retry|"
     r"please\s+wait|"
+    r"working\s+on\s+it|"
+    r"processing\s+your\s+request|"
+    r"in\s+progress|"
     r"server\s+busy|"
     r"system\s+busy|"
     r"\boverloaded\b|"
@@ -303,7 +306,7 @@ _RE_ERROR_OR_REFUSAL = re.compile(
     r"i\s+cannot\s+answer|"
     r"i\s+can['’]t\s+answer|"
     r"cannot\s+fulfill|"
-    r"服务繁忙|服务器繁忙|系统繁忙|服务排队|排队中|系统过载|请稍后再试|请稍后重试|请\s*\d+\s*秒后(?:再试|重试)|无法回答|请求过于频繁|限流|"
+    r"服务繁忙|服务器繁忙|系统繁忙|服务排队|排队中|系统过载|正在处理|处理中|请稍候|预计\s*\d+\s*(?:秒|分钟)|请稍后再试|请稍后重试|请\s*\d+\s*秒后(?:再试|重试)|无法回答|请求过于频繁|限流|"
     r"<!doctype|<html\b"
     r")",
     flags=re.IGNORECASE,
@@ -330,6 +333,8 @@ def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
         return answer if answer in choices else ""
 
     if answer_type == "int":
+        if len(cleaned) > 28 or len(re.findall(r"[.。!?！？]+", cleaned)) >= 2:
+            return ""
         numbers = _RE_INT.findall(cleaned)
         if len(numbers) != 1 or len(numbers[0]) > 3:
             return ""

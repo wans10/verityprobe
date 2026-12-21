@@ -750,13 +750,14 @@ function formatDateTime(iso) {
 function renderHistoryChart(items) {
   const wrap = document.getElementById("historyChartWrap");
   const chart = document.getElementById("historyChart");
-  if (!items.length) {
+  const comparable = items.filter((it) => !(it.verdict === "INCONCLUSIVE" && it.mode !== "identify"));
+  if (!comparable.length) {
     wrap.classList.add("hidden");
     chart.innerHTML = "";
     return;
   }
   wrap.classList.remove("hidden");
-  const ordered = [...items].reverse(); // oldest -> newest
+  const ordered = [...comparable].reverse(); // oldest -> newest
   const W = 760;
   const H = 140;
   const padL = 36;
@@ -848,7 +849,7 @@ function renderHistoryTable() {
             <td style="font-size:0.78rem">${it.mode === "demo" ? "模拟" : it.mode === "live_ab" ? "实时对照" : it.mode === "identify" ? "溯源" : "指纹库"}</td>
             <td>${it.mode === "identify" ? "候选分析" : verdictBadgeShort(it.verdict)}</td>
             <td>${it.identification && it.identification.level !== "unknown" ? escapeHtml(it.identification.family) : "—"}</td>
-            <td>${(Number(it.composite_similarity || 0) * 100).toFixed(1)}%</td>
+            <td>${it.verdict === "INCONCLUSIVE" && it.mode !== "identify" ? "—" : `${(Number(it.composite_similarity || 0) * 100).toFixed(1)}%`}</td>
             <td style="white-space:nowrap">${Number(it.duration_s || 0).toFixed(1)}s</td>
             <td style="display:flex;gap:6px;">
               <button class="btn btn-secondary btn-sm" type="button" data-view-hist="${escapeHtml(it.report_id)}">查看</button>

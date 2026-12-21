@@ -59,12 +59,18 @@ class EndpointConfig(BaseModel):
         return f"{value[:3]}...{value[-4:]}"
 
     def safe_url(self) -> str:
-        """Strip URL credentials, query strings, fragments, and secrets (incl. encodings) in path."""
+        """Redact full known secrets BEFORE urlsplit, then strip credentials/query/fragment."""
         from modelprint.config import find_secret_value, redact_secret_values
 
-        url = urlsplit(self.base_url)
-        raw_path = url.path.rstrip("/")
         secret = self.api_key.strip() if self.api_key and len(self.api_key.strip()) >= 6 else ""
+        # Use a bracket-free placeholder before urlsplit so userinfo redaction
+        # does not trip Python's IPv6 bracket parser in netloc.
+        pre_redacted = redact_secret_values(
+            self.base_url,
+            extra_secrets=(secret,) if secret else (),
+        ).replace("[REDACTED_SECRET]", "__MODELPRINT_REDACTED__")
+        url = urlsplit(pre_redacted)
+        raw_path = url.path.replace("__MODELPRINT_REDACTED__", "[REDACTED_SECRET]").rstrip("/")
         if raw_path:
             cleaned_parts: list[str] = []
             for seg in raw_path.split("/"):
@@ -81,7 +87,8 @@ class EndpointConfig(BaseModel):
             raw_path,
             extra_secrets=(secret,) if secret else (),
         )
-        return urlunsplit((url.scheme, url.netloc.rsplit("@", 1)[-1], safe_path, "", ""))
+        host = url.netloc.rsplit("@", 1)[-1].replace("__MODELPRINT_REDACTED__", "[REDACTED_SECRET]")
+        return urlunsplit((url.scheme, host, safe_path, "", ""))
 
 
 class LLMResponse(BaseModel):

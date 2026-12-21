@@ -379,6 +379,9 @@ class ModelPrintEngine:
                 sigs: list[str] = [f"exact:{raw_key}"]
                 if canon_key and canon_key != "<#>":
                     sigs.append(f"dyn:{canon_key}")
+                    if len(canon_key) >= 12:
+                        sigs.append(f"pref:{canon_key[:12]}")
+                        sigs.append(f"suff:{canon_key[-12:]}")
                 sig_tuple = tuple(dict.fromkeys(sigs))
                 record_sigs.append((pid, ans, sig_tuple))
                 p_meta = PROBE_BY_ID.get(pid)

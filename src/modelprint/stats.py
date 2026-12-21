@@ -1293,7 +1293,9 @@ def assess_identification(
     if (
         top.composite_similarity < 0.88 or result.model_margin < 0.10
         or any(m.compatible for m in valid[1:]) or top.paired_answers < 100
-        or top.permutation_p is None or top.permutation_p < 0.05
+        or top.permutation_p is None
+        or not math.isfinite(top.permutation_p)
+        or not (0.05 <= top.permutation_p <= 1.0)
     ):
         return explain(
             "ambiguous_model", prefix_zh + "现有证据不足以区分同家族版本。",

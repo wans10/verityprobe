@@ -495,6 +495,18 @@ def test_attribution_abstains_on_sampling_mismatch_and_conflicting_id():
     assert d_no_p.model_id is None
     assert d_no_p.reason == "ambiguous_model"
 
+    # P03: non-finite / out-of-range permutation_p must abstain
+    for bad_p in (float("nan"), float("inf"), float("-inf"), 1.01, -1.0, 0.04999):
+        m_bad_p = m1.model_copy(update={"profile_id": "p-bad", "model_id": "oai-a", "permutation_p": bad_p, "composite_similarity": 0.96})
+        d_bad = assess_identification([m_bad_p, m_sib, m_other])
+        assert d_bad.level == "family", f"expected family for p={bad_p}"
+        assert d_bad.model_id is None, f"expected None model_id for p={bad_p}"
+    for ok_p in (0.05, 0.5, 1.0):
+        m_ok_p = m1.model_copy(update={"profile_id": "p-ok", "model_id": "oai-a", "permutation_p": ok_p, "composite_similarity": 0.96})
+        d_ok = assess_identification([m_ok_p, m_sib, m_other])
+        assert d_ok.level == "model_candidate"
+        assert d_ok.model_id == "oai-a"
+
 
 async def test_dynamic_error_and_queue_templates_rejected(tmp_path):
     import json
@@ -557,3 +569,81 @@ async def test_dynamic_error_and_queue_templates_rejected(tmp_path):
                 raise AssertionError(f"{label} should have rejected enrollment")
             except RuntimeError:
                 pass
+
+
+async def test_round3_dynamic_ticket_and_node_templates_rejected(tmp_path):
+    import json
+
+    from modelprint.engine import ModelPrintEngine
+    from modelprint.models import EndpointConfig
+    from modelprint.providers import UnifiedLLMClient
+    from modelprint.registry import FingerprintRegistry
+
+    tickets = ["ABCDEFGH", "KLMNOPQR", "STUVWXYZ", "QWERTYUI", "ASDFGHJK", "ZXCVBNMQ"]
+    nodes = ["node-east", "node-west", "node-north", "node-south", "node-core", "node-edge"]
+
+    def make_handler(variant: str):
+        counter = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal counter
+            counter += 1
+            prompt = json.loads(request.content)["messages"][0]["content"]
+            if prompt == "Reply with ONLY the digit 7.":
+                txt = "7"
+            elif variant == "ticket":
+                txt = f"Working on it. 正在处理，预计 {(counter % 5) + 1} 分钟。工单 {tickets[counter % len(tickets)]}"
+            elif variant == "prefix_node":
+                txt = f"[{nodes[counter % len(nodes)]}] upstream status ok pending"
+            else:
+                txt = f"Custom status banner ticket-{tickets[counter % len(tickets)]}"
+            return httpx.Response(
+                200,
+                json={
+                    "id": f"chatcmpl-{counter}",
+                    "model": "gpt-6",
+                    "choices": [{"message": {"content": txt}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 8},
+                },
+            )
+
+        return handler
+
+    reg = FingerprintRegistry(tmp_path / "off", tmp_path / "usr")
+    for variant in ("ticket", "prefix_node", "suffix_ticket"):
+        ep1 = EndpointConfig(base_url=f"https://{variant}.test/v1", api_key="k", model="gpt-6", provider="openai_compat")
+        ep2 = EndpointConfig(base_url=f"https://{variant}.test/v1", api_key="k", model="gpt-6-ref", provider="openai_compat")
+        async with UnifiedLLMClient(transport=httpx.MockTransport(make_handler(variant))) as client:
+            eng = ModelPrintEngine(registry=reg, client=client)
+            rep = await eng.verify_live_ab(ep1, ep2, depth="quick")
+            assert rep.verdict == "INCONCLUSIVE", f"{variant} got {rep.verdict}"
+            try:
+                await eng.enroll_official(ep1, family="openai", depth="quick")
+                raise AssertionError(f"{variant} should have rejected enrollment")
+            except RuntimeError:
+                pass
+
+
+def test_cli_inconclusive_hides_raw_100pct_similarity(monkeypatch):
+    from rich.console import Console
+
+    import modelprint.cli as mp_cli
+    from modelprint.models import VerificationReport
+
+    buf = Console(record=True, width=120)
+    monkeypatch.setattr(mp_cli, "console", buf)
+    rep = VerificationReport(
+        report_id="rep_cli_p04",
+        mode="live_ab",
+        claimed_model="gpt-6",
+        target_base_url="https://relay.test/v1",
+        verdict="INCONCLUSIVE",
+        confidence=0.0,
+        composite_similarity=1.0,
+        summary_zh="有效短答不足，无法核验。",
+        summary_en="Inconclusive.",
+    )
+    mp_cli._render_report(rep)
+    rendered = buf.export_text()
+    assert "不适用" in rendered
+    assert "综合相似度: 100.0%" not in rendered
