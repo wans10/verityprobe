@@ -40,6 +40,27 @@ SimilarityStatus = Literal[
 PROBE_PACK_VERSION = "1.0"
 
 
+# Shared by saved reports and the CLI, web and Markdown summaries.
+FOLLOWUP_FAILURES: dict[str, tuple[SimilarityStatus, str, str]] = {
+    "sampling_mismatch": ("sampling_mismatch", "采样或推理设置发生变化", "Sampling or reasoning settings changed"),
+    "service_template": ("service_template", "检测到重复服务模板", "Repeated service templates detected"),
+    "reference_drift": ("unstable_reference", "基准短答分布不稳定", "Reference answers shifted"),
+    "reference_counts": ("unstable_reference", "基准计数不稳定", "Reference token counts varied"),
+    "target_drift": ("unavailable", "中转端短答分布不稳定", "Relay answers shifted"),
+    "target_counts": ("unavailable", "中转端计数不稳定", "Relay token counts varied"),
+    "insufficient_variation": ("insufficient_data", "复测回答缺少可比较的变化", "Too little variation in fresh answers"),
+    "insufficient_data": ("insufficient_data", "有效短答不足", "Too few usable short answers"),
+}
+
+
+def followup_failure(details: dict[str, Any]) -> tuple[SimilarityStatus, str, str]:
+    # Old reports used a catch-all reason. Do not invent a specific cause.
+    return FOLLOWUP_FAILURES.get(
+        details.get("reason"),
+        ("insufficient_data", "复测证据不足", "Inconclusive follow-up"),
+    )
+
+
 def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -289,8 +310,10 @@ class VerificationReport(BaseModel):
             short = next((layer for layer in self.layers if layer.name == "single_token"), None)
             if short and short.details.get("template_suspect"):
                 return "service_template"
-            if short and short.details.get("routing", {}).get("followup", {}).get("available") is False:
-                return "insufficient_data"
+            if short:
+                fresh = short.details.get("routing", {}).get("followup", {})
+                if fresh.get("available") is False:
+                    return followup_failure(fresh)[0]
             if short and not short.available:
                 return "insufficient_data"
             if self.reference_info.get("sampling_mismatch"):

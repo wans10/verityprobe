@@ -50,6 +50,7 @@ from verityprobe.registry import FingerprintRegistry
 from verityprobe.routing import (
     FOLLOWUP_LIMIT,
     FOLLOWUP_REPEATS,
+    confirm_routing,
     family_counts,
     followup_probes,
     routing_test,
@@ -691,23 +692,38 @@ class VerityProbeEngine:
                 initial["sample_errors"] = (initial["sample_errors"] + extra["sample_errors"])[:3]
             # Never pool the selected pilot answers with the confirmatory batch.
             second = compare_single_token_profiles(t2.single_token, r2.single_token, n_permutations=1)
-            followup = {"available": False, "reason": "unusable_batch"}
-            if (
-                second["sufficient_data"]
-                and not t_extra.get("within_scan", {}).get("suspect")
-                and not r_extra.get("within_scan", {}).get("suspect")
-                and not any(side.protocol_dna.constant_template_suspect
-                            or side.protocol_dna.mixed_backend_suspect for side in (t2, r2))
-                and not _sampling_differs(t2, r2)
-                and not _sampling_differs(t2, target_fp)
-                and not _sampling_differs(r2, official_fp)
+            reason = None
+            if t2.protocol_dna.constant_template_suspect or r2.protocol_dna.constant_template_suspect:
+                reason = "service_template"
+            elif (
+                _sampling_differs(t2, r2)
+                or _sampling_differs(t2, target_fp)
+                or _sampling_differs(r2, official_fp)
             ):
-                followup = routing_test(
+                reason = "sampling_mismatch"
+            elif r2.protocol_dna.mixed_backend_suspect:
+                reason = "reference_counts"
+            elif r_extra.get("within_scan", {}).get("suspect"):
+                reason = "reference_drift"
+            elif t2.protocol_dna.mixed_backend_suspect:
+                reason = "target_counts"
+            elif t_extra.get("within_scan", {}).get("suspect"):
+                reason = "target_drift"
+            elif not second["sufficient_data"]:
+                reason = "insufficient_data"
+            if reason:
+                followup = {"available": False, "reason": reason}
+            else:
+                followup = confirm_routing(
                     t2.single_token, r2.single_token, family_counts(r2, candidates),
                     pilot_reference=official_fp.single_token,
+                    pilot_p=st_cmp["routing"]["permutation_p"],
                 )
             st_cmp["routing"]["followup"] = {
                 **followup, "probe_ids": ids, "paired_answers": second["paired_answers"],
+                "coverage": second["coverage"],
+                "target_valid_rate": second["target_valid_rate"],
+                "ref_valid_rate": second["ref_valid_rate"],
                 "calls": t_extra["total_calls"] + r_extra["total_calls"],
             }
         elif adaptive:

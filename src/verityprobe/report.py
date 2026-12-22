@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from verityprobe.config import redact_secret_values
-from verityprobe.models import VerificationReport
+from verityprobe.models import VerificationReport, followup_failure
 
 VERDICT_LABELS = {
     "VERIFIED_GENUINE": "✅ 未检出明显差异 / No substantial difference detected",
@@ -20,6 +20,11 @@ def similarity_text(report: VerificationReport) -> str:
     status = report.similarity_status
     if status == "measured" and report.composite_similarity is not None:
         return f"{report.composite_similarity:.1%}"
+    short = next((layer for layer in report.layers if layer.name == "single_token"), None)
+    if short:
+        fresh = short.details.get("routing", {}).get("followup", {})
+        if fresh.get("available") is False:
+            return f"不适用（{followup_failure(fresh)[1]}）"
     reasons = {
         "no_reference": "缺少可比基准",
         "preflight_failed": "接口预检失败",

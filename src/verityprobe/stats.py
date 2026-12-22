@@ -19,6 +19,7 @@ from verityprobe.models import (
     StylometryProfile,
     TokenizerProfile,
     Verdict,
+    followup_failure,
 )
 from verityprobe.probes.single_token import (
     CONSTRAINED_PROBES,
@@ -876,14 +877,16 @@ def fuse_verification_verdict(
                 count = followup["calls"]
                 if followup.get("available"):
                     fp = followup["permutation_p"]
-                    summary_zh += f" 独立复测 {count} 次调用，p={fp:.3g}。"
-                    summary_en += f" Fresh batch of {count} calls, p={fp:.3g}."
+                    cutoff = followup.get("threshold", 0.005)
+                    summary_zh += f" 独立复测 {count} 次调用，p={fp:.3g}，复测报警线为 {cutoff:.3g}。"
+                    summary_en += f" Fresh batch of {count} calls, p={fp:.3g}, cutoff {cutoff:.3g}."
                     if weighted := followup.get("pilot_weighted_probes"):
                         summary_zh += f" 其中 {weighted} 道题降低了首轮官方常见答案的权重。"
                         summary_en += f" Downweighted frequent pilot reference answers on {weighted} prompts."
                 else:
-                    summary_zh += f" 复测 {count} 次调用，证据不足。"
-                    summary_en += f" Follow-up ({count} calls) unusable."
+                    _, why_zh, why_en = followup_failure(followup)
+                    summary_zh += f" 复测 {count} 次调用，{why_zh}。"
+                    summary_en += f" Follow-up ({count} calls). {why_en}."
             if routing_alert:
                 # Same answers, no second vote or independent corroboration.
                 shift = "少见回答增多或偏向其他家族" if nf else "少见回答增多"
@@ -1147,8 +1150,9 @@ def fuse_verification_verdict(
     elif followup_failed:
         verdict = "INCONCLUSIVE"
         confidence = 0.0
-        summary_zh = "首轮结果接近报警线，追加复测未取得可比较的证据。请核对两端设置和响应后再试。"
-        summary_en = "The initial result was borderline and follow-up data were unusable. Check both endpoints."
+        _, why_zh, why_en = followup_failure(followup)
+        summary_zh = f"首轮结果接近报警线。追加复测时，{why_zh}，本次无法判定。"
+        summary_en = f"The initial result was borderline. {why_en} during confirmation. Inconclusive."
     elif strong_short or strong_long or strong_extreme_st or strong_corroborated:
         verdict = "FAKE_SPOOFED"
         confidence = min(99.0, 84.0 + (1.0 - composite_sim) * 20.0)

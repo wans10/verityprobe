@@ -61,7 +61,7 @@ Live A/B and exact-ID registry checks test whether the relay produces more unusu
 
 For live A/B only, enable the optional retest in the UI or pass `--adaptive` to `verify`. It defaults to off. When the initial scan has no alert and the routing p-value falls in (0.005, 0.10], each endpoint receives ten fresh repeats of up to ten selected prompts. **This may cost up to 100 extra probes per endpoint**, excluding retries and negotiation. Answers common in the initial direct-provider sample receive lower weights. The confirmation permutation test compares only fresh responses. Unusable follow-up data give an inconclusive result.
 
-With the optional retest enabled, the standard short-answer simulation flagged 129 of 500 trials at 10% routing and 33 of 500 at 5%. Live detection rates remain unknown.
+The pilot sets the confirmation cutoff before the fresh batch. With retesting enabled, two standard-depth simulations flagged 171/500 and 124/500 trials at 10% routing, and 39/500 and 42/500 at 5%. The more sensitive rule also raised false alarms, reaching 47/4,000 in one control batch. Live detection rates remain unknown. See the [paired results](benchmarks/README.md#分档复测与替代家族排查).
 
 A routing warning warrants a repeat with matched settings. Temperature changes, caching or system prompts can cause drift. The screen cannot identify a substitute or measure its routing share. Quick scans missed most partial replacements in the simulation. See the [offline experiments](benchmarks/README.md#混合路由筛查).
 

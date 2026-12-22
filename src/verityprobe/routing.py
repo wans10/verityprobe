@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter, defaultdict
 from typing import Any
 
@@ -18,6 +19,7 @@ from verityprobe.stats import (
 Answers = dict[str, SingleTokenDistribution]
 FamilyCounts = dict[str, dict[str, Counter[str]]]
 ROUTING_ALPHA = 0.005
+RETEST_LIMIT = 0.10
 FOLLOWUP_REPEATS = 10
 FOLLOWUP_LIMIT = 10
 
@@ -31,10 +33,17 @@ def family_counts(
         probe_pack_version=reference.probe_pack_version,
         simulated=reference.source == "demo" or reference.provider == "mock",
     )
+    # select_references deduplicates within families. A label claimed by
+    # different families cannot provide independent evidence for either one.
+    assignments = defaultdict(set)
+    for p in selected:
+        if p.family != "unknown":
+            assignments[p.model_id.strip().casefold()].add(p.family)
     groups: FamilyCounts = {}
     for p in selected:
         if (
             p.family in ("unknown", reference.family)
+            or len(assignments[p.model_id.strip().casefold()]) > 1
             or p.model_id.strip().casefold() == reference.model_id.strip().casefold()
             or p.profile_id == reference.profile_id
             or sampling_settings_differ(p.sampling_settings, reference.sampling_settings)
@@ -133,7 +142,13 @@ def routing_test(
     if pilot_reference is not None:
         result["pilot_weighted_probes"] = weighted
     if exploratory:
-        result["family_direction"] = _explore_direction(scores, families, p)
+        proposal = _explore_direction(scores, families, p)
+        result["family_direction"] = None
+        if proposal:
+            check = _check_family_markers(target, reference, groups, shared, families, proposal)
+            result["family_evidence"] = check
+            if check["accepted"]:
+                result["family_direction"] = proposal
     return result
 
 
@@ -160,12 +175,90 @@ def _explore_direction(scores: np.ndarray, families: list[str], p: float) -> str
     return direction
 
 
+def _check_family_markers(
+    target: Answers,
+    reference: Answers,
+    groups: FamilyCounts,
+    shared: list[str],
+    families: list[str],
+    proposal: str,
+) -> dict[str, Any]:
+    """Require broad support against the strongest rival for each answer.
+
+    An offline rejection heuristic, not a calibrated identity probability.
+    Negative evidence and questions with no markers still count toward the
+    contrast. A single outlying answer must never decide the family.
+    """
+    shifts = []
+    supporting = 0
+    for pid in shared:
+        rows = {fam: groups[fam].get(pid, Counter()) for fam in families}
+        sizes = {fam: sum(row.values()) for fam, row in rows.items()}
+        if min(sizes.values()) < 10:
+            continue
+        left, right = target[pid].counts, reference[pid].counts
+        nl, nr = sum(left.values()), sum(right.values())
+        shift = marker_gain = 0.0
+        for token in sorted(left.keys() | right.keys()):
+            count = rows[proposal].get(token, 0)
+            q = count / sizes[proposal]
+            other = max(rows[f].get(token, 0) / sizes[f] for f in families if f != proposal)
+            diff = left.get(token, 0) / nl - right.get(token, 0) / nr
+            shift += diff * math.log((q + 0.01) / (other + 0.01))
+            if count >= 3 and q >= 0.05 and q > 1.5 * other:
+                marker_gain += diff
+        shifts.append(shift)
+        supporting += int(shift > 1e-10 and marker_gain > 1e-10)
+
+    # Cauchy-Schwarz bounds this ratio by sqrt(number of positive shifts).
+    # A ratio of two requires support beyond three dominant prompts.
+    magnitude = math.hypot(*shifts)
+    spread = math.fsum(shifts) / magnitude if magnitude > 1e-10 else 0.0
+    return {
+        "supporting_probes": supporting,
+        "comparable_probes": len(shifts),
+        "spread": round(spread, 4),
+        "accepted": supporting >= 3 and len(shifts) >= 6 and spread >= 2.0,
+    }
+
+
+def confirmation_threshold(pilot_p: float | None) -> float | None:
+    """Fixed two-stage rule. The first sample sets the fresh batch cutoff.
+
+    Under a super-uniform pilot p and conditionally valid fresh p, the
+    directional false alert probability (including first-stage rejections)
+    is at most .005 + .015 * .04 + .08 * .01 = .0064. This is not a bound
+    on the entire report. Other layers use separate tests.
+    """
+    if pilot_p is None or not ROUTING_ALPHA < pilot_p <= RETEST_LIMIT:
+        return None
+    return 0.04 if pilot_p <= 0.02 else 0.01
+
+
+def confirm_routing(
+    target: Answers,
+    reference: Answers,
+    groups: FamilyCounts | None,
+    *,
+    pilot_reference: Answers,
+    pilot_p: float,
+) -> dict[str, Any]:
+    """Confirm one borderline pilot using fresh answers only."""
+    cutoff = confirmation_threshold(pilot_p)
+    if cutoff is None:
+        raise ValueError("Only a borderline pilot is eligible for confirmation")
+    result = routing_test(target, reference, groups, pilot_reference=pilot_reference)
+    if result["available"]:
+        result.update(threshold=cutoff, suspect=result["permutation_p"] <= cutoff)
+    return result
+
+
 def followup_probes(short: dict[str, Any]) -> list[str]:
     """Choose up to ten prompts for a separate, bounded live replication."""
     if not short.get("sufficient_data"):
         return []
     p = short.get("routing", {}).get("permutation_p")
-    if p is None or not ROUTING_ALPHA < p <= 0.10:
+    if confirmation_threshold(p) is None:
         return []
     # The first sample is for selection only. Include a shared format control.
     ranked = [

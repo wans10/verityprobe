@@ -17,11 +17,13 @@ from pathlib import Path
 from verityprobe.routing import family_counts, routing_test
 
 if __package__:
-    from .mixed_routing import sample_trials
-    from .public_fingerprints import load_samples
+    from .mixed_routing import PAIRS, sample_trials
+    from .panel_selection import UNSEEN, UNSEEN_PAIRS
+    from .public_fingerprints import FAMILIES, load_samples
 else:
-    from mixed_routing import sample_trials
-    from public_fingerprints import load_samples
+    from mixed_routing import PAIRS, sample_trials
+    from panel_selection import UNSEEN, UNSEEN_PAIRS
+    from public_fingerprints import FAMILIES, load_samples
 
 
 def two_source_interval(batch, primary, alternative, seed):
@@ -70,13 +72,20 @@ def two_source_interval(batch, primary, alternative, seed):
     return {"estimate": min(1.0, max(0.0, signal / gap)), "low": lo, "high": hi}
 
 
-def evaluate(path, languages, seed):
-    refs, targets, _ = load_samples(path, languages)
+def evaluate(path, languages, seed, cohort="original"):
+    # Include the old library as distractors in the disjoint-label cohort.
+    families = FAMILIES if cohort != "holdout" else {**FAMILIES, **UNSEEN}
+    pairs = {
+        "original": PAIRS,
+        "holdout": UNSEEN_PAIRS,
+        "cross": (("qwen", "glm"), ("doubao", "kimi")),
+    }[cohort]
+    refs, targets, _ = load_samples(path, languages, families=families)
     known = {p.model_id: p for p in refs}
     banks = {}
     results = defaultdict(Counter)
     for ref, b, rate, _n, base, batch in sample_trials(
-        refs, targets, seed, (0, 10, 25, 50, 100), random_routes=True
+        refs, targets, seed, (0, 5, 10, 25, 50, 100), random_routes=True, pairs=pairs
     ):
         if ref.model_id not in banks:
             banks[ref.model_id] = family_counts(ref, refs)
@@ -88,6 +97,7 @@ def evaluate(path, languages, seed):
             ("withheld", {fam: rows for fam, rows in bank.items() if fam != b.family}),
         ):
             result = routing_test(batch, base, groups, exploratory=True)
+            counts[key + "_proposed"] += int("family_evidence" in result)
             label = result.get("family_direction")
             counts[key + "_called"] += int(bool(label))
             counts[key + "_wrong"] += int(bool(label) and (rate == 0 or label != b.family))
@@ -99,7 +109,7 @@ def evaluate(path, languages, seed):
             counts["oracle_covered"] += int(interval["low"] <= rate / 100 <= interval["high"])
             counts["oracle_width_sum"] += interval["high"] - interval["low"]
             counts["oracle_error_sum"] += abs(interval["estimate"] - rate / 100)
-    return dict(languages=languages, seed=seed, random_routes=True, results=results)
+    return dict(languages=languages, seed=seed, cohort=cohort, random_routes=True, results=results)
 
 
 if __name__ == "__main__":
@@ -107,5 +117,6 @@ if __name__ == "__main__":
     parser.add_argument("dataset", type=Path)
     parser.add_argument("--languages", choices=("en-zh", "ar-ru"), default="ar-ru")
     parser.add_argument("--seed", type=int, default=722901)
+    parser.add_argument("--cohort", choices=("original", "holdout", "cross"), default="original")
     args = parser.parse_args()
-    print(json.dumps(evaluate(args.dataset, args.languages, args.seed), indent=2))
+    print(json.dumps(evaluate(args.dataset, args.languages, args.seed, args.cohort), indent=2))

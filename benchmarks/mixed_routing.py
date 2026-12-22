@@ -27,7 +27,7 @@ PAIRS = (("openai", "deepseek"), ("anthropic", "kimi"))
 PROMPTS, REPEATS = 18, 12
 
 
-def sample_trials(refs, targets, seed, rates=RATES, *, random_routes=False):
+def sample_trials(refs, targets, seed, rates=RATES, *, random_routes=False, pairs=PAIRS):
     """One fixed set of draws per pair. Rates never change the reference or probe set."""
     rng = random.Random(seed)
     by_id = {r.model_id: r for r in refs}
@@ -41,7 +41,7 @@ def sample_trials(refs, targets, seed, rates=RATES, *, random_routes=False):
             probe_id=key, counts=dict(Counter(tokens)), total_trials=REPEATS
         )
 
-    for declared, substitute in PAIRS:
+    for declared, substitute in pairs:
         for a, b in itertools.product(
             sorted((p for p in targets if p.family == declared), key=lambda p: p.model_id),
             sorted((p for p in targets if p.family == substitute), key=lambda p: p.model_id),

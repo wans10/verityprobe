@@ -10,7 +10,13 @@ from pathlib import Path
 
 from verityprobe.models import ProtocolDNA
 from verityprobe.probes.single_token import get_probes_for_depth
-from verityprobe.routing import FOLLOWUP_REPEATS, ROUTING_ALPHA, followup_probes, routing_test
+from verityprobe.routing import (
+    FOLLOWUP_REPEATS,
+    confirm_routing,
+    confirmation_threshold,
+    followup_probes,
+    routing_test,
+)
 from verityprobe.stats import compare_single_token_profiles, fuse_verification_verdict
 
 if __package__:
@@ -23,6 +29,7 @@ else:
     from public_fingerprints import load_samples
 
 RATES = (0, 5, 10, 25)
+CROSS_PAIRS = (("sim-qwen-max", "sim-glm-4"), ("sim-doubao-pro", "sim-kimi-k2"))
 STATUSES = (
     "initial_before",
     "initial_after",
@@ -38,7 +45,7 @@ STATUSES = (
 )
 
 
-def trial(first, reference, fresh, direct, *, public=False):
+def trial(first, reference, fresh, direct, *, public=False, staged=False):
     # Only measure the incremental screen. No token usage, library, timing,
     # style, tails or task scores, so other layers cannot preempt this test.
     short = compare_single_token_profiles(first, reference)
@@ -46,10 +53,10 @@ def trial(first, reference, fresh, direct, *, public=False):
         return {"initial_inconclusive": 1}
     screen = routing_test(first, reference)
     short["routing"] = screen
-    was_alert = original_alert(short)
     is_alert = fuse_verification_verdict(short, {}, {}, ProtocolDNA())[0] != "VERIFIED_GENUINE"
+    was_alert = is_alert if staged else original_alert(short)
     row = Counter(initial_before=int(was_alert), initial_after=int(is_alert))
-    borderline = ROUTING_ALPHA < screen.get("permutation_p", 1) <= 0.10
+    borderline = confirmation_threshold(screen.get("permutation_p")) is not None
     keys = list(first) if public else followup_probes(short)
     if borderline and keys and not (was_alert and is_alert):
         t = {k: fresh[k] for k in keys}
@@ -59,7 +66,14 @@ def trial(first, reference, fresh, direct, *, public=False):
             if already:
                 continue
             row["triggered_" + label] = 1
-            test = routing_test(t, r, pilot_reference=prior) if valid else {}
+            if not valid:
+                test = {}
+            elif staged and label == "after":
+                test = confirm_routing(
+                    t, r, None, pilot_reference=reference, pilot_p=screen["permutation_p"]
+                )
+            else:
+                test = routing_test(t, r, pilot_reference=reference if staged else prior)
             row["unusable_" + label] = int(not test.get("available"))
             row[label] = int(test.get("suspect", False))
     before = was_alert or row["before"]
@@ -68,13 +82,13 @@ def trial(first, reference, fresh, direct, *, public=False):
     return row
 
 
-def simulate(seeds, *, null_only=False, start=0):
+def simulate(seeds, *, null_only=False, start=0, staged=False, pairs=PAIRS):
     rates = (0,) if null_only else RATES
     if seeds < 1:
         raise ValueError("Need at least one seed")
     for depth in ("quick", "standard"):
         prompts, n = get_probes_for_depth(depth)
-        for claimed, alt in PAIRS:
+        for claimed, alt in pairs:
             for i in range(start, start + seeds):
                 # Use independent streams for the first and fresh batches.
                 streams = []
@@ -100,7 +114,7 @@ def simulate(seeds, *, null_only=False, start=0):
                     streams.append((direct, batches))
                 for rate in rates:
                     (ref, first), (direct, fresh) = streams
-                    yield depth, rate, trial(first[rate], ref, fresh[rate], direct)
+                    yield depth, rate, trial(first[rate], ref, fresh[rate], direct, staged=staged)
 
 
 def _split(profile, key):
@@ -111,7 +125,7 @@ def _split(profile, key):
     return values
 
 
-def public_trials(dataset, lang):
+def public_trials(dataset, lang, *, staged=False):
     refs, targets, _ = load_samples(dataset, lang, families=UNSEEN)
     by_id = {p.model_id: p for p in refs}
     for claimed, other in UNSEEN_PAIRS:
@@ -134,7 +148,7 @@ def public_trials(dataset, lang):
                         ]
                         first[k], base[k] = wrap(k, target[:5]), wrap(k, rr[:5])
                         fresh[k], direct[k] = wrap(k, target[5:]), wrap(k, rr[5:])
-                    yield lang, rate, trial(first, base, fresh, direct, public=True)
+                    yield lang, rate, trial(first, base, fresh, direct, public=True, staged=staged)
 
 
 def totals(rows):
@@ -164,13 +178,31 @@ if __name__ == "__main__":
         "--null-only", action="store_true", help="Simulate the unmodified relay only"
     )
     parser.add_argument("--start", type=int, default=0)
+    parser.add_argument(
+        "--staged",
+        action="store_true",
+        help="Compare the staged rule with 1c8c4e0. Omit to replay the previous comparison.",
+    )
+    parser.add_argument(
+        "--cross", action="store_true", help="Use synthetic Qwen/GLM and Doubao/Kimi pairs"
+    )
     args = parser.parse_args()
-    if args.null_only and args.dataset:
-        parser.error("--null-only is for simulations")
+    if args.dataset and (args.null_only or args.cross):
+        parser.error("--null-only and --cross are for simulations")
     if args.dataset:
         rows = [
-            row for lang in ("en-zh", "ar-ru") for row in totals(public_trials(args.dataset, lang))
+            row
+            for lang in ("en-zh", "ar-ru")
+            for row in totals(public_trials(args.dataset, lang, staged=args.staged))
         ]
     else:
-        rows = totals(simulate(args.seeds, null_only=args.null_only, start=args.start))
+        rows = totals(
+            simulate(
+                args.seeds,
+                null_only=args.null_only,
+                start=args.start,
+                staged=args.staged,
+                pairs=CROSS_PAIRS if args.cross else PAIRS,
+            )
+        )
     print(json.dumps(rows, indent=2))
