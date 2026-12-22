@@ -55,12 +55,16 @@ def routing_test(
     n_permutations: int = 999,
     seed: int = 216,
     exploratory: bool = False,
+    pilot_reference: Answers | None = None,
 ) -> dict[str, Any]:
     """One-sided conditional randomization test, after the common quality gate.
 
     Under exchangeability the pooled counts and independent family profiles are
     fixed. The base direction measures excess surprisal on the relay side. Each
     library direction adds a regularized likelihood contrast for that family.
+    For a fresh confirmation only, the previous reference batch downweights
+    answers that were already common on the direct endpoint. Its counts must
+    be independent of this batch and stay fixed under the new permutations.
     Studentize *including* the observed labeling and compare the maximum across
     directions on every shuffle. Ties are conservative even for point masses.
     """
@@ -79,6 +83,7 @@ def routing_test(
     )
     scores = np.zeros((n_permutations + 1, 1 + len(families)))
     rng = np.random.default_rng(seed)
+    weighted = 0
     for pid in shared:
         t, r = target[pid].counts, reference[pid].counts
         keys = sorted(k for k in t.keys() | r.keys() if t.get(k, 0) + r.get(k, 0) > 0)
@@ -94,6 +99,18 @@ def routing_test(
             if counts and sum(counts.values()) > 0:
                 alt = np.array([counts.get(k, 0) for k in keys]) / sum(counts.values())
                 weights[:, j] += 2 * np.log1p(alt / freq)
+        if pilot_reference is not None and pid in pilot_reference:
+            prior = pilot_reference[pid]
+            if prior is reference[pid] or prior is target[pid]:
+                raise ValueError("The pilot and confirmation must be separate batches")
+            n_prior = sum(prior.counts.values())
+            if n_prior >= 3 and n_prior >= 0.6 * max(
+                prior.total_trials, n_prior + prior.error_count
+            ):
+                old_counts = np.array([prior.counts.get(k, 0) for k in keys])
+                if np.any(old_counts > 0):
+                    weights /= 1.0 + old_counts[:, None]
+                    weighted += 1
         draws = rng.multivariate_hypergeometric(pool, n_target, size=n_permutations)
         scores += (np.vstack((observed, draws)) - n_target * freq) @ weights
 
@@ -113,6 +130,8 @@ def routing_test(
         "threshold": ROUTING_ALPHA,
         "suspect": p <= ROUTING_ALPHA,
     }
+    if pilot_reference is not None:
+        result["pilot_weighted_probes"] = weighted
     if exploratory:
         result["family_direction"] = _explore_direction(scores, families, p)
     return result

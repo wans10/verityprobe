@@ -41,8 +41,9 @@ def records(path: Path) -> Iterator[dict]:
 
 
 def load_samples(
-    path: Path, languages: str
+    path: Path, languages: str, *, families: dict[str, ModelFamily] | None = None
 ) -> tuple[list[FingerprintProfile], list[FingerprintProfile], dict]:
+    families = FAMILIES if families is None else families
     counts = defaultdict(Counter)
     models = {}
     probes = set()
@@ -50,7 +51,7 @@ def load_samples(
     accepted = 0
     for row in records(path):
         model = row["model"]
-        family = FAMILIES.get(model.partition("/")[0])
+        family = families.get(model.partition("/")[0])
         if (
             not family
             or row["run_id"] != "main-02"

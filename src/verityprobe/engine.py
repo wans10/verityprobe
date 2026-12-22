@@ -702,7 +702,10 @@ class VerityProbeEngine:
                 and not _sampling_differs(t2, target_fp)
                 and not _sampling_differs(r2, official_fp)
             ):
-                followup = routing_test(t2.single_token, r2.single_token, family_counts(r2, candidates))
+                followup = routing_test(
+                    t2.single_token, r2.single_token, family_counts(r2, candidates),
+                    pilot_reference=official_fp.single_token,
+                )
             st_cmp["routing"]["followup"] = {
                 **followup, "probe_ids": ids, "paired_answers": second["paired_answers"],
                 "calls": t_extra["total_calls"] + r_extra["total_calls"],

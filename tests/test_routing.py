@@ -157,6 +157,9 @@ async def test_adaptive_live_retests_use_fresh_calls_only(tmp_path):
     assert info["paired_answers"] == 180
     assert test["permutation_p"] == pilot.layers[0].details["routing"]["permutation_p"]
     assert test["followup"]["paired_answers"] == 100
+    assert 0 < test["followup"]["pilot_weighted_probes"] <= 10
+    assert "pilot_weighted_probes" not in test
+    assert "首轮官方" in report_to_markdown(rep)
     assert test["followup"]["suspect"] and not test["suspect"]
     assert rep.verdict == "SUSPICIOUS_MODIFIED"
     assert "独立复测" in report_to_markdown(rep)
@@ -298,3 +301,93 @@ async def test_registry_uses_only_comparable_enrollments_and_defers_mixed_claims
     assert rep.identification.reason == "distribution_shift"
     assert rep.identification.model_id is None
     assert rep.probe_stats["total_calls"] == 203
+
+
+def test_reference_pilot_breaks_symmetric_ties_without_changing_batch_sizes():
+    x, y = answers(10, 0), answers(0, 10)
+    assert not routing_test(y, x)["available"]
+    weighted = routing_test(y, x, pilot_reference=answers(5, 0))
+    assert weighted["suspect"] and weighted["pilot_weighted_probes"] == 18
+    assert routing_test(y, x, pilot_reference=answers(0, 5))["permutation_p"] == 1
+    for repeated in (x, y):
+        with pytest.raises(ValueError, match="separate batches"):
+            routing_test(y, x, pilot_reference=repeated)
+
+
+def test_invalid_or_unseen_pilot_has_no_effect_on_confirmation():
+    x, y = answers(9, 3), answers(10, 2)
+    baseline = routing_test(x, y)
+    sparse = answers(3, 0)
+    for d in sparse.values():
+        d.total_trials = 10
+        d.error_count = 7
+    unseen = answers(10, 0)
+    for d in unseen.values():
+        d.counts = {"not-in-fresh-batch": 10}
+    for prior in ({}, sparse, unseen):
+        result = routing_test(x, y, pilot_reference=prior)
+        assert result == {**baseline, "pilot_weighted_probes": 0}
+
+
+def test_conditional_pilot_permutations_respect_the_fresh_counts():
+    target, ref = answers(2, 1, 6), answers(5, 0, 6)
+    result = routing_test(target, ref, pilot_reference=answers(20, 0, 6), n_permutations=19999)
+    assert result["permutation_p"] == pytest.approx((3 / 8) ** 6, abs=0.0015)
+    assert result["pilot_weighted_probes"] == 6
+
+
+def test_retest_benchmark_counts_regressions_and_inconclusive_trials():
+    from benchmarks.confirmation import totals
+
+    rows = totals(
+        [
+            ("quick", 5, record)
+            for record in [
+                {"initial_before": 1, "initial_after": 1},
+                {"initial_inconclusive": 1},
+                {"triggered_before": 1, "triggered_after": 1, "before": 1, "lost": 1},
+                {"triggered_before": 1, "triggered_after": 1, "after": 1, "gained": 1},
+                {
+                    "triggered_before": 1,
+                    "triggered_after": 1,
+                    "unusable_after": 1,
+                    "unusable_before": 1,
+                },
+            ]
+        ]
+    )
+    row = rows[0]
+    assert row["total_before"] == row["total_after"] == 2
+    assert row["trials"] == 5 and row["triggered_before"] == row["triggered_after"] == 3
+    assert row["gained"] == row["lost"] == row["initial_inconclusive"] == 1
+
+
+@pytest.mark.parametrize(
+    "p,excess,expected",
+    [
+        (0.002, 0.06, "fail"),
+        (0.002, 0.04, "warn"),
+        (0.002, 0.0399, "pass"),
+        (0.003, 0.06, "pass"),
+        (0.005, 0.05, "pass"),
+    ],
+)
+def test_only_dual_screen_uses_stricter_jsd_cutoff(p, excess, expected):
+    from verityprobe.stats import _distribution_status
+
+    st = dict(available=True, sufficient_data=True, excess_jsd=excess, permutation_p=p)
+    assert _distribution_status({**st, "routing": {"available": True}}) == expected
+    if excess >= 0.04:
+        assert _distribution_status(st) != "pass"
+        assert _distribution_status({**st, "routing": {"available": False}}) != "pass"
+
+
+def test_frozen_retest_comparison_counts_and_seeds():
+    from benchmarks.confirmation import simulate, totals
+
+    rows = totals(simulate(1, start=2800))
+    assert len(rows) == 8
+    assert [r for r in rows if r["rate"] == 0] == totals(simulate(1, start=2800, null_only=True))
+    assert all(row["trials"] == 2 for row in rows)
+    for row in rows:
+        assert row["total_after"] - row["total_before"] == row["gained"] - row["lost"]

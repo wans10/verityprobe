@@ -783,11 +783,13 @@ def _distribution_status(st: dict[str, Any]) -> str:
         return "fail" if st["z_score"] > 4 and excess > 0.10 else (
             "warn" if st["z_score"] > 2.5 and excess > 0.05 else "pass"
         )
-    if p <= 0.005 and excess >= 0.06:
+    # Leave room for direction, within-scan drift and optional confirmation.
+    # The ranking path only uses JSD and retains its original cutoffs.
+    combined = st.get("routing", {}).get("available")
+    fail_p = 0.002 if combined else 0.005
+    warn_p = 0.002 if combined else 0.015
+    if p <= fail_p and excess >= 0.06:
         return "fail"
-    # Split the short-answer error budget when testing both JSD and direction.
-    # Ranking and old summaries without a directional test retain their cutoff.
-    warn_p = 0.005 if st.get("routing", {}).get("available") else 0.015
     if p <= warn_p and excess >= 0.04:
         return "warn"
     return "pass"
@@ -876,6 +878,9 @@ def fuse_verification_verdict(
                     fp = followup["permutation_p"]
                     summary_zh += f" 独立复测 {count} 次调用，p={fp:.3g}。"
                     summary_en += f" Fresh batch of {count} calls, p={fp:.3g}."
+                    if weighted := followup.get("pilot_weighted_probes"):
+                        summary_zh += f" 其中 {weighted} 道题降低了首轮官方常见答案的权重。"
+                        summary_en += f" Downweighted frequent pilot reference answers on {weighted} prompts."
                 else:
                     summary_zh += f" 复测 {count} 次调用，证据不足。"
                     summary_en += f" Follow-up ({count} calls) unusable."
