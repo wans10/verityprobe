@@ -71,6 +71,10 @@ Use trusted enrollments with matching revisions and sampling settings. Older rev
 
 At 10% random substitution in 400 standard-depth, full-flow simulations with usage hidden, the default check raised 87 alerts and history weighting raised 174. The weighted check raised only 147 alerts in 864 English/Chinese short-answer replays on public data. Results at 5% varied, and controls also produced false alarms. See the [paired comparisons](benchmarks/README.md#历史加权与低比例分流).
 
+**If you have a trusted, independently collected enrollment of the same revision**, enable the pooling checkbox under history weighting or pass `verify --pool-history` (includes weighting). This option defaults to off and requires a standard or deep live A/B scan. For borderline results that pass the control checks, it combines earlier and current direct answers in one separate rare-answer test. It adds no requests and can only suggest a retest on its own. Leave it off if the source, revision or caching policy is uncertain.
+
+On the same English/Chinese public replay, alerts rose from 147/864 to 153/864 at 10% random substitution and from 56/864 to 57/864 at 5%. In a separate set of 2,000 unmodified full-flow simulations, false alerts rose from 14 to 16. See the [pooled controls and stress tests](benchmarks/pooled_history.md).
+
 For live A/B only, enable the optional retest in the UI or pass `--adaptive` to `verify`. It defaults to off. When the initial scan has no alert and the routing p-value falls in (0.005, 0.10], each endpoint receives ten fresh repeats of up to ten selected prompts. **This may cost up to 100 extra probes per endpoint**, excluding retries and negotiation. Answers common in the initial direct-provider sample receive lower weights. The confirmation permutation test compares only fresh responses. Unusable follow-up data give an inconclusive result.
 
 The pilot sets the confirmation cutoff before the fresh batch. An initial alert skips the optional retest. Live detection rates remain unknown. See the [historical retest comparison](benchmarks/README.md#分档复测与替代家族排查).

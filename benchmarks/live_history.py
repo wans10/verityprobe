@@ -49,8 +49,17 @@ class SimulatedRelay(MockLLMBackend):
 
 
 async def evaluate(
-    pairs, seeds, rates, history, adaptive, *, seed_start=913500, history_seed=818117
+    pairs,
+    seeds,
+    rates,
+    history,
+    adaptive,
+    *,
+    seed_start=913500,
+    history_seed=818117,
+    pool_history=False,
 ):
+    history = history or pool_history
     if seeds < 1:
         raise ValueError("Need a positive seed count")
     if history and seed_start <= history_seed < seed_start + seeds:
@@ -59,6 +68,8 @@ async def evaluate(
     options = {}
     if "use_enrollment" in inspect.signature(VerityProbeEngine.verify_live_ab).parameters:
         options["use_enrollment"] = history
+    if pool_history:
+        options["pool_history"] = True
     rows = []
     with tempfile.TemporaryDirectory() as temp:
         for claimed, other in pairs:
@@ -106,6 +117,7 @@ if __name__ == "__main__":
         "--rates", type=int, choices=(0, 5, 10, 25, 100), nargs="+", default=(0, 5, 10, 25)
     )
     parser.add_argument("--history", action="store_true")
+    parser.add_argument("--pool-history", action="store_true", help="Includes history weighting")
     parser.add_argument("--adaptive", action="store_true")
     args = parser.parse_args()
     print(
@@ -119,6 +131,7 @@ if __name__ == "__main__":
                     args.adaptive,
                     seed_start=args.seed,
                     history_seed=args.history_seed,
+                    pool_history=args.pool_history,
                 )
             ),
             indent=2,

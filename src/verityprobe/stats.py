@@ -805,6 +805,41 @@ def _tokenizer_status(tok: dict[str, Any]) -> str:
     return "warn" if err > 0.05 else "pass"
 
 
+def _history_pool_summary(pool: dict[str, Any]) -> tuple[str, str]:
+    """Report why the optional contrast ran or was skipped."""
+    if pool.get("available"):
+        h, r = pool["history_answers"], pool["direct_answers"]
+        p, limit = pool["permutation_p"], pool["threshold"]
+        drift = pool["drift_p"]
+        return (
+            f" 历史合并检查仅在此项使用 {h} 条历史和 {r} 条直连回答"
+            f"（历史偏移检验 p={drift:.3g}，合并检验 p={p:.3g}，报警线 {limit:.3g}）。",
+            f" Only the pooled check combines {h} prior and {r} direct answers "
+            f"(drift p={drift:.3g}, pooled p={p:.3g}, cutoff {limit:.3g}).",
+        )
+    if pool.get("reason") == "history_drift":
+        return (
+            f" 历史与当前直连回答有偏移（p={pool['drift_p']:.3g}），已跳过合并。请核对基准版本。",
+            f" Prior and direct samples differ (p={pool['drift_p']:.3g}). "
+            "Skipped pooling. Check the enrolled revision.",
+        )
+    if pool.get("reason") == "control_rarity":
+        return (
+            " 直连端相对历史样本也有较多少见回答，已跳过合并。请检查缓存和基准版本。",
+            " Direct answers also look unusual against the prior. Skipped pooling. "
+            "Check caching and the enrolled revision.",
+        )
+    if pool.get("reason") == "outside_band":
+        return (
+            " 未满足边界复核条件，未合并历史样本。",
+            " Outside the borderline range. No prior answers were pooled.",
+        )
+    return (
+        " 缺少可比样本，未合并历史回答。",
+        " Insufficient comparable data for pooling.",
+    )
+
+
 def fuse_verification_verdict(
     st_cmp: dict[str, Any],
     tok_cmp: dict[str, Any],
@@ -831,8 +866,10 @@ def fuse_verification_verdict(
     followup = routing.get("followup", {}) if routing_used else {}
     followup_failed = bool(followup and not followup.get("available"))
     supplement = routing.get("supplement", {}) if routing_used else {}
+    pool = routing.get("history_pool", {}) if routing_used else {}
+    pool_alert = pool.get("available") and pool.get("suspect")
     routing_alert = bool(routing_used and (
-        routing.get("suspect") or supplement.get("suspect")
+        routing.get("suspect") or supplement.get("suspect") or pool_alert
         or (followup.get("available") and followup.get("suspect"))
     ))
     time_alert = not sampling_mismatch and st_cmp.get("within_scan", {}).get("suspect", False)
@@ -903,6 +940,10 @@ def fuse_verification_verdict(
                 if supplement["suspect"]:
                     summary_zh += " 补充检查提示异常，与首轮共用样本。"
                     summary_en += " This flag reuses the initial responses."
+            if pool and pool.get("reason") != "no_history":
+                pool_zh, pool_en = _history_pool_summary(pool)
+                summary_zh += pool_zh
+                summary_en += pool_en
             if followup:
                 count = followup["calls"]
                 if followup.get("available"):
@@ -1239,6 +1280,9 @@ def fuse_verification_verdict(
         if burst_alert:
             summary_zh = "中转端少见回答集中出现。缓存、临时配置变化或短时分流都可能导致这种现象，建议分时复测。"
             summary_en = "Rare relay answers clustered within the scan. Check caching, settings and temporary routing changes. Repeat later."
+        elif pool_alert:
+            summary_zh = "合并历史与当前直连回答后，中转端少见回答偏多。历史版本变化也可能引起偏差，建议使用新基准分时复测。"
+            summary_en = "The relay produced excess rare answers against pooled controls. Historical drift could explain this. Repeat with a fresh reference."
         elif supplement.get("suspect") and not routing.get("suspect"):
             summary_zh = "补充检查发现中转端的少见回答偏多。可能存在分流，也可能与模型版本、提示词或采样设置有关，建议分时复测。"
             summary_en = "The supplemental check found excess rare answers. Check versions, prompts and sampling settings, then repeat at a different time."

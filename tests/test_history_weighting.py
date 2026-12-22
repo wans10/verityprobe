@@ -307,6 +307,7 @@ def test_web_weighting_and_bursts_only_in_live_standard_and_deep(tmp_path):
     html = (Path(STATIC_DIR) / "index.html").read_text()
     assert '<input id="vEnrollment" type="checkbox" />' in html
     assert '<input id="vBurst" type="checkbox" />' in html
+    assert '<input id="vPool" type="checkbox" disabled />' in html
     code = r"""
 const fs=require("node:fs"), vm=require("node:vm"), assert=require("node:assert/strict");
 const elements={}, jobs=[];
@@ -328,24 +329,33 @@ const ctx=vm.createContext({document,fetch:async (url,init)=>{
 vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
 vm.runInContext("loadProfiles=loadHistory=loadPresets=()=>{}",ctx);
 const depth=element("vDepth"),option=element("vEnrollment"),burst=element("vBurst");
+const pool = element("vPool");
 depth.value="standard";
 boot();
-async function submit(expected,expectedBurst=false) {
+async function submit(expected,expectedBurst=false,expectedPool=false) {
   await element("verifyForm").listeners.submit({preventDefault(){}});
   const request=jobs.at(-1);
   assert.equal(request.use_enrollment,expected);
   assert.equal(request.check_bursts,expectedBurst);
+  assert.equal(request.pool_history,expectedPool);
   assert.equal(request.adaptive,false);
 }
 (async()=>{
   await submit(false);
   burst.checked=true;
   await submit(false,true);
-  option.checked=true;
+  assert.ok(pool.disabled);
+  option.checked=true; option.listeners.change();
+  assert.ok(!pool.disabled);
   await submit(true,true);
+  pool.checked=true; await submit(true,true,true);
+  option.checked=false; option.listeners.change(); await submit(false,true);
+  assert.ok(pool.disabled && !pool.checked);
+  option.checked=true; option.listeners.change(); pool.checked=true;
   depth.value="quick"; depth.listeners.change();
-  assert.ok(option.disabled && burst.disabled); await submit(false);
+  assert.ok(option.disabled && burst.disabled && pool.disabled); await submit(false);
   depth.value="deep"; depth.listeners.change(); await submit(true,true);
+  pool.checked=true; await submit(true,true,true);
   mode="registry"; await submit(false);
 })().catch(err=>{ console.error(err);process.exitCode=1; });
 """

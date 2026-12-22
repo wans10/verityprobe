@@ -130,6 +130,10 @@
                   <input id="vEnrollment" type="checkbox" />
                   <span data-i18n="enrollment_hint">实验性历史指纹加权（使用已录入的同型号指纹，不增加请求，可能增加误报）</span>
                 </label>
+                <label class="card-hint hidden" id="vPoolOption">
+                  <input id="vPool" type="checkbox" disabled />
+                  <span data-i18n="pool_hint">实验性历史合并检查（仅用独立采集、版本一致的可信指纹，旧数据可能增加误报）</span>
+                </label>
                 <label class="card-hint">
                   <input id="vAdaptive" type="checkbox" />
                   <span data-i18n="adaptive_hint">边界结果自动复测（每端最多追加 100 次短答探针，可能产生费用）</span>

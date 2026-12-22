@@ -134,6 +134,7 @@ class VerifyJobRequest(BaseModel):
     depth: ScanDepth = "standard"
     adaptive: bool = Field(default=False, strict=True)
     use_enrollment: bool = Field(default=False, strict=True)
+    pool_history: bool = Field(default=False, strict=True)
     check_bursts: bool = Field(default=False, strict=True)
 
 
@@ -294,6 +295,8 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
 
     if req.check_bursts and (req.mode != "live_ab" or req.depth == "quick"):
         raise HTTPException(status_code=400, detail="短时集中检查需要标准或深度实时对照")
+    if req.pool_history and (req.mode != "live_ab" or req.depth == "quick"):
+        raise HTTPException(status_code=400, detail="历史合并检查需要标准或深度实时对照")
     if req.use_enrollment and (req.mode != "live_ab" or req.depth == "quick"):
         raise HTTPException(status_code=400, detail="历史指纹加权需要标准或深度实时对照")
     if req.adaptive and req.mode != "live_ab":
@@ -329,6 +332,7 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                         depth=req.depth,
                         adaptive=req.adaptive,
                         use_enrollment=req.use_enrollment,
+                        pool_history=req.pool_history,
                         check_bursts=req.check_bursts,
                         progress_cb=lambda evt: _push_progress(job_id, evt),
                     )

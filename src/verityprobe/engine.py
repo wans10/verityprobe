@@ -51,10 +51,12 @@ from verityprobe.registry import FingerprintRegistry
 from verityprobe.routing import (
     FOLLOWUP_LIMIT,
     FOLLOWUP_REPEATS,
+    Answers,
     confirm_routing,
     family_counts,
     followup_probes,
     historical_answers,
+    pooled_history_check,
     routing_test,
     within_scan_drift,
 )
@@ -120,6 +122,7 @@ def _defer_attribution(short: dict[str, Any], verdict: str) -> bool:
     return verdict == "SUSPICIOUS_MODIFIED" and bool(
         route.get("suspect") or route.get("followup", {}).get("suspect")
         or route.get("supplement", {}).get("suspect")
+        or route.get("history_pool", {}).get("suspect")
     )
 
 
@@ -127,7 +130,7 @@ def _compare_layers(
     target: FingerprintProfile, reference: FingerprintProfile,
     candidates: list[FingerprintProfile],
     *,
-    use_enrollment: bool = False,
+    history: Answers | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Apply the same measurements and sample requirements in every verification mode."""
     short = compare_single_token_profiles(target.single_token, reference.single_token)
@@ -137,7 +140,6 @@ def _compare_layers(
         short["sufficient_data"] and not _sampling_differs(target, reference)
         and not reference.protocol_dna.mixed_backend_suspect
     ):
-        history = historical_answers(reference, candidates) if use_enrollment else {}
         short["routing"] = routing_test(
             target.single_token, reference.single_token, family_counts(reference, candidates),
             supplemental=True, history=history or None,
@@ -617,10 +619,13 @@ class VerityProbeEngine:
         depth: ScanDepth = "standard",
         adaptive: bool = False,
         use_enrollment: bool = False,
+        pool_history: bool = False,
         check_bursts: bool = False,
         progress_cb: ProgressCallback | None = None,
     ) -> VerificationReport:
         """Compare a relay to the explicitly selected, independently called reference."""
+        if pool_history and depth not in ("standard", "deep"):
+            raise ValueError("History pooling requires standard or deep live A/B")
         if check_bursts and depth not in ("standard", "deep"):
             raise ValueError("Burst screening requires standard or deep live A/B")
         t0 = time.perf_counter()
@@ -685,10 +690,11 @@ class VerityProbeEngine:
                 ordered_answers=reference_order if check_bursts else None,
             ),
         )
+        history = historical_answers(official_fp, candidates) if use_enrollment or pool_history else {}
         st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(
-            target_fp, official_fp, candidates, use_enrollment=use_enrollment
+            target_fp, official_fp, candidates, history=history
         )
-        if use_enrollment:
+        if use_enrollment or pool_history:
             method = st_cmp.get("routing", {}).get("supplement", {}).get("method")
             st_cmp["enrollment_weighting"] = {
                 "history": "applied", "rare": "no_compatible_profile",
@@ -705,6 +711,16 @@ class VerityProbeEngine:
             )
             target_order.clear()
             reference_order.clear()
+        if pool_history and (route := st_cmp.get("routing")):
+            if (
+                st_cmp["reference_window"].get("suspect")
+                or st_cmp.get("burst", {}).get("reference", {}).get("suspect")
+            ):
+                route["history_pool"] = {"available": False, "reason": "unstable_reference"}
+            else:
+                route["history_pool"] = pooled_history_check(
+                    target_fp.single_token, official_fp.single_token, history, route
+                )
         ids = followup_probes(st_cmp) if adaptive else []
         if ids and fuse_verification_verdict(
             st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp,

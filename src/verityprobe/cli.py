@@ -187,6 +187,9 @@ def verify(
     check_bursts: bool = typer.Option(
         False, "--check-bursts", help="实验性短时集中检查，仅标准或深度实时对照，不增加请求，缓存可能导致误报"
     ),
+    pool_history: bool = typer.Option(
+        False, "--pool-history", help="实验性合并同型号历史回答，包含历史加权。仅使用独立且版本一致的可信指纹，可能增加误报"
+    ),
     use_enrollment: bool = typer.Option(
         False, "--use-enrollment", help="实验性历史指纹加权，仅标准或深度实时对照，不增加探针，可能增加误报"
     ),
@@ -194,6 +197,8 @@ def verify(
     """鉴定某个中转站接口的模型真伪。"""
     if check_bursts and (not official_provider or depth == "quick"):
         raise typer.BadParameter("--check-bursts 需要标准或深度实时对照")
+    if pool_history and (not official_provider or depth == "quick"):
+        raise typer.BadParameter("--pool-history 需要标准或深度实时对照")
     if use_enrollment and (not official_provider or depth == "quick"):
         raise typer.BadParameter("--use-enrollment 需要标准或深度实时对照")
     if adaptive and not official_provider:
@@ -234,7 +239,7 @@ def verify(
                 )
                 return await engine.verify_live_ab(
                     target_ep, off_ep, depth=depth, progress_cb=cb, adaptive=adaptive,
-                    use_enrollment=use_enrollment, check_bursts=check_bursts,
+                    use_enrollment=use_enrollment, pool_history=pool_history, check_bursts=check_bursts,
                 )
             return await engine.verify_against_registry(target_ep, claimed_model=official_model or model, depth=depth, progress_cb=cb)
 

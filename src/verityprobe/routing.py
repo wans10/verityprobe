@@ -326,6 +326,104 @@ def routing_test(
     return result
 
 
+def pooled_history_check(
+    target: Answers,
+    reference: Answers,
+    history: Answers,
+    live: dict[str, Any],
+) -> dict[str, Any]:
+    """Optional extra warning for a borderline history-weighted live contrast.
+
+    Pool only in this separate check, never in the primary comparison,
+    identification, or a fresh retest. Calibration of the pooled statistic
+    requires an independent, stationary prior. The drift veto cannot prove it.
+    """
+    if not history:
+        return {"available": False, "reason": "no_history"}
+    supplement = live.get("supplement", {})
+    p = supplement.get("permutation_p")
+    if (
+        not live.get("available")
+        or supplement.get("method") != "history"
+        or p is None
+        or not 0 < p <= 1
+    ):
+        return {"available": False, "reason": "insufficient_data"}
+    result = {"available": False, "live_p": p, "live_limit": 0.025}
+    if live.get("suspect") or not SUPPLEMENT_ALPHA < p <= result["live_limit"]:
+        return {**result, "reason": "outside_band"}
+
+    # Exclude partial rows before comparing the two control batches. Use
+    # exactly the same prompts for the drift veto and the pooled test.
+    keys = sorted(
+        key
+        for key in target.keys() & reference.keys() & history.keys()
+        if all(_usable_history_row(key, side[key]) for side in (target, reference, history))
+        and history[key].total_trials <= 2 * reference[key].total_trials
+    )
+    if len(keys) < max(10, 0.8 * len(reference), 0.8 * len(target)):
+        return {**result, "reason": "insufficient_data"}
+    batches = (target, reference, history)
+    if len({id(side[key].counts) for side in batches for key in keys}) != 3 * len(keys):
+        raise ValueError("Pooled screening requires three separate batches")
+    direct = {key: reference[key] for key in keys}
+    prior = {key: history[key] for key in keys}
+    drift = compare_single_token_profiles(direct, prior)
+    drift_p = drift["permutation_p"]
+    if not drift["sufficient_data"] or drift_p is None or not 0 < drift_p <= 1:
+        return {**result, "reason": "insufficient_data"}
+    result.update(drift_p=drift_p, drift_limit=0.05, shared_prompts=len(keys))
+    if drift_p < result["drift_limit"]:
+        return {**result, "reason": "history_drift"}
+
+    # A cached or overconcentrated prior can make both live endpoints
+    # appear unusually diverse. Check this direction on the controls alone.
+    control = routing_test(direct, prior, supplemental=True)
+    control_p = control.get("supplement", {}).get("permutation_p")
+    result["control_rare_p"] = control_p
+    if control_p is not None and not result["drift_limit"] <= control_p <= 1:
+        return {**result, "reason": "control_rarity"}
+
+    pooled = {}
+    for key in keys:
+        a, b = direct[key], prior[key]
+        pooled[key] = SingleTokenDistribution(
+            probe_id=key,
+            counts=dict(Counter(a.counts) + Counter(b.counts)),
+            total_trials=a.total_trials + b.total_trials,
+            error_count=a.error_count + b.error_count,
+        )
+
+    # Only the preselected rare-answer statistic is eligible. No search
+    # across alternate families or across p-values in the pooled sample.
+    seed = 217
+    trial = routing_test(
+        {key: target[key] for key in keys},
+        pooled,
+        supplemental=True,
+        seed=seed,
+        n_permutations=4999,
+    )
+    if "supplement" not in trial:
+        return {**result, "reason": "insufficient_variation"}
+    rare = trial["supplement"]
+    limit = 0.0002
+    return {
+        **result,
+        "available": True,
+        "method": "rare",
+        "num_probes": rare["num_probes"],
+        "permutation_p": rare["permutation_p"],
+        "threshold": limit,
+        "suspect": rare["permutation_p"] <= limit,
+        "seed": seed,
+        "n_permutations": trial["n_permutations"],
+        "target_answers": sum(sum(target[k].counts.values()) for k in keys),
+        "direct_answers": sum(sum(d.counts.values()) for d in direct.values()),
+        "history_answers": sum(sum(d.counts.values()) for d in prior.values()),
+    }
+
+
 def _explore_direction(scores: np.ndarray, families: list[str], p: float) -> str | None:
     """Offline benchmark only. Missing families can produce false attributions."""
     direction = None
