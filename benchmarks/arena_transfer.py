@@ -29,13 +29,13 @@ COLUMNS = [
 ]
 
 
-def records(path):
+def records(path, *, expected_hash=SHA256):
     # Optional benchmark dependency only. Never install it in a running scan.
     import pyarrow.parquet as pq
 
     with path.open("rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != SHA256:
-            raise ValueError("Expected Arena 140k shard 00000 at the pinned revision")
+        if hashlib.file_digest(source, "sha256").hexdigest() != expected_hash:
+            raise ValueError("Expected the pinned Arena 140k shard")
         source.seek(0)
         for batch in pq.ParquetFile(source).iter_batches(columns=COLUMNS, batch_size=128):
             yield from batch.to_pylist()
@@ -56,19 +56,28 @@ def digest(text):
     return hashlib.sha256(" ".join(text.split()).encode()).digest()
 
 
-def collect(rows):
-    sessions, seen = set(), set()
+def tags_for(r):
+    tags = []
+    if (r["language"] or "").split("-")[0] == "zh":
+        tags.append("zh")
+    if r["is_code"]:
+        tags.append("code")
+    if ((r["category_tag"] or {}).get("math_v0.1") or {}).get("math"):
+        tags.append("math")
+    return tags
+
+
+def collect(rows, *, classify=tags_for, sessions=None, seen=None):
+    """Optional shared sets reject repeated sessions or text across shards."""
+    if sessions is None:
+        sessions = set()
+    if seen is None:
+        seen = set()
     data = defaultdict(list)
     counts = Counter()
     for r in rows:
         counts["rows"] += 1
-        tags = []
-        if (r["language"] or "").split("-")[0] == "zh":
-            tags.append("zh")
-        if r["is_code"]:
-            tags.append("code")
-        if ((r["category_tag"] or {}).get("math_v0.1") or {}).get("math"):
-            tags.append("math")
+        tags = classify(r)
         if not tags:
             continue
         counts["tagged"] += 1

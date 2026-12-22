@@ -117,6 +117,8 @@ Each prompt needs at least two families and each included model needs at least e
 
 **Combining short answers and writing style.** In four offline splits of 46 matching request labels, a joint check recovered 78 of 184 IDs, compared with 65 using the current weights and 86 using short answers alone. With the true ID removed, the counts of wrong IDs were 0, 6 and 9 respectively. Requiring a writing record alone eliminated seven of those nine errors. Different writing topics reduced joint recoveries to 38. This method remains offline. See [coverage, mixed requests and Chinese, math and code controls](benchmarks/joint_identity.md).
 
+**Task-specific style weights** ranked the correct label first in 979 of 2,674 cross-prompt queries, up from 484 with the existing style distance. After abstention the weighted method gave 135 IDs, 33 of them wrong. On the third evaluation shard, removing the correct ID increased false calls from 32 to 41 compared with the original distance. This stays offline. See [results and limits](benchmarks/task_style.md) or open [the local comparison](benchmarks/task_style.html) in a browser.
+
 ## Evidence and interpretation
 
 1. Compare normalized short answers using mean Jensen–Shannon divergence. Shuffle labels within each prompt while preserving sample sizes. The Monte Carlo p-value counts ties, adds one to the extreme count and divides by 1,000 for 999 random permutations. This assumes exchangeable responses under the null. Caching, wrappers and decoding changes can violate that assumption.

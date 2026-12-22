@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>VerityProbe · 按题型比较模型识别结果</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --ink: CanvasText;
+    --soft: color-mix(in srgb, CanvasText 69%, Canvas);
+    --rule: color-mix(in srgb, CanvasText 17%, Canvas);
+    --wash: color-mix(in srgb, CanvasText 5%, Canvas);
+    --accent: light-dark(#096857, #70dbc1);
+    --risk: light-dark(#a64415, #ffad7e);
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; background: Canvas; color: var(--ink); font: 16px/1.6 system-ui, sans-serif }
+  main { max-width: 960px; padding: clamp(16px, 4vw, 44px); margin: auto }
+  header, .toolbar, .label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px }
+  header { padding-bottom: 12px; border-bottom: 1px solid var(--rule); font-size: 14px; color: var(--soft) }
+  strong, th { font-weight: 600 }
+  header strong { color: var(--accent); letter-spacing: .07em }
+  h1 { font-size: clamp(22px, 4vw, 34px); margin: 28px 0 6px; line-height: 1.35 }
+  p { margin: 5px 0; color: var(--soft) }
+  select { max-width: 100%; color: inherit; background: Canvas; font: inherit; min-height: 44px; padding: 6px 9px; border: 1px solid var(--rule); border-radius: 7px }
+  label { display: grid; gap: 4px; color: var(--soft); font-size: 14px; flex: 1 1 180px; min-width: 0 }
+  label select { color: var(--ink); font-size: 16px }
+  .toolbar { margin: 24px 0 }
+  .chart { background: var(--wash); padding: clamp(14px, 3vw, 22px); border-radius: 12px }
+  .chart h2 { margin: 0 0 18px; font-size: 17px }
+  .label { font-size: 15px; margin-bottom: 5px; gap: 4px }
+  output, td, .label { font-variant-numeric: tabular-nums }
+  .track { height: 10px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, CanvasText 9%, transparent) }
+  .track:not(:last-child) { margin-bottom: 16px }
+  .bar { height: 100%; background: var(--accent) }
+  .risk .bar { background: var(--risk) }
+  h2 { font-size: 19px; line-height: 1.5; margin: 26px 0 6px }
+  table { font-size: 15px; width: 100%; border-collapse: collapse; margin: 6px 0 10px }
+  th,td { border-bottom: 1px solid var(--rule); text-align: right; padding: 10px 4px }
+  th:first-child { text-align: left }
+  tbody th { font-weight: 400 }
+  td:last-child { color: var(--risk) }
+  .note, footer { font-size: 14px; color: var(--soft) }
+  footer { margin-top: 28px; border-top: 1px solid var(--rule); padding-top: 16px }
+  @media(max-width:560px) {
+    table { font-size: 13px; table-layout: fixed }
+    th,td { padding: 8px 2px }
+    th:first-child { width: 30% }
+    .label { font-size: 14px }
+  }
+  @media print { .toolbar { display: none } .chart { break-inside: avoid; print-color-adjust: exact } }
+</style>
+</head>
+<body>
+<main id="vp-style">
+  <header><strong>VerityProbe</strong><span>Arena 140k · 离线评测</span></header>
+  <h1>文风能帮我们认出哪个型号？</h1>
+  <p>每次各用六份参考回答和六份不同题目的测试回答。候选排在第一位后，还需通过距离和领先幅度两项检查，才会报出型号。</p>
+  <div class="toolbar">
+    <label>任务类型<select id="task">
+      <option value="all">全部任务</option><option value="zh">中文</option><option value="en">英文</option>
+      <option value="math">数学</option><option value="code">代码</option>
+    </select></label>
+    <label>比较指标<select id="metric">
+      <option value="top1">正确型号排第一</option><option value="correct">通过检查并认对</option>
+      <option value="wrong">型号在库时认错</option><option value="missing_id">型号缺席时误认</option>
+    </select></label>
+    <label>复测数据<select id="batch">
+      <option value="all">三组汇总</option><option value="0">第一组</option>
+      <option value="1">第二组</option><option value="2">第三组 · 独立复核</option>
+    </select></label>
+  </div>
+  <div aria-live="polite">
+    <section class="chart">
+      <h2 id="measure"></h2>
+      <div id="bars"></div>
+    </section>
+    <h2 id="sample"></h2>
+    <table>
+      <thead><tr><th scope="col">方法</th><th scope="col">认对</th><th scope="col">认错</th><th scope="col">未给出</th><th scope="col">缺席误认</th></tr></thead>
+      <tbody id="counts"></tbody>
+    </table>
+    <p class="note">前三项相加为正确型号在库时的查询数。最后一列为同一批查询移除正确型号后，仍给出其他型号的次数。</p>
+  </div>
+  <h2>方法与局限</h2>
+  <p class="note">现有文风使用项目原有的风格距离。统一权重在四类任务间共用一组权重。按题型加权为每类任务单独估计权重。自动选方法则在开发数据上为每类任务挑选一个算法。所有方法都采用实验性拒识门槛。</p>
+  <p class="note">每份数据拆分五次，回答会重复使用。这里检验的是公开标签和跨题文风，不能用于推断真实中转站的准确率。</p>
+  <footer>LMArena · Arena Human Preference 140k · CC BY 4.0<br>VerityProbe 按题型过滤、去重并重算。报告只含汇总，不联网。</footer>
+  <noscript>请启用 JavaScript，或阅读同目录的 task_style.md。</noscript>
+</main>
+<script type="application/json" id="numbers">
+[
+  {
+    "code": {
+      "current": {"abstain": 240, "correct": 4, "missing_id": 15, "queries": 254, "top1": 28, "wrong": 10},
+      "fixed": {"abstain": 248, "correct": 4, "missing_id": 9, "queries": 254, "top1": 58, "wrong": 2},
+      "specific": {"abstain": 243, "correct": 6, "missing_id": 14, "queries": 254, "top1": 70, "wrong": 5},
+      "selected": {"abstain": 243, "correct": 6, "missing_id": 14, "queries": 254, "top1": 70, "wrong": 5}
+    },
+    "en": {
+      "current": {"abstain": 247, "correct": 6, "missing_id": 10, "queries": 258, "top1": 48, "wrong": 5},
+      "fixed": {"abstain": 252, "correct": 5, "missing_id": 6, "queries": 258, "top1": 83, "wrong": 1},
+      "specific": {"abstain": 248, "correct": 8, "missing_id": 8, "queries": 258, "top1": 89, "wrong": 2},
+      "selected": {"abstain": 249, "correct": 5, "missing_id": 8, "queries": 258, "top1": 45, "wrong": 4}
+    },
+    "math": {
+      "current": {"abstain": 198, "correct": 6, "missing_id": 10, "queries": 214, "top1": 38, "wrong": 10},
+      "fixed": {"abstain": 190, "correct": 16, "missing_id": 15, "queries": 214, "top1": 69, "wrong": 8},
+      "specific": {"abstain": 201, "correct": 13, "missing_id": 7, "queries": 214, "top1": 82, "wrong": 0},
+      "selected": {"abstain": 190, "correct": 16, "missing_id": 15, "queries": 214, "top1": 69, "wrong": 8}
+    },
+    "zh": {
+      "current": {"abstain": 161, "correct": 9, "missing_id": 12, "queries": 175, "top1": 53, "wrong": 5},
+      "fixed": {"abstain": 169, "correct": 5, "missing_id": 12, "queries": 175, "top1": 87, "wrong": 1},
+      "specific": {"abstain": 169, "correct": 5, "missing_id": 6, "queries": 175, "top1": 93, "wrong": 1},
+      "selected": {"abstain": 157, "correct": 13, "missing_id": 19, "queries": 175, "top1": 74, "wrong": 5}
+    }
+  },
+  {
+    "code": {
+      "current": {"abstain": 235, "correct": 6, "missing_id": 17, "queries": 257, "top1": 23, "wrong": 16},
+      "fixed": {"abstain": 253, "correct": 2, "missing_id": 4, "queries": 257, "top1": 64, "wrong": 2},
+      "specific": {"abstain": 250, "correct": 4, "missing_id": 7, "queries": 257, "top1": 81, "wrong": 3},
+      "selected": {"abstain": 250, "correct": 4, "missing_id": 7, "queries": 257, "top1": 81, "wrong": 3}
+    },
+    "en": {
+      "current": {"abstain": 248, "correct": 4, "missing_id": 10, "queries": 260, "top1": 36, "wrong": 8},
+      "fixed": {"abstain": 255, "correct": 4, "missing_id": 3, "queries": 260, "top1": 81, "wrong": 1},
+      "specific": {"abstain": 253, "correct": 6, "missing_id": 6, "queries": 260, "top1": 83, "wrong": 1},
+      "selected": {"abstain": 251, "correct": 3, "missing_id": 8, "queries": 260, "top1": 46, "wrong": 6}
+    },
+    "math": {
+      "current": {"abstain": 197, "correct": 7, "missing_id": 10, "queries": 212, "top1": 44, "wrong": 8},
+      "fixed": {"abstain": 190, "correct": 14, "missing_id": 18, "queries": 212, "top1": 68, "wrong": 8},
+      "specific": {"abstain": 193, "correct": 16, "missing_id": 13, "queries": 212, "top1": 72, "wrong": 3},
+      "selected": {"abstain": 190, "correct": 14, "missing_id": 18, "queries": 212, "top1": 68, "wrong": 8}
+    },
+    "zh": {
+      "current": {"abstain": 161, "correct": 3, "missing_id": 4, "queries": 166, "top1": 49, "wrong": 2},
+      "fixed": {"abstain": 160, "correct": 6, "missing_id": 3, "queries": 166, "top1": 85, "wrong": 0},
+      "specific": {"abstain": 155, "correct": 9, "missing_id": 8, "queries": 166, "top1": 86, "wrong": 2},
+      "selected": {"abstain": 146, "correct": 17, "missing_id": 13, "queries": 166, "top1": 68, "wrong": 3}
+    }
+  },
+  {
+    "code": {
+      "current": {"abstain": 242, "correct": 1, "missing_id": 11, "queries": 254, "top1": 27, "wrong": 11},
+      "fixed": {"abstain": 247, "correct": 3, "missing_id": 8, "queries": 254, "top1": 72, "wrong": 4},
+      "specific": {"abstain": 244, "correct": 5, "missing_id": 9, "queries": 254, "top1": 75, "wrong": 5},
+      "selected": {"abstain": 244, "correct": 5, "missing_id": 9, "queries": 254, "top1": 75, "wrong": 5}
+    },
+    "en": {
+      "current": {"abstain": 241, "correct": 5, "missing_id": 10, "queries": 253, "top1": 41, "wrong": 7},
+      "fixed": {"abstain": 249, "correct": 3, "missing_id": 6, "queries": 253, "top1": 73, "wrong": 1},
+      "specific": {"abstain": 244, "correct": 7, "missing_id": 8, "queries": 253, "top1": 79, "wrong": 2},
+      "selected": {"abstain": 243, "correct": 3, "missing_id": 12, "queries": 253, "top1": 43, "wrong": 7}
+    },
+    "math": {
+      "current": {"abstain": 195, "correct": 7, "missing_id": 7, "queries": 206, "top1": 47, "wrong": 4},
+      "fixed": {"abstain": 179, "correct": 18, "missing_id": 21, "queries": 206, "top1": 79, "wrong": 9},
+      "specific": {"abstain": 181, "correct": 17, "missing_id": 18, "queries": 206, "top1": 92, "wrong": 8},
+      "selected": {"abstain": 179, "correct": 18, "missing_id": 21, "queries": 206, "top1": 79, "wrong": 9}
+    },
+    "zh": {
+      "current": {"abstain": 162, "correct": 3, "missing_id": 4, "queries": 165, "top1": 50, "wrong": 0},
+      "fixed": {"abstain": 158, "correct": 5, "missing_id": 4, "queries": 165, "top1": 79, "wrong": 2},
+      "specific": {"abstain": 158, "correct": 6, "missing_id": 6, "queries": 165, "top1": 77, "wrong": 1},
+      "selected": {"abstain": 148, "correct": 14, "missing_id": 10, "queries": 165, "top1": 58, "wrong": 3}
+    }
+  }
+]
+</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const data = JSON.parse(byId("numbers").textContent);
+const methods = {current:"现有文风", fixed:"统一权重", specific:"按题型加权", selected:"自动选方法"};
+const format = n => n.toLocaleString("zh-CN");
+function render() {
+  const task = byId("task"), batch = byId("batch"), metric = byId("metric");
+  const selected = batch.value === "all" ? data : [data[Number(batch.value)]];
+  const groups = selected.flatMap(g => task.value === "all" ? Object.values(g) : [g[task.value]]);
+  const count = (method, key) => groups.reduce((n, g) => n + g[method][key], 0);
+  const n = count("current","queries");
+  const risk = ["wrong", "missing_id"].includes(metric.value);
+  const rates = data.flatMap(g => Object.values(g).flatMap(t => Object.values(t).map(m => m[metric.value]/m.queries)));
+  const scale = Math.max(1, Math.ceil(Math.max(...rates)*20)) / 20;
+  byId("measure").textContent = metric.selectedOptions[0].textContent + (risk ? " · 越低越好" : " · 越高越好") + " · 0–" + Math.round(scale*100) + "%";
+  byId("sample").textContent = task.selectedOptions[0].textContent + " · " + batch.selectedOptions[0].textContent + " · " + format(n) + " 次查询";
+  const bars = byId("bars"), counts = byId("counts");
+  bars.className = risk ? "risk" : "";
+  bars.replaceChildren();
+  counts.replaceChildren();
+  for (const [key, name] of Object.entries(methods)) {
+    const hits = count(key,metric.value), ratio = hits / n;
+    const label = document.createElement("div");
+    label.className = "label";
+    const value = document.createElement("strong");
+    value.textContent = format(hits) + " / " + format(n) + "　" + (100*ratio).toFixed(1) + "%";
+    label.append(name, value);
+    const track = document.createElement("div"), bar = document.createElement("div");
+    track.className = "track";
+    track.setAttribute("aria-hidden","true");
+    bar.className = "bar";
+    bar.style.width = (100*ratio/scale) + "%";
+    track.append(bar);
+    bars.append(label, track);
+    const tr = counts.insertRow();
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = name;
+    tr.append(th);
+    for (const k of ["correct","wrong","abstain","missing_id"]) tr.insertCell().textContent = format(count(key,k));
+  }
+}
+for (const id of ["task","metric","batch"]) byId(id).addEventListener("change",render);
+render();
+</script>
+</body>
+</html>
