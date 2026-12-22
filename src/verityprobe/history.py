@@ -103,11 +103,18 @@ class HistoryStore:
                 continue
             ps = item.get("probe_stats") or {}
             status = report.similarity_status
+            focused = any(
+                layer.name == "single_token"
+                and isinstance(layer.details.get("panel"), dict)
+                and layer.details["panel"].get("name") == "focused"
+                for layer in report.layers
+            )
             summaries.append(
                 {
                     "report_id": item.get("report_id", ""),
                     "created_at": item.get("created_at", ""),
                     "mode": item.get("mode", ""),
+                    **({"focused": True} if focused else {}),
                     "claimed_model": item.get("claimed_model", ""),
                     "target_base_url": item.get("target_base_url", ""),
                     "verdict": item.get("verdict", "INCONCLUSIVE"),

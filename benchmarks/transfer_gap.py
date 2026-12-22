@@ -85,8 +85,10 @@ def synthetic(cohort, seed, n):
             )
 
 
-def _external_blocks(path, languages, keys):
-    rows = defaultdict(lambda: {k: [""] * 10 for k in keys})
+def _external_blocks(path, languages, keys, *, start=20):
+    if not 0 <= start < 30:
+        raise ValueError("Invalid repetition offset")
+    rows = defaultdict(lambda: {k: [""] * (30 - start) for k in keys})
     seen = set()
     for row in records(path):
         label = row["model"]
@@ -103,7 +105,7 @@ def _external_blocks(path, languages, keys):
             continue
         # Keep the label eligible even if its entire relay split is missing.
         model_rows = rows[label]
-        if key not in model_rows or rep < 20:
+        if key not in model_rows or rep < start:
             continue
         observation = (label, key, rep)
         if observation in seen:
@@ -111,14 +113,12 @@ def _external_blocks(path, languages, keys):
         seen.add(observation)
         values = model_rows[key]
         if row["answer_class"] == "valid" and row["normalized"]:
-            values[rep - 20] = row["normalized"]
+            values[rep - start] = row["normalized"]
     return rows
 
 
-def observed(path, languages, cohort, seed):
-    labels, keys, take = public_panel(path, languages, seed)
+def label_pairs(labels, cohort, seed, extra=None):
     if cohort == "external":
-        extra = _external_blocks(path, languages, keys)
         # Sample one model per external provider without checking which answers are present.
         pairs = []
         for a in sorted(labels):
@@ -137,6 +137,13 @@ def observed(path, languages, cohort, seed):
                 sorted(k for k in labels if labels[k] == g),
             )
         ]
+    return pairs
+
+
+def observed(path, languages, cohort, seed):
+    labels, keys, take = public_panel(path, languages, seed)
+    extra = _external_blocks(path, languages, keys) if cohort == "external" else None
+    pairs = label_pairs(labels, cohort, seed, extra)
     for a, b in pairs:
         yield (
             f"{seed}:{a}:{b}",

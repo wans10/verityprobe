@@ -182,10 +182,13 @@ class VerityProbeEngine:
         tokenizer_only: bool = False,
         followup_ids: list[str] | None = None,
         ordered_answers: Rounds | None = None,
+        focused: bool = False,
     ) -> tuple[FingerprintProfile, dict[str, Any]]:
         """Collect short answers, usage, style and task results without querying identity."""
         t_start = time.perf_counter()
-        st_probes, trials_per_probe = get_probes_for_depth(depth)
+        if focused and (followup_ids is not None or tokenizer_only):
+            raise ValueError("The focused panel is only for the initial short-answer batch")
+        st_probes, trials_per_probe = get_probes_for_depth(depth, focused=focused)
         tok_ids = list(TOKENIZER_PAYLOADS.keys())
         beh_probes = BEHAVIORAL_PROBES
         hard_probes = get_hard_probes_for_depth(depth)
@@ -490,6 +493,8 @@ class VerityProbeEngine:
         simulated = endpoint.provider == "mock" or endpoint.base_url.startswith("mock://")
         settings = self.client.sampling_settings(endpoint)
         profile_id = f"{inferred_family}_{_slug(endpoint.model)}_{depth}"
+        if focused:
+            profile_id += "_focused"
         profile = FingerprintProfile(
             profile_id=profile_id,
             provider=endpoint.provider,
@@ -621,6 +626,7 @@ class VerityProbeEngine:
         use_enrollment: bool = False,
         pool_history: bool = False,
         check_bursts: bool = False,
+        focused: bool = False,
         progress_cb: ProgressCallback | None = None,
     ) -> VerificationReport:
         """Compare a relay to the explicitly selected, independently called reference."""
@@ -629,7 +635,7 @@ class VerityProbeEngine:
         if check_bursts and depth not in ("standard", "deep"):
             raise ValueError("Burst screening requires standard or deep live A/B")
         t0 = time.perf_counter()
-        st_probes, trials = get_probes_for_depth(depth)
+        st_probes, trials = get_probes_for_depth(depth, focused=focused)
         hard_probes = get_hard_probes_for_depth(depth)
         per_side_calls = len(st_probes) * trials + 1 + len(TOKENIZER_PAYLOADS) + len(BEHAVIORAL_PROBES) + len(hard_probes)
         # Reserve the optional batch up front so progress never goes backwards.
@@ -682,18 +688,23 @@ class VerityProbeEngine:
         (target_fp, t_stats), (official_fp, o_stats) = await asyncio.gather(
             self.collect_fingerprint(
                 target_endpoint, depth=depth, label="中转站", progress_cb=on_probe,
-                ordered_answers=target_order if check_bursts else None,
+                ordered_answers=target_order if check_bursts else None, focused=focused,
             ),
             self.collect_fingerprint(
                 official_endpoint, depth=depth, label="官方对照",
                 official_models_set=official_models, progress_cb=on_probe,
-                ordered_answers=reference_order if check_bursts else None,
+                ordered_answers=reference_order if check_bursts else None, focused=focused,
             ),
         )
         history = historical_answers(official_fp, candidates) if use_enrollment or pool_history else {}
         st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(
             target_fp, official_fp, candidates, history=history
         )
+        if focused:
+            st_cmp["panel"] = {
+                "name": "focused", "repeats": trials,
+                "probe_ids": [p.probe_id for p in st_probes],
+            }
         if use_enrollment or pool_history:
             method = st_cmp.get("routing", {}).get("supplement", {}).get("method")
             st_cmp["enrollment_weighting"] = {

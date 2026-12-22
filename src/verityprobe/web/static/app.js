@@ -42,6 +42,7 @@ const I18N = {
     lbl_off_model: "对照模型 ID（可选）",
     lbl_off_key: "官方 API Key（若已保存可留空）",
     lbl_depth: "检测深度",
+    focus_hint: "实验性集中采样（每端 12 题各 15 次，探针总数不变，无需历史指纹，可能漏掉其他题型的差异）",
     burst_hint: "实验性短时集中检查（寻找集中出现的少见回答，不增加请求，缓存可能导致误报）",
     pool_hint: "实验性历史合并检查（仅用独立采集、版本一致的可信指纹，旧数据可能增加误报）",
     enrollment_hint: "实验性历史指纹加权（使用已录入的同型号指纹，不增加请求，可能增加误报）",
@@ -98,6 +99,7 @@ const I18N = {
     lbl_off_model: "Reference ID (optional)",
     lbl_off_key: "Official API Key (Optional if saved)",
     lbl_depth: "Scan Depth",
+    focus_hint: "Experimental focused sampling (12 prompts × 15 per side, same probe count, no enrollment needed, may miss other differences)",
     burst_hint: "Experimental check for clusters of rare answers (no extra requests, caching can cause false alarms)",
     pool_hint: "Experimental pooling with a trusted, independent enrollment of the same revision. Stale data can cause false alarms.",
     enrollment_hint: "Experimental weighting from a matching enrollment (no extra requests, may increase false alarms)",
@@ -822,12 +824,22 @@ function renderHistoryChart(items) {
 
   const circles = pts
     .map((p) => {
-      const tip = `${formatDateTime(p.it.created_at)} | ${p.it.claimed_model} | ${(p.sim * 100).toFixed(1)}%`;
+      const plan = p.it.focused ? (state.lang === "zh" ? " · 集中采样" : " · Focused") : "";
+      const tip = `${formatDateTime(p.it.created_at)} | ${p.it.claimed_model}${plan} | ${(p.sim * 100).toFixed(1)}%`;
       return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5" fill="${colorOf(p.it.verdict)}" stroke="#0b1020" stroke-width="1.5"><title>${escapeHtml(tip)}</title></circle>`;
     })
     .join("");
 
   chart.innerHTML = `<svg class="history-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${gridLines}${polyline}${circles}</svg>`;
+}
+
+function historyModeLabel(item) {
+  const zh = state.lang === "zh";
+  if (item.mode === "demo") return zh ? "模拟" : "Demo";
+  if (item.mode === "identify") return zh ? "溯源" : "Attribution";
+  if (item.mode !== "live_ab") return zh ? "指纹库" : "Registry";
+  if (item.focused) return zh ? "实时对照 · 集中采样" : "Live A/B · Focused";
+  return zh ? "实时对照" : "Live A/B";
 }
 
 function renderHistoryTable() {
@@ -876,7 +888,7 @@ function renderHistoryTable() {
             <td style="white-space:nowrap;font-size:0.78rem;color:var(--text-muted)">${escapeHtml(formatDateTime(it.created_at))}</td>
             <td><code>${escapeHtml(it.claimed_model)}</code></td>
             <td style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.78rem;color:var(--text-muted)" title="${escapeHtml(it.target_base_url)}">${escapeHtml(it.target_base_url)}</td>
-            <td style="font-size:0.78rem">${it.mode === "demo" ? "模拟" : it.mode === "live_ab" ? "实时对照" : it.mode === "identify" ? "溯源" : "指纹库"}</td>
+            <td style="font-size:0.78rem">${historyModeLabel(it)}</td>
             <td>${it.mode === "identify" ? "候选分析" : verdictBadgeShort(it.verdict)}</td>
             <td>${it.identification && it.identification.level !== "unknown" ? escapeHtml(it.identification.family) : "—"}</td>
             <td>${similarityLabel(it)}</td>
@@ -968,9 +980,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const depth = document.getElementById("vDepth");
   const enrollment = document.getElementById("vEnrollment");
+  const focused = document.getElementById("vFocus");
   const burst = document.getElementById("vBurst");
   const pool = document.getElementById("vPool");
   const syncDepthOptions = () => {
+    focused.disabled = depth.value !== "standard";
+    if (focused.disabled) focused.checked = false;
+    document.getElementById("vFocusOption").classList.toggle("hidden", focused.disabled);
     enrollment.disabled = burst.disabled = depth.value === "quick";
     pool.disabled = enrollment.disabled || !enrollment.checked;
     if (pool.disabled) pool.checked = false;
@@ -1034,6 +1050,7 @@ document.addEventListener("DOMContentLoaded", () => {
           official_api_key: document.getElementById("vOffKey").value,
           official_model: document.getElementById("vOffModel").value,
           depth: document.getElementById("vDepth").value,
+          focused: mode === "live_ab" && !focused.disabled && focused.checked,
           check_bursts: mode === "live_ab" && !burst.disabled && burst.checked,
           pool_history: mode === "live_ab" && enrollment.checked && !pool.disabled && pool.checked,
           use_enrollment: mode === "live_ab" && !enrollment.disabled && enrollment.checked,

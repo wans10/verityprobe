@@ -61,6 +61,10 @@ Live A/B and exact-ID registry checks test whether the relay produces more unusu
 
 **Standard and deep verification also check for excess rare answers** using the existing sample. This check alone can prompt a retest. Quick scans skip it.
 
+**To screen for scattered substitutions without prior enrollments**, select experimental focused sampling in a standard live A/B scan or use `verify --focused`. It changes the first batch from 18 prompts × 10 attempts to 12 prompts × 15 per endpoint. The total stays at 406 probes. Usage and retries can change the cost.
+
+This option defaults to off. At 10% random substitution, full-flow simulations produced 76/400 alerts with the regular panel and 218/400 with focused sampling. Across two batches of unmodified simulations, false alerts rose from 34/4,000 to 40/4,000. Public task results varied. Narrower coverage can miss differences on other prompts. See the [paired comparisons and missed cases](benchmarks/focused_sampling.md).
+
 **For suspected runs of consecutive substitutions**, use `verify --check-bursts` or the matching checkbox in a standard or deep live A/B scan. This experimental option defaults to off. It looks for clusters of rare answers in the scheduled order of the first batch, without extra requests or prior enrollments. A relay flag alone prompts a retest. A reference flag makes the result inconclusive. Concurrency, caching and configuration changes can affect the result.
 
 In English/Chinese replays with 9 consecutive substitutions among 180 short requests, alerts rose from 47/864 to 135/864. After shuffling those same answers within each prompt, both settings raised 47/864 alerts. **Scattered substitutions remain difficult to detect.** See the [burst and false-alarm comparisons](benchmarks/README.md#短时集中检查).

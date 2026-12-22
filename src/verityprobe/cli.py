@@ -184,6 +184,9 @@ def verify(
     adaptive: bool = typer.Option(
         False, "--adaptive", help="仅实时对照，边界结果每端最多追加 100 次短答探针，可能产生费用"
     ),
+    focused: bool = typer.Option(
+        False, "--focused", help="实验性集中采样，仅标准实时对照。每端 12 题各 15 次，题型减少，探针总数不变"
+    ),
     check_bursts: bool = typer.Option(
         False, "--check-bursts", help="实验性短时集中检查，仅标准或深度实时对照，不增加请求，缓存可能导致误报"
     ),
@@ -195,6 +198,8 @@ def verify(
     ),
 ) -> None:
     """鉴定某个中转站接口的模型真伪。"""
+    if focused and (not official_provider or depth != "standard"):
+        raise typer.BadParameter("--focused 仅适用于标准档实时对照")
     if check_bursts and (not official_provider or depth == "quick"):
         raise typer.BadParameter("--check-bursts 需要标准或深度实时对照")
     if pool_history and (not official_provider or depth == "quick"):
@@ -240,6 +245,7 @@ def verify(
                 return await engine.verify_live_ab(
                     target_ep, off_ep, depth=depth, progress_cb=cb, adaptive=adaptive,
                     use_enrollment=use_enrollment, pool_history=pool_history, check_bursts=check_bursts,
+                    focused=focused,
                 )
             return await engine.verify_against_registry(target_ep, claimed_model=official_model or model, depth=depth, progress_cb=cb)
 

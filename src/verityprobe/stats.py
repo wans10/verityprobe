@@ -1026,6 +1026,18 @@ def fuse_verification_verdict(
             )
         )
 
+    if panel := st_cmp.get("panel"):
+        size = len(panel["probe_ids"])
+        repeats = panel["repeats"]
+        layers[0].summary_zh += (
+            f" 首轮使用实验性集中采样，每端 {size} 题 × {repeats} 次。"
+            "题目覆盖面较小，可能漏掉其他类型的差异。"
+        )
+        layers[0].summary_en += (
+            f" Experimental focused panel, {size} prompts × {repeats} attempts per endpoint. "
+            "Narrower coverage can miss other differences."
+        )
+
     # Layer 2: Differential Tokenizer
     if tok_status != "skipped":
         rel_err = float(tok_cmp["rel_l1_error"])

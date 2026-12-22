@@ -136,6 +136,7 @@ class VerifyJobRequest(BaseModel):
     use_enrollment: bool = Field(default=False, strict=True)
     pool_history: bool = Field(default=False, strict=True)
     check_bursts: bool = Field(default=False, strict=True)
+    focused: bool = Field(default=False, strict=True)
 
 
 class EnrollJobRequest(BaseModel):
@@ -293,6 +294,8 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
     if not req.target_base_url.strip() or not req.target_model.strip():
         raise HTTPException(status_code=400, detail="请填写中转站地址和模型名称")
 
+    if req.focused and (req.mode != "live_ab" or req.depth != "standard"):
+        raise HTTPException(status_code=400, detail="集中采样仅适用于标准档实时对照")
     if req.check_bursts and (req.mode != "live_ab" or req.depth == "quick"):
         raise HTTPException(status_code=400, detail="短时集中检查需要标准或深度实时对照")
     if req.pool_history and (req.mode != "live_ab" or req.depth == "quick"):
@@ -334,6 +337,7 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                         use_enrollment=req.use_enrollment,
                         pool_history=req.pool_history,
                         check_bursts=req.check_bursts,
+                        focused=req.focused,
                         progress_cb=lambda evt: _push_progress(job_id, evt),
                     )
                 else:
