@@ -1129,8 +1129,8 @@ def fuse_verification_verdict(
             summary_en = f"Moderate stylometry variance (similarity {sim:.0%})."
         else:
             status = "pass"
-            summary_zh = f"写作风格与排版习惯高度吻合 (相似度 {sim:.0%})。"
-            summary_en = f"Stylometry matches reference closely (similarity {sim:.0%})."
+            summary_zh = f"写作与排版特征相似度为 {sim:.0%}。不同模型也可能有相近的文风，单凭这一项无法确认身份。"
+            summary_en = f"Writing and formatting similarity is {sim:.0%}. Different models can share a style. This alone cannot confirm identity."
         layers.append(
             LayerScore(
                 name="stylometry",
