@@ -115,6 +115,8 @@ Each prompt needs at least two families and each included model needs at least e
 
 **Long-form style experiment.** On six fixed prompts from EQ-Bench, the current style distance ranked the matching label first in 34 of 55 comparisons. An experimental measure reached 49, falling to 33 when the query used six different topics. The analysis used 4,437 public English writing samples across both cohorts. The new measure stays offline. See [topic changes, absent IDs and mixed routing](benchmarks/writing_style.md).
 
+**Combining short answers and writing style.** In four offline splits of 46 matching request labels, a joint check recovered 78 of 184 IDs, compared with 65 using the current weights and 86 using short answers alone. With the true ID removed, the counts of wrong IDs were 0, 6 and 9 respectively. Requiring a writing record alone eliminated seven of those nine errors. Different writing topics reduced joint recoveries to 38. This method remains offline. See [coverage, mixed requests and Chinese, math and code controls](benchmarks/joint_identity.md).
+
 ## Evidence and interpretation
 
 1. Compare normalized short answers using mean Jensen–Shannon divergence. Shuffle labels within each prompt while preserving sample sizes. The Monte Carlo p-value counts ties, adds one to the extreme count and divides by 1,000 for 999 random permutations. This assumes exchangeable responses under the null. Caching, wrappers and decoding changes can violate that assumption.
