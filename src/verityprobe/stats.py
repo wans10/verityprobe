@@ -1354,6 +1354,54 @@ def sampling_settings_differ(left: dict[str, Any], right: dict[str, Any]) -> boo
     )
 
 
+# Empirical abstention threshold, not an identity probability.
+ID_MARGIN = 0.30
+FAMILY_OVERLAP = 0.50
+
+
+def _answer_overlap(
+    target: dict[str, SingleTokenDistribution],
+    reference: dict[str, SingleTokenDistribution],
+    paired_by_probe: dict[str, int],
+) -> float | None:
+    """Mean empirical overlap on the prompts used for the short-answer test."""
+    if not paired_by_probe:
+        return None
+    overlaps = []
+    for key in paired_by_probe:
+        a, b = target[key].counts, reference[key].counts
+        n, m = sum(a.values()), sum(b.values())
+        # Compute the shared mass before division. Each prompt gets one vote.
+        overlap = sum(min(a[v] * m, b[v] * n) for v in a.keys() & b.keys())
+        overlaps.append(overlap / (n * m))
+    return math.fsum(overlaps) / len(overlaps)
+
+
+def _comparable_prompts(top: IdentificationMatch, rival: IdentificationMatch) -> bool:
+    """Require evidence from common questions, not just two separate totals."""
+    a, b = top.paired_by_probe, rival.paired_by_probe
+    if a is None or b is None:
+        # Older external callers supplied aggregate scores only. Never mix
+        # a legacy summary with a fresh match that has per-prompt counts.
+        return a is None and b is None
+    for match, counts in ((top, a), (rival, b)):
+        if (
+            match.answer_overlap is None
+            or len(counts) != match.shared_probes or sum(counts.values()) != match.paired_answers
+            or any(n < 3 for n in counts.values())
+        ):
+            return False
+    shared = a.keys() & b.keys()
+    return (
+        len(shared) >= max(6, 0.6 * max(len(a), len(b)))
+        and sum(min(a[key], b[key]) for key in shared) >= 30
+    )
+
+
+def _match_order(match: IdentificationMatch) -> tuple[float, float, str, str]:
+    return -match.composite_similarity, match.jsd_distance, match.family, match.model_id
+
+
 def rank_candidate_models(
     target_profile: FingerprintProfile,
     candidates: list[FingerprintProfile],
@@ -1367,6 +1415,13 @@ def rank_candidate_models(
         probe_pack_version=target_profile.probe_pack_version,
         simulated=target_profile.provider == "mock" or target_profile.source == "demo",
     )
+    # A sparse or disjoint conflicting enrollment can disappear when
+    # matches are filtered for quality. Preserve conflicts across that step.
+    assignments: dict[str, set[str]] = {}
+    for cand in references:
+        if cand.family != "unknown":
+            assignments.setdefault(cand.model_id.strip().casefold(), set()).add(cand.family)
+
     matches: list[IdentificationMatch] = []
     for cand in references:
         if cand.family == "unknown":
@@ -1386,6 +1441,10 @@ def rank_candidate_models(
         if sty["available"]:
             layers.append((0.13, sty))
         sim = sum(w * layer["similarity"] for w, layer in layers) / sum(w for w, _ in layers)
+        paired_by_probe = {
+            row["probe_id"]: min(row["target_trials"], row["ref_trials"])
+            for row in st["per_probe"]
+        }
         matches.append(IdentificationMatch(
             profile_id=cand.profile_id,
             family=cand.family,
@@ -1398,6 +1457,11 @@ def rank_candidate_models(
             shared_probes=st["num_probes"],
             paired_answers=st["paired_answers"],
             permutation_p=st["permutation_p"],
+            paired_by_probe=paired_by_probe,
+            answer_overlap=_answer_overlap(
+                target_profile.single_token, cand.single_token, paired_by_probe
+            ),
+            conflicting_model_id=len(assignments[cand.model_id.strip().casefold()]) > 1,
             sufficient_data=_sufficient_answers(st),
             sampling_mismatch=sm_mismatch,
             compatible=(
@@ -1411,7 +1475,7 @@ def rank_candidate_models(
     # A nearly empty reference must never outrank a well sampled alternative.
     usable = [m for m in matches if m.sufficient_data]
     matches = usable or matches
-    matches.sort(key=lambda m: (-m.composite_similarity, m.jsd_distance, m.family, m.model_id))
+    matches.sort(key=_match_order)
     best: dict[str, float] = {}
     weights = _relative_weights([m.composite_similarity for m in matches], temperature)
     for match, weight in zip(matches, weights, strict=True):
@@ -1444,9 +1508,7 @@ def assess_identification(
     probabilities. A model candidate requires a distinct same-family alternative.
     """
     valid = [m for m in matches if m.sufficient_data]
-    result = IdentificationDecision(
-        compared_families=len({m.family for m in valid}), compared_models=len(valid)
-    )
+    result = IdentificationDecision()
 
     def explain(reason: str, zh: str, en: str) -> IdentificationDecision:
         result.reason, result.summary_zh, result.summary_en = reason, zh, en
@@ -1457,6 +1519,26 @@ def assess_identification(
             "insufficient_data", "没有足够的共同短答样本，暂无法识别家族。",
             "Insufficient shared short answers to identify a family.",
         )
+    if any(
+        not m.model_id.strip() or m.family not in FAMILY_LABELS or m.family == "unknown"
+        or not 0 <= m.composite_similarity <= 1 or not 0 <= m.jsd_distance <= 1
+        or type(m.shared_probes) is not int or type(m.paired_answers) is not int
+        or m.shared_probes < 6 or m.paired_answers < max(30, 3 * m.shared_probes)
+        or (m.answer_overlap is not None and not 0 <= m.answer_overlap <= 1)
+        for m in valid
+    ):
+        return explain(
+            "invalid_evidence", "候选标签、分数或样本数无效，暂不归因。",
+            "Invalid labels, scores or sample counts. No attribution.",
+        )
+    valid.sort(key=_match_order)
+    unique: dict[tuple[str, str], IdentificationMatch] = {}
+    for m in valid:
+        unique.setdefault((m.family, m.model_id.strip().casefold()), m)
+    valid = list(unique.values())
+    result.compared_families = len({m.family for m in valid})
+    result.compared_models = len(valid)
+
     if mixed_backend:
         return explain(
             "unstable_counts", "相同输入的计数不稳定，暂不归因到单一家族。",
@@ -1478,22 +1560,47 @@ def assess_identification(
         key = m.model_id.strip().casefold()
         if key:
             id_families.setdefault(key, set()).add(m.family)
-    if len(id_families.get(top.model_id.strip().casefold(), set())) >= 2:
+
+    def conflict(m: IdentificationMatch) -> bool:
+        return m.conflicting_model_id or len(id_families[m.model_id.strip().casefold()]) > 1
+
+    if conflict(top):
         return explain(
-            "conflicting_model_id", "参考库中同一模型 ID 归属多个冲突家族，暂不输出单一模型候选。",
+            "conflicting_model_id", "同一模型 ID 在库内归属多个家族，请先核对标签。暂不指定家族或型号。",
             "Conflicting families share the same model ID in the registry. Abstaining.",
         )
-    other = next((m for m in valid if m.family != top.family), None)
+
+    # A mismatch or conflicting ID can never serve as negative evidence
+    # that would turn the absence of a valid contrast into a positive call.
+    def comparable(rival: IdentificationMatch) -> bool:
+        return (
+            not rival.sampling_mismatch and not conflict(rival)
+            and _comparable_prompts(top, rival)
+        )
+
+    other = next((m for m in valid[1:] if m.family != top.family), None)
     if other is None:
         return explain(
             "single_family", "仅有一个可比较家族，缺少其他家族对照。请补充参考指纹。",
             "Only one comparable family. Enroll references from other families.",
+        )
+    if not comparable(other):
+        return explain(
+            "incomparable_family", "最接近的其他家族缺少可比证据，请核对题组、采样设置和标签。",
+            "The nearest other family is not comparable. Check prompts, sampling and labels.",
         )
     result.family_margin = round(top.composite_similarity - other.composite_similarity, 4)
     if not top.compatible or top.composite_similarity < 0.75:
         return explain(
             "weak_match", "最接近的参考仍有明显差异，目标可能不在库中。",
             "Even the nearest reference differs. The target may be outside the registry.",
+        )
+    if top.answer_overlap is not None and top.answer_overlap < FAMILY_OVERLAP:
+        return explain(
+            "low_answer_overlap",
+            f"目标与首位候选逐题回答分布的平均重合度不足 {FAMILY_OVERLAP:.0%}，暂不指定家族。",
+            f"Mean answer overlap with the nearest candidate is below {FAMILY_OVERLAP:.0%}. "
+            "No family assigned.",
         )
     if result.family_margin < 0.08 or any(m.compatible and m.family != top.family for m in valid):
         return explain(
@@ -1511,9 +1618,14 @@ def assess_identification(
             "no_sibling", prefix_zh + "缺少同家族其他版本的对照，无法区分具体 ID。",
             prefix_en + "No other version in this family is available for comparison.",
         )
+    if not comparable(sibling):
+        return explain(
+            "incomparable_sibling", prefix_zh + "最近的同族版本缺少可比证据，无法区分具体 ID。",
+            prefix_en + "The nearest sibling lacks comparable evidence for a version decision.",
+        )
     result.model_margin = round(top.composite_similarity - sibling.composite_similarity, 4)
     if (
-        top.composite_similarity < 0.88 or result.model_margin < 0.10
+        top.composite_similarity < 0.88
         or any(m.compatible for m in valid[1:]) or top.paired_answers < 100
         or top.permutation_p is None
         or not math.isfinite(top.permutation_p)
@@ -1522,6 +1634,14 @@ def assess_identification(
         return explain(
             "ambiguous_model", prefix_zh + "现有证据不足以区分同家族版本。",
             prefix_en + "Insufficient evidence to distinguish versions in this family.",
+        )
+    if result.model_margin < ID_MARGIN:
+        return explain(
+            "narrow_model_margin",
+            prefix_zh + f"与最近同族版本的相似度差为 {result.model_margin:.4f}，"
+            f"低于 {ID_MARGIN:.2f}，仅给出家族候选。真实版本也可能未入库。",
+            prefix_en + f"The similarity gap to the closest sibling is {result.model_margin:.4f}, "
+            f"below {ID_MARGIN:.2f}. The actual version may be absent. Family only.",
         )
     result.level, result.model_id = "model_candidate", top.model_id
     return explain(

@@ -14,14 +14,14 @@ from verityprobe.stats import compare_single_token_profiles, compute_api_tail_au
 
 if __package__:
     from .mixed_routing import PAIRS, summarize, verdict
-    from .public_fingerprints import FAMILIES, load_samples
+    from .public_fingerprints import EXTRA_FAMILIES, FAMILIES, load_samples
     from .selection import choose_panel, panel_scores
 else:
     from mixed_routing import PAIRS, summarize, verdict
-    from public_fingerprints import FAMILIES, load_samples
+    from public_fingerprints import EXTRA_FAMILIES, FAMILIES, load_samples
     from selection import choose_panel, panel_scores
 
-UNSEEN = {"google": "google", "mistralai": "mistral", "meta-llama": "llama", "x-ai": "xai"}
+UNSEEN = EXTRA_FAMILIES
 UNSEEN_PAIRS = (("google", "mistral"), ("llama", "xai"))
 RATES = (0, 5, 10, 15, 25, 50, 100)
 REPEATS = 10

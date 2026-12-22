@@ -21,6 +21,7 @@ from verityprobe.engine import VerityProbeEngine
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
 from verityprobe.registry import FingerprintRegistry
 from verityprobe.report import (
+    model_ranking_note,
     report_to_json,
     report_to_markdown,
     short_answer_evidence,
@@ -108,9 +109,12 @@ def _render_report(report: VerificationReport) -> None:
         console.print(ft)
 
     if report.closest_models:
+        note = model_ranking_note(report)
+        if note:
+            console.print(note, markup=False)
         mt = Table(title="库内模型排名 (Stage 3)")
         mt.add_column("排名", width=6)
-        mt.add_column("模型 ID", style="green")
+        mt.add_column("模型 ID", style="cyan" if note else "green")
         mt.add_column("家族")
         mt.add_column("共同题数", justify="right")
         mt.add_column("综合相似度", justify="right")

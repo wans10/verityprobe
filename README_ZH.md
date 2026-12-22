@@ -117,7 +117,9 @@ uv run verityprobe identify --base-url https://relay.example/v1 \
 
 报告中 `verdict` 保留旧版机器码。`VERIFIED_GENUINE` 表示本批未检出明显差异，`FAKE_SPOOFED` 表示有交叉证据的疑似不一致，`SUSPICIOUS_MODIFIED` 表示需复测，`INCONCLUSIVE` 表示证据不足或未进行声明核验。单独运行 `identify` 时读取 `identification.level`、`family` 和 `model_id`。排名只表示相似度。兼容字段 `confidence`、`posterior_prob`、`probability` 和 `estimated_substitution_rate` 都没有校准为真实概率或换模比例。
 
-**公开数据评测**使用了 98 个 OpenRouter 请求标签。中英题组给出 91 个家族候选、57 个 ID 候选（阿俄题组为 91 和 54）。移除正确 ID 后，中英有 17 次、阿俄有 14 次仍会给出其他 ID（两组移除整个正确家族后误报均为 0）。数据用的是论文题组，仅验证短答层与候选决策，不能外推为中转站实测准确率；缺少 `usage` 分词计数或样本较小时，也无法排除小比例掺假（如 25% 混合路由）。[查看方法、分母与完整结果](benchmarks/README.md)。
+判读型号时以 `identification` 为准。程序要求候选之间有足够的共同题，首位候选与目标的回答分布平均重合度至少为 50%。若首位与最近同族版本的综合相似度差小于 0.30，最多只给出家族候选。即使排名第一的相似度是 100%，真实版本也可能没有入库。[查看拒绝识别规则、复现方法和漏检案例](benchmarks/open_set.md)。
+
+**公开数据评测**使用 98 个 OpenRouter 请求标签。完整题组中，中英与阿俄均给出 91 个正确家族候选。与旧版相比，移除正确 ID 后的型号误认分别从 17 次降至 8 次、从 14 次降至 5 次。完整库中给出的正确 ID 也从 57 个降至 47 个、从 54 个降至 46 个。移除整个家族后，完整题组均未误报，但缩小题组时仍有误认。这些离线结果无法代表真实中转站准确率。缺少 `usage` 分词计数或样本较少时，仍可能漏掉低比例分流。[查看公开数据与分母](benchmarks/README.md)。
 
 ## 隐私与复核
 

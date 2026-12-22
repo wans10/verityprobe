@@ -237,6 +237,10 @@ class IdentificationMatch(BaseModel):
     shared_probes: int = 0
     paired_answers: int = 0
     permutation_p: float | None = None
+    answer_overlap: float | None = None
+    conflicting_model_id: bool = False
+    # Prompt IDs and paired counts only. Legacy rankings have no such map.
+    paired_by_probe: dict[str, int] | None = Field(default=None, repr=False)
     sufficient_data: bool = False
     compatible: bool = False
     sampling_mismatch: bool = False

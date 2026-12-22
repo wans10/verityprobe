@@ -60,6 +60,12 @@ def short_answer_evidence(report: VerificationReport) -> str:
     return message + "。"
 
 
+def model_ranking_note(report: VerificationReport) -> str:
+    if report.identification and report.identification.model_id is None:
+        return "本次未给出具体型号。下表仅按库内相似度排序，真实版本可能未入库。"
+    return ""
+
+
 def report_to_markdown(report: VerificationReport) -> str:
     """Render a clean, shareable forensic Markdown report."""
     verdict = VERDICT_LABELS[report.verdict]
@@ -167,6 +173,8 @@ def report_to_markdown(report: VerificationReport) -> str:
     if report.closest_models:
         lines.append("## 库内模型相似度排名（仅供比较）")
         lines.append("")
+        if note := model_ranking_note(report):
+            lines.extend([note, ""])
         lines.append("| 排名 | 模型 ID | 家族 | 共同题数 | 综合相似度 | JSD |")
         lines.append("|---|---|---|---|---|---|")
         for idx, m in enumerate(report.closest_models, start=1):

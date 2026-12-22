@@ -402,7 +402,7 @@ function renderReport(report, containerId, jobId) {
               return `
                 <div class="bar-row">
                   <span>#${idx + 1} ${escapeHtml(state.lang === "zh" ? f.label_zh : f.label_en)}</span>
-                  <div class="bar-track"><div class="bar-fill ${idx === 0 ? "bar-fill-ok" : ""}" style="width:${Math.max(2, f.best_similarity * 100)}%"></div></div>
+                  <div class="bar-track"><div class="bar-fill ${idx === 0 && decision?.family === f.family && f.family !== "unknown" ? "bar-fill-ok" : ""}" style="width:${Math.max(2, f.best_similarity * 100)}%"></div></div>
                   <strong style="text-align:right">${pct}%</strong>
                 </div>
               `;
@@ -415,6 +415,9 @@ function renderReport(report, containerId, jobId) {
     report.closest_models && report.closest_models.length
       ? `<div class="card" style="margin-bottom:0">
           <h3 class="card-title">🔎 ${state.lang === "zh" ? "库内模型相似度排名" : "Model similarity"}</h3>
+          ${decision && !decision.model_id
+            ? `<p class="card-hint">${zh ? "本次未给出具体型号。下列排名只比较库内样本，真实版本可能未入库。" : "No model ID assigned. The ranking only compares enrolled samples. The actual version may be missing."}</p>`
+            : ""}
           ${report.closest_models
             .map((m, idx) => {
               const pct = (m.composite_similarity * 100).toFixed(1);
