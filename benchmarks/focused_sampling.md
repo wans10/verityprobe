@@ -1,5 +1,7 @@
 # 无历史指纹的集中采样实验
 
+本页保留加入联合检查前的历史数据，复现时使用提交 `35b1b40` 的源码。当前结果见[联合检查与低比例分流](joint_screen.md)。
+
 **结论**　标准档的集中采样增加了内置模拟中对低比例随机分流的报警次数，但会漏掉部分原本能检出的差异。公开数据的收益随语言、题目和样本拆分变化。有些组合的误报也会增加。正常核验仍默认使用 18 题。
 
 ## 本地工具实际使用的题组
@@ -133,6 +135,9 @@
 依赖和数据文件见[评测首页](README.md#复现)。从项目根目录运行，`DATA` 指向公开 ZIP 或归一化 JSONL。这些脚本只使用本地数据和模拟器。
 
 ```bash
+previous=$(mktemp -d)
+git archive 35b1b40 src | tar -x -C "$previous"
+export PYTHONPATH="$previous/src"
 for cohort in original cross; do
   uv run python benchmarks/live_focus.py --cohort "$cohort" --seed 804120 --seeds 100
   for seed in 877230 965105; do

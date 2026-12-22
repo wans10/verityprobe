@@ -20,6 +20,8 @@ Answers = dict[str, SingleTokenDistribution]
 FamilyCounts = dict[str, dict[str, Counter[str]]]
 ROUTING_ALPHA = 0.005
 SUPPLEMENT_ALPHA = 0.001
+JOINT_ALPHA = ROUTING_ALPHA + SUPPLEMENT_ALPHA
+_TIE_TOLERANCE = 1e-10
 RETEST_LIMIT = 0.10
 FOLLOWUP_REPEATS = 10
 FOLLOWUP_LIMIT = 10
@@ -164,14 +166,53 @@ def _history_novelty(
     return result
 
 
-def _max_direction_p(scores: np.ndarray) -> float | None:
-    """Standardize all directions with the observation included, counting ties."""
+def _direction_maxima(scores: np.ndarray) -> np.ndarray | None:
+    """Use every labeling, including the observed one, for standardization."""
     std = scores.std(axis=0)
     if not np.any(std > 1e-10):
         return None
     z = np.divide(scores - scores.mean(axis=0), std, out=np.zeros_like(scores), where=std > 1e-10)
-    maximum = z.max(axis=1)
-    return float(np.mean(maximum >= maximum[0] - 1e-10))
+    return z.max(axis=1)
+
+
+def _upper_tail(peaks: np.ndarray) -> float:
+    return float(np.mean(peaks >= peaks[0] - _TIE_TOLERANCE))
+
+
+def _joint_screen(primary: np.ndarray, extra: np.ndarray) -> dict[str, Any]:
+    """Rank the two contrasts on the SAME labeled permutations.
+
+    Give priority to every labeling that already crosses either cutoff.
+    Among the rest favor large supplemental scores. The product is only
+    an ordering statistic. Its tail is measured on all labelings including
+    the observation, without assuming independence of the two contrasts.
+    """
+    if (
+        primary.ndim != 1 or extra.shape != primary.shape or not len(primary)
+        or not np.isfinite(primary).all() or not np.isfinite(extra).all()
+    ):
+        raise ValueError("Expected finite paired direction scores")
+
+    def ranks(values: np.ndarray) -> np.ndarray:
+        # Inclusive descending ranks, with the same tie rule as _upper_tail.
+        return np.searchsorted(np.sort(-values), -(values - _TIE_TOLERANCE), side="right")
+
+    a, b = ranks(primary), ranks(extra)
+    n = len(a)
+    priority = (a / n <= ROUTING_ALPHA) | (b / n <= SUPPLEMENT_ALPHA)
+    # Floating point avoids int64 overflow on very large permutation sets.
+    order = a * np.square(b.astype(float))
+    extreme = (priority == priority[0]) & (order <= order[0])
+    if not priority[0]:
+        extreme |= priority
+    p = float(np.mean(extreme))
+    return {
+        "method": "paired_ranks",
+        "permutation_p": p,
+        "threshold": JOINT_ALPHA,
+        "priority_count": int(priority.sum()),
+        "suspect": p <= JOINT_ALPHA,
+    }
 
 
 def routing_test(
@@ -199,6 +240,8 @@ def routing_test(
     or the pooled frequencies, never on which side supplied a pooled answer.
     Studentize *including* the observed labeling and compare the maximum across
     directions on every shuffle. Ties are conservative even for point masses.
+    When both comparisons exist, use their paired ranks to calibrate a
+    joint warning within their combined first-pass cutoff.
     """
     if history and not supplemental:
         raise ValueError("History requires the supplemental comparison")
@@ -285,9 +328,10 @@ def routing_test(
                 extra[:, 0] += centered @ rare
             used += 1
 
-    p = _max_direction_p(scores)
-    if len(shared) < 6 or p is None:
+    primary = _direction_maxima(scores)
+    if len(shared) < 6 or primary is None:
         return {"available": False, "reason": "insufficient_variation"}
+    p = _upper_tail(primary)
     result = {
         "available": True,
         "permutation_p": p,
@@ -301,9 +345,11 @@ def routing_test(
     if pilot_reference is not None:
         result["pilot_weighted_probes"] = weighted
     if extra is not None and used >= 6:
-        extra_p = _max_direction_p(extra)
-        if extra_p is not None:
+        secondary = _direction_maxima(extra)
+        if secondary is not None:
+            extra_p = _upper_tail(secondary)
             result["supplement"] = {
+                "joint": _joint_screen(primary, secondary),
                 "method": "history" if history else "rare",
                 "num_probes": used,
                 "permutation_p": extra_p,
@@ -500,8 +546,9 @@ def confirmation_threshold(pilot_p: float | None) -> float | None:
     Under a super-uniform pilot p and conditionally valid fresh p, the
     directional false alert probability (including first-stage rejections)
     is at most .005 + .015 * .04 + .08 * .01 = .0064. This is not a bound
-    on the whole report. The optional first-pass supplement and other
-    layers have separate error budgets.
+    on the whole report. With the supplement the joint first-pass cutoff
+    is .006, so the corresponding two-stage bound is .0074. This still
+    excludes JSD, the history pool, time checks and all other layers.
     """
     if pilot_p is None or not ROUTING_ALPHA < pilot_p <= RETEST_LIMIT:
         return None

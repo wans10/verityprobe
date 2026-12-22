@@ -1,5 +1,7 @@
 # 随机分流与历史合并检查
 
+本页保留加入联合检查前的历史数据，复现时使用提交 `35b1b40` 的源码。当前结果见[联合检查与低比例分流](joint_screen.md)。
+
 本实验把每次中转请求按指定概率独立交给替代模型。结果显示，合并对照能找出一部分原来漏掉的差异，也会增加误报。5% 随机分流仍然很难发现。**报警只表示值得复测**。不能据此指认替代模型或估算分流比例。
 
 ## 使用条件
@@ -78,6 +80,9 @@
 从项目根目录运行。将 `DATA` 设为公开数据 ZIP 或解压后的 `normalized.jsonl` 路径，依赖和文件准备见[评测首页](README.md#复现)。以下命令不请求在线模型。
 
 ```bash
+previous=$(mktemp -d)
+git archive 35b1b40 src | tar -x -C "$previous"
+export PYTHONPATH="$previous/src"
 for lang in en-zh ar-ru; do
   for c in original cross other external; do
     previous=526400

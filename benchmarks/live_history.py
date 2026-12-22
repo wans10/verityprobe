@@ -58,11 +58,16 @@ async def evaluate(
     seed_start=913500,
     history_seed=818117,
     pool_history=False,
+    reverse=False,
+    focused=False,
+    trace=False,
 ):
     history = history or pool_history
     if seeds < 1:
         raise ValueError("Need a positive seed count")
-    if history and seed_start <= history_seed < seed_start + seeds:
+    # Separate reverse streams even if one claimed model occurs in two pairs.
+    stride = len(pairs) if reverse else 1
+    if history and seed_start * stride <= history_seed < (seed_start + seeds) * stride:
         raise ValueError("History seed must be separate from live seeds")
     # The same file also drives the old package, which had no weighting option.
     options = {}
@@ -70,10 +75,14 @@ async def evaluate(
         options["use_enrollment"] = history
     if pool_history:
         options["pool_history"] = True
+    if focused:
+        options["focused"] = True
     rows = []
     with tempfile.TemporaryDirectory() as temp:
-        for claimed, other in pairs:
-            root = Path(temp) / claimed
+        for index, (claimed, other) in enumerate(pairs):
+            if reverse:
+                claimed, other = other, claimed
+            root = Path(temp) / str(index)
             registry = FingerprintRegistry(root / "official", root / "user")
             direct = EndpointConfig(base_url="mock://direct", model=claimed, provider="mock")
             target = direct.model_copy(update={"base_url": "mock://relay"})
@@ -85,8 +94,10 @@ async def evaluate(
             for rate in rates:
                 verdicts = Counter()
                 probes = replaced = 0
+                observations = []
                 for seed in range(seed_start, seed_start + seeds):
-                    backend = SimulatedRelay(seed, rate, other)
+                    stream = seed * stride + index if reverse else seed
+                    backend = SimulatedRelay(stream, rate, other)
                     async with UnifiedLLMClient(mock_backend=backend) as client:
                         result = await VerityProbeEngine(registry, client).verify_live_ab(
                             target, direct, depth="standard", adaptive=adaptive, **options
@@ -94,6 +105,15 @@ async def evaluate(
                     verdicts[result.verdict] += 1
                     probes += result.probe_stats["total_calls"]
                     replaced += backend.replacements
+                    if trace:
+                        observations.append(
+                            dict(
+                                seed=stream,
+                                verdict=result.verdict,
+                                probes=result.probe_stats["total_calls"],
+                                replaced=backend.replacements,
+                            )
+                        )
                 rows.append(
                     dict(
                         claimed=claimed,
@@ -103,6 +123,7 @@ async def evaluate(
                         verdicts=dict(verdicts),
                         probes=probes,
                         replaced=replaced,
+                        **({"observations": observations} if trace else {}),
                     )
                 )
     return rows
@@ -119,6 +140,13 @@ if __name__ == "__main__":
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--pool-history", action="store_true", help="Includes history weighting")
     parser.add_argument("--adaptive", action="store_true")
+    parser.add_argument(
+        "--reverse", action="store_true", help="Reverse model pairs with distinct seed streams"
+    )
+    parser.add_argument("--focused", action="store_true", help="Use the 12-prompt standard panel")
+    parser.add_argument(
+        "--trace", action="store_true", help="Include per-seed outcomes for paired comparisons"
+    )
     args = parser.parse_args()
     print(
         json.dumps(
@@ -132,6 +160,9 @@ if __name__ == "__main__":
                     seed_start=args.seed,
                     history_seed=args.history_seed,
                     pool_history=args.pool_history,
+                    reverse=args.reverse,
+                    focused=args.focused,
+                    trace=args.trace,
                 )
             ),
             indent=2,

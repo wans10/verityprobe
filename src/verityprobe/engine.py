@@ -122,6 +122,7 @@ def _defer_attribution(short: dict[str, Any], verdict: str) -> bool:
     return verdict == "SUSPICIOUS_MODIFIED" and bool(
         route.get("suspect") or route.get("followup", {}).get("suspect")
         or route.get("supplement", {}).get("suspect")
+        or route.get("supplement", {}).get("joint", {}).get("suspect")
         or route.get("history_pool", {}).get("suspect")
     )
 

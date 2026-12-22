@@ -866,10 +866,14 @@ def fuse_verification_verdict(
     followup = routing.get("followup", {}) if routing_used else {}
     followup_failed = bool(followup and not followup.get("available"))
     supplement = routing.get("supplement", {}) if routing_used else {}
+    joint = supplement.get("joint", {})
+    joint_only = (
+        joint.get("suspect") and not routing.get("suspect") and not supplement.get("suspect")
+    )
     pool = routing.get("history_pool", {}) if routing_used else {}
     pool_alert = pool.get("available") and pool.get("suspect")
     routing_alert = bool(routing_used and (
-        routing.get("suspect") or supplement.get("suspect") or pool_alert
+        routing.get("suspect") or supplement.get("suspect") or joint_only or pool_alert
         or (followup.get("available") and followup.get("suspect"))
     ))
     time_alert = not sampling_mismatch and st_cmp.get("within_scan", {}).get("suspect", False)
@@ -940,6 +944,16 @@ def fuse_verification_verdict(
                 if supplement["suspect"]:
                     summary_zh += " 补充检查提示异常，与首轮共用样本。"
                     summary_en += " This flag reuses the initial responses."
+                if joint_only:
+                    jp, cutoff = joint["permutation_p"], joint["threshold"]
+                    summary_zh += (
+                        f" 两项单独均未报警，使用同一批置换的联合检查提示复测"
+                        f"（p={jp:.3g}，报警线 {cutoff:.3g}）。"
+                    )
+                    summary_en += (
+                        f" Neither check flagged alone. A joint check using the same shuffles "
+                        f"suggests a retest (p={jp:.3g}, cutoff {cutoff:.3g})."
+                    )
             if pool and pool.get("reason") != "no_history":
                 pool_zh, pool_en = _history_pool_summary(pool)
                 summary_zh += pool_zh
@@ -1295,6 +1309,9 @@ def fuse_verification_verdict(
         elif pool_alert:
             summary_zh = "合并历史与当前直连回答后，中转端少见回答偏多。历史版本变化也可能引起偏差，建议使用新基准分时复测。"
             summary_en = "The relay produced excess rare answers against pooled controls. Historical drift could explain this. Repeat with a fresh reference."
+        elif joint_only:
+            summary_zh = "短答方向和少见回答的联合检查提示偏移。请核对模型版本、提示词和采样设置后复测。无法据此确认换模或估算分流比例。"
+            summary_en = "The joint check of directional drift and rare answers suggests a shift. Check revision, prompts and sampling settings before retesting. This cannot confirm substitution or estimate a routing fraction."
         elif supplement.get("suspect") and not routing.get("suspect"):
             summary_zh = "补充检查发现中转端的少见回答偏多。可能存在分流，也可能与模型版本、提示词或采样设置有关，建议分时复测。"
             summary_en = "The supplemental check found excess rare answers. Check versions, prompts and sampling settings, then repeat at a different time."

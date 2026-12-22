@@ -2,7 +2,7 @@
 
 这项实验检验短答分布能否区分不同的**请求标签**。数据来自 Tomáš Bruckner 发布的 [Zenodo 21278557](https://doi.org/10.5281/zenodo.21278557)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 授权。样本经过 OpenRouter，标签不代表可独立验证的后端权重。本项目对公开记录进行筛选、拆分和统计，没有把它们加入官方参考库。
 
-标准档实时对照另有可选的[无历史指纹集中采样实验](focused_sampling.md)，比较相同请求预算下的题数、重复次数、误报和漏检。下文原有实验均未开启该选项。
+标准和深度核验的最新短答流程见[联合检查与低比例分流](joint_screen.md)。标准档实时对照另有可选的[无历史指纹集中采样实验](focused_sampling.md)，比较相同请求预算下的题数、重复次数、误报和漏检。下文原有实验均未开启该选项。
 
 ## 复现
 
@@ -63,7 +63,15 @@ uv run python benchmarks/public_fingerprints.py /path/to/pamela-publish-data.zip
 
 ## 混合路由筛查
 
-原短答重放脚本保留旧版比较口径。当前实验结果见[历史加权与低比例分流](#历史加权与低比例分流)。
+下文保留各次实验当时的版本。加入联合检查以后的数据和复现方法见[联合检查与低比例分流](joint_screen.md)。要重现本文中短时集中检查和历史加权的旧结果，可在运行这些脚本前指定联合检查之前的源码。
+
+```bash
+previous=$(mktemp -d)
+git archive 35b1b40 src | tar -x -C "$previous"
+export PYTHONPATH="$previous/src"
+```
+
+请在单独的终端中运行历史对照，避免影响当前版本的评测。
 
 下面的实验使用同一份公开归一化数据。只对短答及其低频统计进行离线重放，没有使用 `usage`、服务元数据、长文本或真实接口。家族均指数据中的请求标签。不能把下表当成真实中转站准确率。
 
