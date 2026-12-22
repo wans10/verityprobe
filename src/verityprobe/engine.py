@@ -22,12 +22,14 @@ from verityprobe.models import (
     LayerScore,
     LLMResponse,
     ModelFamily,
+    OutputExclusion,
     ScanDepth,
     SingleTokenDistribution,
     StylometryProfile,
     TokenizerProfile,
     VerificationReport,
 )
+from verityprobe.probes.behavior_checks import check_behavior, exclusion_reason
 from verityprobe.probes.behavioral import (
     BEHAVIORAL_PROBES,
     extract_protocol_dna,
@@ -281,6 +283,7 @@ class VerityProbeEngine:
 
         # 2) Layer 3: Behavioral stylometry
         beh_outputs: dict[str, str] = {}
+        excluded: dict[str, OutputExclusion] = {}
 
         async def _run_beh(probe_id: str, prompt: str, max_t: int, temp: float) -> None:
             async with sem:
@@ -293,7 +296,9 @@ class VerityProbeEngine:
                     probe_kind="behavioral",
                 )
             _record(resp)
-            if not resp.raw_error and resp.text.strip():
+            if reason := exclusion_reason(resp):
+                excluded[probe_id] = reason
+            else:
                 beh_outputs[probe_id] = resp.text
             _emit(
                 progress_cb,
@@ -310,8 +315,12 @@ class VerityProbeEngine:
         await asyncio.gather(*beh_tasks)
 
         stylometry_profile = StylometryProfile(
+            checks={
+                p.probe_id: excluded.get(p.probe_id) or check_behavior(p.probe_id, beh_outputs[p.probe_id])
+                for p in beh_probes
+            },
             features=extract_stylometry_features(beh_outputs),
-            sample_outputs={k: v[:280] for k, v in beh_outputs.items()},
+            sample_outputs={k: v.strip()[:280] for k, v in beh_outputs.items()},
         )
 
         # 3) Layer 4: Hard anti-routing & capability-signature probes
@@ -330,7 +339,9 @@ class VerityProbeEngine:
                     probe_kind="hard",
                 )
             _record(resp)
-            if not resp.raw_error and resp.text.strip():
+            if reason := exclusion_reason(resp):
+                excluded[hp_id] = reason
+            else:
                 hard_results[hp_id] = evaluate_hard_probe(
                     hp_id,
                     resp.text,
@@ -362,6 +373,8 @@ class VerityProbeEngine:
             else 0.0
         )
         hard_profile = HardProbeProfile(
+            scoring_version=2,
+            excluded={p.probe_id: excluded[p.probe_id] for p in hard_probes if p.probe_id in excluded},
             results=hard_results,
             avg_score=hard_avg,
             long_context_prompt_tokens=long_ctx_tokens,
@@ -387,7 +400,7 @@ class VerityProbeEngine:
                 )
             _record(resp)
             ans = ""
-            if resp.raw_error:
+            if resp.raw_error or resp.truncated:
                 st_errors[probe_id] += 1
             else:
                 if resp.prompt_tokens is not None and resp.prompt_tokens > 0:
@@ -521,6 +534,7 @@ class VerityProbeEngine:
             "usable_answers": usable_answers,
             "rejected_answers": sum(st_errors.values()),
             "empty_count": empty_count,
+            "excluded_outputs": excluded,
             "sample_errors": sample_errors,
             "prompt_tokens": total_prompt_tokens,
             "completion_tokens": total_completion_tokens,

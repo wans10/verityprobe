@@ -168,3 +168,71 @@ async def test_demo_includes_layer_4_hard_probes():
     assert "hard_probes" in layer_names
     assert len(report.hard_probe_comparison) == 4
     assert report.verdict == "FAKE_SPOOFED"
+
+
+def test_placeholder_outputs_and_ambiguous_final_lines():
+    import json
+
+    labels = ["mutable_default", "off_by_one", "race_condition"]
+    for filler in ["", " ", "...", "。", "\u200b", "……", "???"]:
+        data = dict(title="备份", bullets=["[DB]执行。"] * 3, risk_level="LOW", checksum=2)
+        for key in ("title", "bullets"):
+            invalid = data.copy()
+            if key == "title":
+                invalid.update(title=filler, checksum=len(filler))
+            else:
+                invalid["bullets"] = ["[DB]执行。", f"[DB]{filler}。", "[DB]复核。"]
+            assert not evaluate_hard_probe("multi_constraint_strict", json.dumps(invalid)).passed
+        code = json.dumps(dict(bugs=labels, explanations=["a", filler, "c"]))
+        assert not evaluate_hard_probe("subtle_code_bug_audit", code).passed
+    for ambiguous in ["", "...", "FINAL_ANSWER: 53.2", "FINAL_ANSWER: 53", "final_answer: -1"]:
+        assert not evaluate_hard_probe("adversarial_logic_trap", f"{ambiguous}\nFINAL_ANSWER: 53").passed
+    assert not evaluate_hard_probe(
+        "long_context_multi_needle", '{"codename":" KESTREL-9 ","net_rps":315}'
+    ).passed
+    invalid = evaluate_hard_probe("strict_tool_call_schema", "{not json}")
+    assert invalid.score == 0.0 and "invalid_json" in invalid.checks_failed
+
+
+def test_malformed_and_large_inputs_do_not_crash_or_echo_in_diagnostics():
+    number = "5" * 5000
+    nested = "[" * 10000 + "0" + "]" * 10000
+    variants = [
+        "FINAL_ANSWER: " + number,
+        '{"bugs":[' + number + "]}",
+        '{"item_ids":' + nested + "}",
+        '{"bugs":' + nested + "}",
+        '{"codename":"PRIVATE_SENTINEL","net_rps":315}',
+        '{"title":"x","checksum":"PRIVATE_SENTINEL"}',
+        '{"item_ids":["PRIVATE_SENTINEL"],"total_cny":"PRIVATE_SENTINEL"}',
+    ]
+    for probe in HARD_PROBES:
+        for text in variants:
+            result = evaluate_hard_probe(probe.probe_id, text)
+            assert not result.passed
+            assert "PRIVATE_SENTINEL" not in str(result.checks_failed)
+
+
+def test_mutated_hard_answers_reject_wrong_types_and_extra_data():
+    import json
+
+    from verityprobe.providers import MOCK_PERSONAS
+
+    good = MOCK_PERSONAS["sim-gpt-flagship"]["hard_responses"]
+    for pid, response in good.items():
+        assert evaluate_hard_probe(pid, response).passed
+        if pid == "adversarial_logic_trap":
+            for i in range(100):
+                for suffix in (f".{i}", f"e{i}", f"/{i}", f"\nFINAL_ANSWER: {i}"):
+                    assert not evaluate_hard_probe(pid, response + suffix).passed
+            continue
+        obj = json.loads(response)
+        for key in obj:
+            for wrong in [None, True, False, 0, -1, 1.5, {}, [], [None], ["..."], "", 315.0, 1140.0]:
+                changed = json.dumps({**obj, key: wrong})
+                assert not evaluate_hard_probe(pid, changed).passed
+            repeated = '{"' + key + '":null,' + response[1:]
+            assert not evaluate_hard_probe(pid, repeated).passed
+        for i in range(100):
+            changed = json.dumps({**obj, f"extra_{i}": i})
+            assert not evaluate_hard_probe(pid, changed).passed

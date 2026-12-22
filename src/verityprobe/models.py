@@ -35,7 +35,7 @@ Verdict = Literal[
 ScanDepth = Literal["quick", "standard", "deep"]
 SimilarityStatus = Literal[
     "measured", "no_reference", "preflight_failed", "sampling_mismatch",
-    "unstable_reference", "service_template", "insufficient_data", "unavailable",
+    "unstable_reference", "service_template", "insufficient_data", "insufficient_tasks", "unavailable",
 ]
 PROBE_PACK_VERSION = "1.0"
 
@@ -147,7 +147,12 @@ class TokenizerProfile(BaseModel):
     available: bool = False
 
 
+OutputExclusion = Literal["truncated", "empty", "error", "service"]
+BehaviorCheck = Literal["pass", "fail", "unknown"] | OutputExclusion
+
+
 class StylometryProfile(BaseModel):
+    checks: dict[str, BehaviorCheck] = Field(default_factory=dict)
     features: dict[str, float] = Field(default_factory=dict)
     sample_outputs: dict[str, str] = Field(default_factory=dict)
 
@@ -166,6 +171,8 @@ class HardProbeResult(BaseModel):
 
 
 class HardProbeProfile(BaseModel):
+    scoring_version: int = 1  # v1 fingerprints did not record a scoring version.
+    excluded: dict[str, OutputExclusion] = Field(default_factory=dict)
     results: dict[str, HardProbeResult] = Field(default_factory=dict)
     avg_score: float = 0.0
     long_context_prompt_tokens: int | None = None
@@ -329,6 +336,8 @@ class VerificationReport(BaseModel):
                 return "insufficient_data"
             if self.reference_info.get("sampling_mismatch"):
                 return "sampling_mismatch"
+            if any(layer.details.get("insufficient_tasks") for layer in self.layers):
+                return "insufficient_tasks"
             return "unavailable"
         return "measured" if self.composite_similarity is not None else "unavailable"
 

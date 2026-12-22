@@ -121,6 +121,10 @@ Each prompt needs at least two families and each included model needs at least e
 4. Compare long-context counts and task scores. Check for truncation and differing settings before inferring routing changes.
 5. Inspect the short-answer tail for unusual responses. This exploratory diagnostic has zero additional weight because it reuses the short answers. It lacks white-box reference logits and cannot measure a substitution rate.
 
+**Behavioral observations** reuse six existing replies to check for Han characters, three punctuated Chinese sentences, an explicit sum, a Python function docstring, four list lines and a structured database comparison. The checks are descriptive and have no scoring or attribution weight. Generated code is never executed. Older fingerprints show missing observations as unrecorded.
+
+Behavioral and hard tasks exclude provider-reported truncation, errors, empty replies and recognized service notices. Style requires the same set of at least three completed tasks. Hard scores require matching scoring versions and at least two shared completed tasks. When exclusions leave too few shared tasks and no other evidence raises an alert, the result is inconclusive (`insufficient_tasks`). Older fingerprints remain readable and incompatible hard scores are skipped. See the [offline truncation and routing controls](benchmarks/behavior_checks.md).
+
 Short answers are checked against the format of each prompt. For the built-in pack, at least one shared integer or fixed-choice prompt must have three or more valid answers on each side. Re-enroll any old reference that might contain queue messages or other service notices.
 
 Use `composite_similarity` only when `similarity_status` is `measured`. A measured zero is valid. With no comparison, insufficient evidence or incompatible settings, the score is `null`. History retains the record without plotting a point. The status distinguishes mismatched settings (`sampling_mismatch`) from missing references (`no_reference`).

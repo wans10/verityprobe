@@ -24,6 +24,7 @@ from verityprobe.models import (
     followup_failure,
 )
 from verityprobe.probe_quality import CONTEXT_SIZE, ProbeQuality, measure_probes, usable_row
+from verityprobe.probes.behavior_checks import behavior_rows
 from verityprobe.probes.single_token import (
     CONSTRAINED_PROBES,
     PROBE_BY_ID,
@@ -459,8 +460,24 @@ def compare_stylometry_profiles(
 ) -> dict[str, Any]:
     """Compare normalized stylometry feature vectors."""
     shared = sorted(set(target.features) & set(reference.features))
-    if not shared:
+    # Aggregates computed over different tasks cannot be aligned from saved
+    # snippets. Keep support for two legacy, vector-only profiles.
+    target_ids = {pid for pid, text in target.sample_outputs.items() if text.strip()}
+    ref_ids = {pid for pid, text in reference.sample_outputs.items() if text.strip()}
+    has_tasks = bool(target.sample_outputs or reference.sample_outputs or target.checks or reference.checks)
+    shared_tasks = len(target_ids & ref_ids)
+    # A previous fingerprint may have only a vector. Missing metadata alone
+    # does not imply a failed collection.
+    missing = (target.checks.keys() - target_ids) | (reference.checks.keys() - ref_ids)
+    observations = {
+        "checks": behavior_rows(target, reference),
+        "insufficient_tasks": bool(missing) and shared_tasks < 3,
+        "shared_tasks": shared_tasks,
+        "same_tasks": target_ids == ref_ids,
+    }
+    if not shared or (has_tasks and (target_ids != ref_ids or len(target_ids) < 3)):
         return {
+            **observations,
             "available": False,
             "num_features": 0,
             "l1_distance": 0.0,
@@ -485,6 +502,7 @@ def compare_stylometry_profiles(
     similarity = float(max(0.0, min(1.0, 1.0 - distance)))
 
     return {
+        **observations,
         "available": True,
         "num_features": len(shared),
         "l1_distance": round(mean_l1, 4),
@@ -499,28 +517,23 @@ def compare_hard_probe_profiles(
     reference: HardProbeProfile,
 ) -> dict[str, Any]:
     """Compare Layer 4 hard anti-routing probes & long-context token consistency."""
-    if not target.available or not reference.available:
-        return {
-            "available": False,
-            "num_tasks": 0,
-            "target_avg_score": 0.0,
-            "ref_avg_score": 0.0,
-            "capability_drop": 0.0,
-            "mean_score_diff": 0.0,
-            "long_context_token_rel_diff": None,
-            "long_context_routing_suspect": False,
-            "distance": 0.0,
-            "similarity": 0.5,
-            "per_task": [],
-        }
-
     shared = [pid for pid in target.results if pid in reference.results]
-    if not shared:
+    context = {
+        "target_excluded": target.excluded,
+        "ref_excluded": reference.excluded,
+        "scoring_mismatch": target.scoring_version != reference.scoring_version,
+        "insufficient_tasks": bool(target.excluded or reference.excluded) and len(shared) < 2,
+    }
+    if (
+        not target.available or not reference.available
+        or len(shared) < 2 or context["scoring_mismatch"]
+    ):
         return {
+            **context,
             "available": False,
-            "num_tasks": 0,
-            "target_avg_score": 0.0,
-            "ref_avg_score": 0.0,
+            "num_tasks": len(shared),
+            "target_avg_score": None,
+            "ref_avg_score": None,
             "capability_drop": 0.0,
             "mean_score_diff": 0.0,
             "long_context_token_rel_diff": None,
@@ -564,7 +577,10 @@ def compare_hard_probe_profiles(
 
     lc_rel_diff: float | None = None
     lc_suspect = False
-    if target.long_context_prompt_tokens and reference.long_context_prompt_tokens:
+    if (
+        "long_context_multi_needle" in shared
+        and target.long_context_prompt_tokens and reference.long_context_prompt_tokens
+    ):
         tp = float(target.long_context_prompt_tokens)
         rp = float(reference.long_context_prompt_tokens)
         lc_rel_diff = abs(tp - rp) / max(tp, rp, 1.0)
@@ -583,6 +599,7 @@ def compare_hard_probe_profiles(
 
     similarity = round(float(max(0.0, min(1.0, similarity))), 4)
     return {
+        **context,
         "available": True,
         "num_tasks": len(shared),
         "target_avg_score": round(t_avg, 4),
@@ -1134,8 +1151,9 @@ def fuse_verification_verdict(
                 available=False,
                 weight=0.0,
                 status="skipped",
-                summary_zh="未采集到足够的行为文本样本。",
-                summary_en="Insufficient behavioral outputs collected.",
+                summary_zh="风格比较需要两端完成相同的至少 3 道行为题。",
+                summary_en="Style comparison requires the same set of at least three completed tasks.",
+                details={k: v for k, v in style_cmp.items() if k not in {"distance", "similarity"}},
             )
         )
 
@@ -1172,8 +1190,8 @@ def fuse_verification_verdict(
             h_en = f"Hard probe variance detected (target {t_avg:.0%} vs reference {r_avg:.0%})."
         else:
             h_status = "pass"
-            h_zh = f"高难度防分流检验通过（目标 {t_avg:.0%}，基准 {r_avg:.0%}，未发现长短分流）。"
-            h_en = f"Hard anti-routing check passed (target {t_avg:.0%} vs reference {r_avg:.0%})."
+            h_zh = f"可比难题得分接近（目标 {t_avg:.0%}，基准 {r_avg:.0%}）。"
+            h_en = f"Similar scores on comparable tasks (target {t_avg:.0%} vs reference {r_avg:.0%})."
 
         layers.append(
             LayerScore(
@@ -1189,16 +1207,26 @@ def fuse_verification_verdict(
             )
         )
     elif hard_cmp is not None:
+        mismatch = hard_cmp.get("scoring_mismatch")
         layers.append(
             LayerScore(
                 name="hard_probes",
                 available=False,
                 weight=0.0,
                 status="skipped",
-                summary_zh="未采集到足够的高难度防分流题结果。",
-                summary_en="Insufficient hard anti-routing probe results.",
+                summary_zh="难题评分规则版本不同，已跳过。" if mismatch else "难题比较至少需要 2 道共同完成的题。",
+                summary_en="Different scoring versions. Skipped." if mismatch else "Need two or more shared, completed hard tasks.",
+                details={k: v for k, v in hard_cmp.items() if k not in {"distance", "similarity", "per_task"}},
             )
         )
+
+    if hard_cmp:
+        t_skips = hard_cmp.get("target_excluded", {})
+        r_skips = hard_cmp.get("ref_excluded", {})
+        if t_skips or r_skips:
+            clipped = sum(reason == "truncated" for reason in (*t_skips.values(), *r_skips.values()))
+            layers[-1].summary_zh += f" 已排除目标 {len(t_skips)} 条、基准 {len(r_skips)} 条，其中截断 {clipped} 条。"
+            layers[-1].summary_en += f" Excluded {len(t_skips)} target and {len(r_skips)} reference replies, including {clipped} truncated."
 
     # Layer 5 reuses short answers. Its evidence is descriptive, not independent.
     tail_suspect = False
@@ -1321,6 +1349,11 @@ def fuse_verification_verdict(
         elif routing_alert:
             summary_zh = "短答出现与混合路由相符的偏移。模型版本、系统提示词和采样设置也会影响结果，建议分时复测。"
             summary_en = "The drift is compatible with mixed routing. Check revisions, prompts and decoding, then repeat later."
+    # Insufficient task coverage blocks a clean result. Independent alerts above still apply.
+    elif any(layer.details.get("insufficient_tasks") for layer in layers):
+        verdict, confidence = "INCONCLUSIVE", 0.0
+        summary_zh = "行为题或难题缺少足够的完整回答，无法排查这类请求是否被分流。请检查输出上限和接口状态后复测。"
+        summary_en = "Too few complete behavioral or hard replies to check task-specific routing. Check output limits and service availability, then repeat."
     else:
         verdict = "VERIFIED_GENUINE"
         confidence = min(97.0, 72.0 + composite_sim * 25.0)
@@ -1329,6 +1362,14 @@ def fuse_verification_verdict(
         if tok_status == "skipped" or int(st_cmp.get("paired_answers", 0)) < 150:
             summary_zh += " 提示：当前缺少分词计数或样本量偏小，无法排除低比例掺假（如 25% 混合路由），建议启用 deep 深度并确认接口返回 usage。"
             summary_en += " Note: without token-usage counts or larger sample size (deep), low-rate mixed routing (e.g., 25%) may go undetected."
+
+        if (
+            not style_cmp.get("available") or not has_hard
+            or (hard_cmp and (hard_cmp.get("target_excluded") or hard_cmp.get("ref_excluded")))
+            or style_cmp.get("shared_tasks", 0) < len(style_cmp.get("checks", []))
+        ):
+            summary_zh += " 部分行为题或难题无法比较，结论仅覆盖可比样本。"
+            summary_en += " Some behavioral or hard tasks could not be compared. This result covers comparable samples only."
 
     return verdict, round(float(confidence), 1), composite_sim, layers, dedup_flags, summary_zh, summary_en
 

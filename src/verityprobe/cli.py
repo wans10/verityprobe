@@ -21,6 +21,7 @@ from verityprobe.engine import VerityProbeEngine
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
 from verityprobe.registry import FingerprintRegistry
 from verityprobe.report import (
+    behavior_table,
     model_ranking_note,
     report_to_json,
     report_to_markdown,
@@ -87,13 +88,19 @@ def _render_report(report: VerificationReport) -> None:
             table.add_row(
                 names.get(layer.name, layer.name),
                 s_map.get(layer.status, layer.status),
-                f"{layer.score * 100:.1f}%",
+                f"{layer.score:.1%}" if layer.available else "—",
                 f"{layer.weight * 100:.0f}%",
                 layer.summary_zh,
             )
         console.print(table)
         if evidence := short_answer_evidence(report):
             console.print(evidence, markup=False)
+
+    if checks := behavior_table(report):
+        tasks = Table("检查项", "目标", "基准", title="行为题逐项对照（仅供参考，不参与评分或识别）")
+        for row in checks:
+            tasks.add_row(*row)
+        console.print(tasks)
 
     if report.closest_families:
         console.print("下列分数仅表示库内相似度，不能解释为身份概率。", style="dim")

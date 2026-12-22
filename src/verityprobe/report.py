@@ -32,6 +32,7 @@ def similarity_text(report: VerificationReport) -> str:
         "unstable_reference": "基准短答分布不稳定" if report.reference_info.get("unstable_answers") else "基准计数不稳定",
         "service_template": "检测到重复服务状态或模板回复",
         "insufficient_data": "有效短答不足",
+        "insufficient_tasks": "完整行为题或难题回答不足",
         "unavailable": "本次无法判定",
     }
     return f"不适用（{reasons[status]}）"
@@ -64,6 +65,20 @@ def model_ranking_note(report: VerificationReport) -> str:
     if report.identification and report.identification.model_id is None:
         return "本次未给出具体型号。下表仅按库内相似度排序，真实版本可能未入库。"
     return ""
+
+
+def behavior_table(report: VerificationReport) -> list[tuple[str, str, str]]:
+    layer = next((item for item in report.layers if item.name == "stylometry"), None)
+    if not layer:
+        return []
+    labels = {
+        "pass": "符合", "fail": "不符合", "unknown": "无法判断",
+        "truncated": "已截断", "error": "请求失败", "empty": "空回复", "service": "服务提示",
+    }
+    return [
+        (row["label_zh"], labels.get(row["target"], "未记录"), labels.get(row["reference"], "未记录"))
+        for row in layer.details.get("checks", [])
+    ]
 
 
 def report_to_markdown(report: VerificationReport) -> str:
@@ -125,12 +140,22 @@ def report_to_markdown(report: VerificationReport) -> str:
             "stylometry": "行为风格与排版特征",
         }
         for layer in report.layers:
+            score = f"{layer.score:.1%}" if layer.available else "—"
             status_map = {"pass": "通过", "warn": "警告", "fail": "不匹配", "skipped": "跳过"}
             lines.append(
                 f"| {layer_names.get(layer.name, layer.name)} | "
                 f"{status_map.get(layer.status, layer.status)} | "
-                f"{layer.score * 100:.1f}% | {layer.weight * 100:.0f}% | {layer.summary_zh} |"
+                f"{score} | {layer.weight * 100:.0f}% | {layer.summary_zh} |"
             )
+        lines.append("")
+
+    if checks := behavior_table(report):
+        lines.extend([
+            "## 行为题逐项对照", "",
+            "只检查列出的回答特征。逐项结果不参与评分或模型识别。", "",
+            "| 检查项 | 目标 | 基准 |", "|---|---|---|",
+        ])
+        lines.extend(f"| {label} | {target} | {ref} |" for label, target, ref in checks)
         lines.append("")
 
     if report.hard_probe_comparison:

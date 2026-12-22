@@ -571,6 +571,34 @@ function renderReport(report, containerId, jobId) {
         </div>`
       : "";
 
+  const checks = report.layers?.find((l) => l.name === "stylometry")?.details?.checks;
+  const outcome = (value) => {
+    const labels = {
+      pass: zh ? "符合" : "Met",
+      fail: zh ? "不符合" : "Unmet",
+      unknown: zh ? "无法判断" : "Unclear",
+      truncated: zh ? "已截断" : "Truncated",
+      empty: zh ? "空回复" : "Empty",
+      error: zh ? "请求失败" : "Request failed",
+      service: zh ? "服务提示" : "Service message",
+    };
+    return escapeHtml(Object.hasOwn(labels, value) ? labels[value] : (zh ? "未记录" : "Unrecorded"));
+  };
+  const checksHtml = checks?.length
+    ? `<div class="card">
+        <h3 class="card-title">${zh ? "行为题逐项对照" : "Behavioral observations"}</h3>
+        <p class="card-hint">${zh
+          ? "只检查列出的回答特征。逐项结果不参与评分或模型识别。"
+          : "Only the listed properties are checked. These observations do not affect scoring or identification."}</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>${zh ? "检查项" : "Check"}</th><th>${zh ? "目标" : "Target"}</th><th>${zh ? "基准" : "Reference"}</th></tr></thead>
+          <tbody>${checks.map((row) =>
+            `<tr><td>${escapeHtml(zh ? row.label_zh : row.label_en)}</td><td>${outcome(row.target)}</td><td>${outcome(row.reference)}</td></tr>`
+          ).join("")}</tbody>
+        </table></div>
+      </div>`
+    : "";
+
   const hardHtml =
     report.hard_probe_comparison && report.hard_probe_comparison.length
       ? `<div class="card">
@@ -692,6 +720,7 @@ function renderReport(report, containerId, jobId) {
     ${subgridHtml}
     ${apiTailHtml}
     ${probeJsdHtml}
+    ${checksHtml}
     ${hardHtml}
     ${tokHtml}
     <div class="export-bar">
