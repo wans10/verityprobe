@@ -825,8 +825,10 @@ def fuse_verification_verdict(
     )
     followup = routing.get("followup", {}) if routing_used else {}
     followup_failed = bool(followup and not followup.get("available"))
+    supplement = routing.get("supplement", {}) if routing_used else {}
     routing_alert = bool(routing_used and (
-        routing.get("suspect") or (followup.get("available") and followup.get("suspect"))
+        routing.get("suspect") or supplement.get("suspect")
+        or (followup.get("available") and followup.get("suspect"))
     ))
     time_alert = not sampling_mismatch and st_cmp.get("within_scan", {}).get("suspect", False)
     unstable_ref = st_cmp.get("reference_window", {}).get("suspect", False)
@@ -873,6 +875,17 @@ def fuse_verification_verdict(
             sources = f"另参考 {nf} 个家族" if nf else "仅对照指定基准"
             summary_zh += f" 混合路由筛查 p={rp:.3g}（{sources}）。"
             summary_en += f" Routing screen p={rp:.3g} ({nf} other reference families)."
+            if supplement:
+                history = supplement["method"] == "history"
+                zh = "同型号历史指纹加权" if history else "罕见回答"
+                en = "History-weighted" if history else "Rare-answer"
+                n = supplement["num_probes"]
+                sp, limit = supplement["permutation_p"], supplement["threshold"]
+                summary_zh += f" {zh}补充检查 {n} 题，p={sp:.3g}，报警线为 {limit:.3g}。"
+                summary_en += f" {en} check on {n} prompts, p={sp:.3g}, cutoff {limit:.3g}."
+                if supplement["suspect"]:
+                    summary_zh += " 补充检查提示异常，与首轮共用样本。"
+                    summary_en += " This flag reuses the initial responses."
             if followup:
                 count = followup["calls"]
                 if followup.get("available"):
@@ -892,6 +905,13 @@ def fuse_verification_verdict(
                 shift = "少见回答增多或偏向其他家族" if nf else "少见回答增多"
                 summary_zh += f" 中转端{shift}，请复测。无法由此确定替换比例。"
                 summary_en += " Unusual short answers warrant a retest. No substitution rate inferred."
+        history_status = st_cmp.get("enrollment_weighting")
+        if history_status == "no_compatible_profile":
+            summary_zh += " 没有可比的同型号历史指纹，本次使用罕见回答检查。"
+            summary_en += " No compatible prior enrollment. Used the rare-answer check."
+        elif history_status == "insufficient_data":
+            summary_zh += " 本轮没有足够的可比数据，未使用历史加权。"
+            summary_en += " Not enough comparable data for history weighting."
         if time_alert:
             summary_zh += " 本轮前后半段的中转端短答分布变化明显，建议分时复测。"
             summary_en += " Relay answers shifted between the first and second halves. Repeat at another time."
@@ -1174,7 +1194,10 @@ def fuse_verification_verdict(
         confidence = min(85.0, 58.0 + (1.0 - composite_sim) * 28.0)
         summary_zh = "部分测量与基准有差异。模型版本、采样设置、系统提示词或混合路由都可能导致偏移。"
         summary_en = "Some measurements differ. Check model revision, decoding, system prompts and routing."
-        if routing_alert:
+        if supplement.get("suspect") and not routing.get("suspect"):
+            summary_zh = "补充检查发现中转端的少见回答偏多。可能存在分流，也可能与模型版本、提示词或采样设置有关，建议分时复测。"
+            summary_en = "The supplemental check found excess rare answers. Check versions, prompts and sampling settings, then repeat at a different time."
+        elif routing_alert:
             summary_zh = "短答出现与混合路由相符的偏移。模型版本、系统提示词和采样设置也会影响结果，建议分时复测。"
             summary_en = "The drift is compatible with mixed routing. Check revisions, prompts and decoding, then repeat later."
     else:

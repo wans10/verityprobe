@@ -133,6 +133,7 @@ class VerifyJobRequest(BaseModel):
     official_model: str = ""
     depth: ScanDepth = "standard"
     adaptive: bool = Field(default=False, strict=True)
+    use_enrollment: bool = Field(default=False, strict=True)
 
 
 class EnrollJobRequest(BaseModel):
@@ -290,6 +291,8 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
     if not req.target_base_url.strip() or not req.target_model.strip():
         raise HTTPException(status_code=400, detail="请填写中转站地址和模型名称")
 
+    if req.use_enrollment and (req.mode != "live_ab" or req.depth == "quick"):
+        raise HTTPException(status_code=400, detail="历史指纹加权需要标准或深度实时对照")
     if req.adaptive and req.mode != "live_ab":
         raise HTTPException(status_code=400, detail="追加复测需要实时对照")
     job_id, _ = _create_job("verify")
@@ -322,6 +325,7 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                         off_ep,
                         depth=req.depth,
                         adaptive=req.adaptive,
+                        use_enrollment=req.use_enrollment,
                         progress_cb=lambda evt: _push_progress(job_id, evt),
                     )
                 else:

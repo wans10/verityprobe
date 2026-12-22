@@ -19,6 +19,7 @@ from verityprobe.stats import (
 Answers = dict[str, SingleTokenDistribution]
 FamilyCounts = dict[str, dict[str, Counter[str]]]
 ROUTING_ALPHA = 0.005
+SUPPLEMENT_ALPHA = 0.001
 RETEST_LIMIT = 0.10
 FOLLOWUP_REPEATS = 10
 FOLLOWUP_LIMIT = 10
@@ -56,6 +57,78 @@ def family_counts(
     return groups
 
 
+def historical_answers(
+    reference: FingerprintProfile, snapshot: list[FingerprintProfile]
+) -> Answers:
+    """Select a prior enrollment without consulting the current relay answers.
+
+    The caller freezes the registry before live sampling. Never use this
+    helper for a registry comparison where the enrollment is the reference.
+    """
+    model_id = reference.model_id.strip()
+    settings = reference.sampling_settings
+    if (
+        not model_id
+        or reference.family == "unknown"
+        or not {"supports_temperature", "reasoning_effort", "api_mode"} <= settings.keys()
+    ):
+        return {}
+    simulated = reference.provider == "mock" or reference.source == "demo"
+    matches = [
+        item
+        for item in snapshot
+        if item is not reference
+        and item.model_id.strip().casefold() == model_id.casefold()
+        and item.probe_pack_version == reference.probe_pack_version
+        and item.schema_version == reference.schema_version
+        and simulated == (item.provider == "mock" or item.source == "demo")
+    ]
+    if any(item.family != reference.family for item in matches):
+        return {}
+    eligible = []
+    for item in matches:
+        if (
+            item.provider != reference.provider
+            or item.model_id.strip() != model_id
+            or item.sampling_settings != settings
+            or item.protocol_dna.constant_template_suspect
+            or item.protocol_dna.mixed_backend_suspect
+        ):
+            continue
+        valid = {}
+        for key in reference.single_token.keys() & item.single_token.keys():
+            row = item.single_token[key]
+            n = sum(row.counts.values())
+            if (
+                row.probe_id == key
+                and n >= 8
+                and row.error_count >= 0
+                and n + row.error_count <= row.total_trials
+                and 5 * n >= 4 * row.total_trials
+                and all(k.strip() and c > 0 for k, c in row.counts.items())
+            ):
+                valid[key] = row
+        if len(valid) >= max(6, 0.8 * len(reference.single_token)):
+            priority = (
+                len(valid),
+                sum(sum(d.counts.values()) for d in valid.values()),
+                item.created_at,
+                item.profile_id,
+            )
+            eligible.append((priority, valid))
+    return max(eligible, key=lambda pair: pair[0])[1] if eligible else {}
+
+
+def _max_direction_p(scores: np.ndarray) -> float | None:
+    """Standardize all directions with the observation included, counting ties."""
+    std = scores.std(axis=0)
+    if not np.any(std > 1e-10):
+        return None
+    z = np.divide(scores - scores.mean(axis=0), std, out=np.zeros_like(scores), where=std > 1e-10)
+    maximum = z.max(axis=1)
+    return float(np.mean(maximum >= maximum[0] - 1e-10))
+
+
 def routing_test(
     target: Answers,
     reference: Answers,
@@ -65,6 +138,8 @@ def routing_test(
     seed: int = 216,
     exploratory: bool = False,
     pilot_reference: Answers | None = None,
+    supplemental: bool = False,
+    history: Answers | None = None,
 ) -> dict[str, Any]:
     """One-sided conditional randomization test, after the common quality gate.
 
@@ -74,9 +149,16 @@ def routing_test(
     For a fresh confirmation only, the previous reference batch downweights
     answers that were already common on the direct endpoint. Its counts must
     be independent of this batch and stay fixed under the new permutations.
+    On the first pass only, optionally run one additional contrast using
+    the same shuffles. Its weights depend on an independent enrollment
+    or the pooled frequencies, never on which side supplied a pooled answer.
     Studentize *including* the observed labeling and compare the maximum across
     directions on every shuffle. Ties are conservative even for point masses.
     """
+    if history and not supplemental:
+        raise ValueError("History requires the supplemental comparison")
+    if pilot_reference is not None and supplemental:
+        raise ValueError("The supplemental contrast is for the first batch only")
     if n_permutations < 1:
         raise ValueError("n_permutations must be positive")
     shared = [
@@ -93,6 +175,19 @@ def routing_test(
     scores = np.zeros((n_permutations + 1, 1 + len(families)))
     rng = np.random.default_rng(seed)
     weighted = 0
+    # Choose a single additional test before inspecting the observed direction.
+    # It reuses the main permutations and leaves the pilot p-value unchanged.
+    extra = None
+    dense: set[str] = set()
+    if supplemental and n_permutations >= 999:
+        dense = {
+            k
+            for k in shared
+            if min(sum(side[k].counts.values()) for side in (target, reference)) >= 8
+        }
+        if len(dense) >= 10:
+            extra = np.zeros_like(scores) if history else np.zeros((n_permutations + 1, 1))
+    used = 0
     for pid in shared:
         t, r = target[pid].counts, reference[pid].counts
         keys = sorted(k for k in t.keys() | r.keys() if t.get(k, 0) + r.get(k, 0) > 0)
@@ -121,14 +216,28 @@ def routing_test(
                     weights /= 1.0 + old_counts[:, None]
                     weighted += 1
         draws = rng.multivariate_hypergeometric(pool, n_target, size=n_permutations)
-        scores += (np.vstack((observed, draws)) - n_target * freq) @ weights
+        centered = np.vstack((observed, draws)) - n_target * freq
+        scores += centered @ weights
+        if extra is not None and pid in dense:
+            if history:
+                prior = history.get(pid)
+                if prior is None:
+                    continue
+                if prior is target[pid] or prior is reference[pid]:
+                    raise ValueError(
+                        "Historical and current counts must come from separate batches"
+                    )
+                counts = np.array([prior.counts.get(k, 0) for k in keys], dtype=float)
+                extra += centered @ (weights / (1.0 + 2 * counts[:, None]))
+            else:
+                # Emphasize singletons, downweight high-diversity questions.
+                rare = np.linalg.norm(freq) / np.square(freq)
+                extra[:, 0] += centered @ rare
+            used += 1
 
-    std = scores.std(axis=0)
-    if len(shared) < 6 or not np.any(std > 1e-10):
+    p = _max_direction_p(scores)
+    if len(shared) < 6 or p is None:
         return {"available": False, "reason": "insufficient_variation"}
-    z = np.divide(scores - scores.mean(axis=0), std, out=np.zeros_like(scores), where=std > 1e-10)
-    maximum = z.max(axis=1)
-    p = float(np.mean(maximum >= maximum[0] - 1e-10))
     result = {
         "available": True,
         "permutation_p": p,
@@ -141,6 +250,16 @@ def routing_test(
     }
     if pilot_reference is not None:
         result["pilot_weighted_probes"] = weighted
+    if extra is not None and used >= 6:
+        extra_p = _max_direction_p(extra)
+        if extra_p is not None:
+            result["supplement"] = {
+                "method": "history" if history else "rare",
+                "num_probes": used,
+                "permutation_p": extra_p,
+                "threshold": SUPPLEMENT_ALPHA,
+                "suspect": extra_p <= SUPPLEMENT_ALPHA,
+            }
     if exploratory:
         proposal = _explore_direction(scores, families, p)
         result["family_direction"] = None
@@ -228,7 +347,8 @@ def confirmation_threshold(pilot_p: float | None) -> float | None:
     Under a super-uniform pilot p and conditionally valid fresh p, the
     directional false alert probability (including first-stage rejections)
     is at most .005 + .015 * .04 + .08 * .01 = .0064. This is not a bound
-    on the entire report. Other layers use separate tests.
+    on the whole report. The optional first-pass supplement and other
+    layers have separate error budgets.
     """
     if pilot_p is None or not ROUTING_ALPHA < pilot_p <= RETEST_LIMIT:
         return None

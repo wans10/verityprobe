@@ -1,0 +1,110 @@
+"""Offline live A/B replay. Can also run with the b53e8a3 package on PYTHONPATH."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import inspect
+import json
+import random
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+from verityprobe.engine import VerityProbeEngine
+from verityprobe.models import EndpointConfig
+from verityprobe.providers import MockLLMBackend, UnifiedLLMClient
+from verityprobe.registry import FingerprintRegistry
+
+if __package__:
+    from .confirmation import CROSS_PAIRS, PAIRS
+else:
+    from confirmation import CROSS_PAIRS, PAIRS
+
+
+class SimulatedRelay(MockLLMBackend):
+    """Hide usage and model identifiers, and route every probe independently."""
+
+    def __init__(self, seed, rate, alternative):
+        super().__init__(seed)
+        self.rate = rate
+        self.alternative = alternative
+        self.calls = Counter()
+        self.replacements = 0
+
+    async def complete(self, endpoint, prompt, **kwargs):
+        original = endpoint
+        if endpoint.base_url == "mock://relay":
+            key = (kwargs.get("probe_kind"), kwargs.get("probe_id"))
+            self.calls[key] += 1
+            rng = random.Random(f"route:{self._seed}:{key}:{self.calls[key]}")
+            if rng.random() < self.rate / 100:
+                self.replacements += 1
+                endpoint = endpoint.model_copy(update={"model": self.alternative})
+        result = await super().complete(endpoint, prompt, **kwargs)
+        result.echoed_model = original.model
+        result.response_id = result.system_fingerprint = None
+        result.prompt_tokens = result.completion_tokens = None
+        return result
+
+
+async def evaluate(pairs, seeds, rates, history, adaptive):
+    if seeds < 1:
+        raise ValueError("Need a positive seed count")
+    # The same file also drives the old package, which had no weighting option.
+    options = {}
+    if "use_enrollment" in inspect.signature(VerityProbeEngine.verify_live_ab).parameters:
+        options["use_enrollment"] = history
+    rows = []
+    with tempfile.TemporaryDirectory() as temp:
+        for claimed, other in pairs:
+            root = Path(temp) / claimed
+            registry = FingerprintRegistry(root / "official", root / "user")
+            direct = EndpointConfig(base_url="mock://direct", model=claimed, provider="mock")
+            target = direct.model_copy(update={"base_url": "mock://relay"})
+            if history:
+                async with UnifiedLLMClient(mock_backend=MockLLMBackend(seed=818117)) as client:
+                    await VerityProbeEngine(registry, client).enroll_official(direct, depth="deep")
+            for rate in rates:
+                verdicts = Counter()
+                probes = replaced = 0
+                for seed in range(913500, 913500 + seeds):
+                    backend = SimulatedRelay(seed, rate, other)
+                    async with UnifiedLLMClient(mock_backend=backend) as client:
+                        result = await VerityProbeEngine(registry, client).verify_live_ab(
+                            target, direct, depth="standard", adaptive=adaptive, **options
+                        )
+                    verdicts[result.verdict] += 1
+                    probes += result.probe_stats["total_calls"]
+                    replaced += backend.replacements
+                rows.append(
+                    dict(
+                        claimed=claimed,
+                        alternative=other,
+                        rate=rate,
+                        trials=seeds,
+                        verdicts=dict(verdicts),
+                        probes=probes,
+                        replaced=replaced,
+                    )
+                )
+    return rows
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seeds", type=int, default=20)
+    parser.add_argument(
+        "--rates", type=int, choices=(0, 5, 10, 25, 100), nargs="+", default=(0, 5, 10, 25)
+    )
+    parser.add_argument("--history", action="store_true")
+    parser.add_argument("--adaptive", action="store_true")
+    args = parser.parse_args()
+    print(
+        json.dumps(
+            asyncio.run(
+                evaluate(PAIRS + CROSS_PAIRS, args.seeds, args.rates, args.history, args.adaptive)
+            ),
+            indent=2,
+        )
+    )

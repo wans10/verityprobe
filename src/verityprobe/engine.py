@@ -53,6 +53,7 @@ from verityprobe.routing import (
     confirm_routing,
     family_counts,
     followup_probes,
+    historical_answers,
     routing_test,
     within_scan_drift,
 )
@@ -114,12 +115,15 @@ def _defer_attribution(short: dict[str, Any], verdict: str) -> bool:
         return True
     return verdict == "SUSPICIOUS_MODIFIED" and bool(
         route.get("suspect") or route.get("followup", {}).get("suspect")
+        or route.get("supplement", {}).get("suspect")
     )
 
 
 def _compare_layers(
     target: FingerprintProfile, reference: FingerprintProfile,
     candidates: list[FingerprintProfile],
+    *,
+    use_enrollment: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Apply the same measurements and sample requirements in every verification mode."""
     short = compare_single_token_profiles(target.single_token, reference.single_token)
@@ -129,8 +133,10 @@ def _compare_layers(
         short["sufficient_data"] and not _sampling_differs(target, reference)
         and not reference.protocol_dna.mixed_backend_suspect
     ):
+        history = historical_answers(reference, candidates) if use_enrollment else {}
         short["routing"] = routing_test(
-            target.single_token, reference.single_token, family_counts(reference, candidates)
+            target.single_token, reference.single_token, family_counts(reference, candidates),
+            supplemental=True, history=history or None,
         )
     tokenizer = compare_tokenizer_profiles(target.tokenizer, reference.tokenizer)
     style = compare_stylometry_profiles(target.stylometry, reference.stylometry)
@@ -602,6 +608,7 @@ class VerityProbeEngine:
         *,
         depth: ScanDepth = "standard",
         adaptive: bool = False,
+        use_enrollment: bool = False,
         progress_cb: ProgressCallback | None = None,
     ) -> VerificationReport:
         """Compare a relay to the explicitly selected, independently called reference."""
@@ -643,6 +650,8 @@ class VerityProbeEngine:
                 duration_s=time.perf_counter() - t0,
             )
 
+        # Take one independent snapshot before collecting either batch.
+        candidates = self.registry.list_profiles()
         # The two sides can progress at very different rates. Count actual
         # completed calls for a monotonic progress display.
         completed = 0
@@ -661,10 +670,14 @@ class VerityProbeEngine:
                 official_models_set=official_models, progress_cb=on_probe,
             ),
         )
-        candidates = self.registry.list_profiles()
         st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(
-            target_fp, official_fp, candidates
+            target_fp, official_fp, candidates, use_enrollment=use_enrollment
         )
+        if use_enrollment:
+            method = st_cmp.get("routing", {}).get("supplement", {}).get("method")
+            st_cmp["enrollment_weighting"] = {
+                "history": "applied", "rare": "no_compatible_profile",
+            }.get(method, "insufficient_data")
         sampling_mismatch = _sampling_differs(target_fp, official_fp)
         st_cmp["within_scan"] = t_stats.get("within_scan", {})
         st_cmp["reference_window"] = o_stats.get("within_scan", {})

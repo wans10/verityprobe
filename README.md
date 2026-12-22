@@ -59,9 +59,15 @@ These totals exclude preflight, model listing, retries and parameter negotiation
 
 Live A/B and exact-ID registry checks test whether the relay produces more unusual short answers, even when `usage` is missing. Compatible enrollments from other families provide additional directions to test. Standard and deep scans also compare the first and second halves of a scan. These checks reuse the original responses.
 
+**Standard and deep verification also check for excess rare answers** using the existing sample. This check alone can prompt a retest. Quick scans skip it.
+
+For live A/B, the experimental `--use-enrollment` flag or the matching checkbox uses frequencies from a compatible prior enrollment to weight this check. It defaults to off and falls back to ordinary rare-answer screening if there is no match. It never enrolls a model or triggers paid follow-up on its own. Use trusted profiles. Older revisions and caching may increase false alarms.
+
+In 80 full-flow, standard-depth simulations with usage hidden and 10% random substitution, alerts rose from 7 to 12 by default and to 34 with history weighting. Public-data gains were smaller, with one additional same-label alert on English and Chinese prompts when using history. See the [paired comparisons](benchmarks/README.md#首轮补充检查).
+
 For live A/B only, enable the optional retest in the UI or pass `--adaptive` to `verify`. It defaults to off. When the initial scan has no alert and the routing p-value falls in (0.005, 0.10], each endpoint receives ten fresh repeats of up to ten selected prompts. **This may cost up to 100 extra probes per endpoint**, excluding retries and negotiation. Answers common in the initial direct-provider sample receive lower weights. The confirmation permutation test compares only fresh responses. Unusable follow-up data give an inconclusive result.
 
-The pilot sets the confirmation cutoff before the fresh batch. With retesting enabled, two standard-depth simulations flagged 171/500 and 124/500 trials at 10% routing, and 39/500 and 42/500 at 5%. The more sensitive rule also raised false alarms, reaching 47/4,000 in one control batch. Live detection rates remain unknown. See the [paired results](benchmarks/README.md#分档复测与替代家族排查).
+The pilot sets the confirmation cutoff before the fresh batch. An initial alert skips the optional retest. Live detection rates remain unknown. See the [historical retest comparison](benchmarks/README.md#分档复测与替代家族排查).
 
 A routing warning warrants a repeat with matched settings. Temperature changes, caching or system prompts can cause drift. The screen cannot identify a substitute or measure its routing share. Quick scans missed most partial replacements in the simulation. See the [offline experiments](benchmarks/README.md#混合路由筛查).
 

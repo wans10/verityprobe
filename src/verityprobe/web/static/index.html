@@ -122,6 +122,10 @@
                   <label for="vOffKey" data-i18n="lbl_off_key">官方 API Key（若已保存可留空）</label>
                   <input id="vOffKey" type="password" placeholder="留空自动使用本机已保存的官Key" autocomplete="off" />
                 </div>
+                <label class="card-hint" id="vEnrollmentOption">
+                  <input id="vEnrollment" type="checkbox" />
+                  <span data-i18n="enrollment_hint">实验性历史指纹加权（使用已录入的同型号指纹，不增加请求，可能增加误报）</span>
+                </label>
                 <label class="card-hint">
                   <input id="vAdaptive" type="checkbox" />
                   <span data-i18n="adaptive_hint">边界结果自动复测（每端最多追加 100 次短答探针，可能产生费用）</span>
