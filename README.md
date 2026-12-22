@@ -105,6 +105,14 @@ uv run verityprobe identify --base-url https://relay.example/v1 \
 
 To distinguish versions, enroll more than one ID from the same family. The default directory is `~/.verityprobe/fingerprints/`. Repeating the same family, ID and depth updates a file. Use a separate `--save-dir` for independent replication. Duplicate profiles for one ID do not add extra family votes.
 
+### Which prompts distinguish models?
+
+Open the registry and expand **Probe quality**, or run `uv run verityprobe probe-quality`. Add `--json` for aggregate data. The analysis uses local fingerprints and makes no model calls or changes to scan panels.
+
+Given seven answers from one model, how often is the next answer new? Compare a held-out response from that model with one from a different family. If these rates are 10% and 60%, the gap is 50 percentage points. A prompt that almost always produces new answers from both sources has little value by this measure.
+
+Each prompt needs at least two families and each included model needs at least eight valid answers with 80% coverage. A quick scan alone is too small. The gap describes the current library. It did not consistently predict higher detection rates than fixed focused sampling. See the [method and held-out comparisons](benchmarks/probe_quality.md).
+
 ## Evidence and interpretation
 
 1. Compare normalized short answers using mean Jensen–Shannon divergence. Shuffle labels within each prompt while preserving sample sizes. The Monte Carlo p-value counts ties, adds one to the extreme count and divides by 1,000 for 999 random permutations. This assumes exchangeable responses under the null. Caching, wrappers and decoding changes can violate that assumption.

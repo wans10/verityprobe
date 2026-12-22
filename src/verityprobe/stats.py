@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from typing import Any
 
 import numpy as np
 
 from verityprobe.config import FAMILY_LABELS
 from verityprobe.models import (
+    PROBE_PACK_VERSION,
     FingerprintProfile,
     HardProbeProfile,
     IdentificationDecision,
@@ -21,6 +23,7 @@ from verityprobe.models import (
     Verdict,
     followup_failure,
 )
+from verityprobe.probe_quality import CONTEXT_SIZE, ProbeQuality, measure_probes, usable_row
 from verityprobe.probes.single_token import (
     CONSTRAINED_PROBES,
     PROBE_BY_ID,
@@ -1853,25 +1856,94 @@ def assess_identification(
     )
 
 
+def _quality_cohort(
+    profiles: list[FingerprintProfile], *, simulated: bool, builtins_only: bool
+) -> tuple[list[ProbeQuality], int, int]:
+    """Pick a common sampling regime by coverage alone. Never use live answers."""
+    assignments = defaultdict(set)
+    groups = defaultdict(list)
+    for profile in profiles:
+        key = profile.model_id.strip().casefold()
+        if (
+            not key or profile.family == "unknown" or profile.schema_version != "1.0"
+            or profile.probe_pack_version != PROBE_PACK_VERSION
+            or simulated != (profile.source == "demo" or profile.provider == "mock")
+        ):
+            continue
+        assignments[key].add(profile.family)
+        settings = profile.sampling_settings
+        # Keep unrecorded settings separate from an explicit False or None.
+        temperature = settings.get("supports_temperature")
+        effort = settings.get("reasoning_effort")
+        if ("supports_temperature" in settings and type(temperature) is not bool) or (
+            effort is not None and (not isinstance(effort, str) or not effort.strip())
+        ):
+            continue
+        regime = (str(temperature), "reasoning_effort" in settings, effort or "")
+        rows = {
+            pid: row for pid, row in profile.single_token.items()
+            if (not builtins_only or pid in PROBE_BY_ID)
+            and usable_row(pid, row)
+            and (pid not in PROBE_BY_ID or all(
+                normalize_single_token_answer(pid, answer) == answer for answer in row.counts
+            ))
+        }
+        if rows:
+            groups[regime].append(profile.model_copy(update={"single_token": rows}))
+
+    best: list[ProbeQuality] = []
+    best_size = (0, 0, 0)
+    for regime in sorted(groups):
+        references = select_references(
+            groups[regime], probe_pack_version=PROBE_PACK_VERSION, simulated=simulated
+        )
+        families = defaultdict(list)
+        for item in sorted(references, key=lambda p: (p.family, p.model_id, p.profile_id)):
+            if len(assignments[item.model_id.strip().casefold()]) == 1:
+                families[item.family].append(item.single_token)
+        scores = measure_probes(families)
+        # A model with no questions in common does not count toward coverage.
+        shared = {entry.probe_id for entry in scores}
+        participants = [
+            sum(bool(shared.intersection(answers)) for answers in models)
+            for models in families.values()
+        ]
+        size = (sum(n > 0 for n in participants), sum(participants), len(scores))
+        if size > best_size:
+            best, best_size = scores, size
+    return best, best_size[0], best_size[1]
+
+
 def rank_probes_by_discriminative_power(profiles: list[FingerprintProfile]) -> list[tuple[str, float]]:
-    """Compute average pairwise inter-model JSD per probe to guide fast adaptive probing."""
-    if len(profiles) < 2:
-        return []
-    all_pids: set[str] = set()
-    for p in profiles:
-        all_pids.update(p.single_token.keys())
+    """Rank by excess unseen-answer rate across families, floored at zero.
 
-    scores: list[tuple[str, float]] = []
-    for pid in sorted(all_pids):
-        pair_jsds: list[float] = []
-        for i in range(len(profiles)):
-            for j in range(i + 1, len(profiles)):
-                d1 = profiles[i].single_token.get(pid)
-                d2 = profiles[j].single_token.get(pid)
-                if d1 and d2 and d1.counts and d2.counts:
-                    pair_jsds.append(jensen_shannon_divergence(d1.counts, d2.counts))
-        if pair_jsds:
-            scores.append((pid, round(float(np.mean(pair_jsds)), 4)))
+    The previous raw JSD also rewarded disjoint samples of random answers.
+    This diagnostic never sets the panel of a real verification.
+    """
+    simulated = all(p.source == "demo" or p.provider == "mock" for p in profiles)
+    scores, _, _ = _quality_cohort(profiles, simulated=simulated, builtins_only=False)
+    return [(row.probe_id, round(max(0.0, row.gap), 4)) for row in scores]
 
-    scores.sort(key=lambda x: x[1], reverse=True)
-    return scores
+
+def probe_quality_report(profiles: list[FingerprintProfile]) -> dict[str, Any]:
+    """Return only built-in labels and aggregate statistics for local display."""
+    scores, families, models = _quality_cohort(profiles, simulated=False, builtins_only=True)
+    return {
+        "context_size": CONTEXT_SIZE,
+        "total_profiles": len(profiles),
+        "families": families,
+        "models": models,
+        "probes": [
+            {
+                "probe_id": row.probe_id,
+                "label_zh": PROBE_BY_ID[row.probe_id].label_zh,
+                "label_en": PROBE_BY_ID[row.probe_id].label_en,
+                "families": row.families,
+                "models": row.models,
+                "same_unseen": round(row.same_unseen, 6),
+                "other_unseen": round(row.other_unseen, 6),
+                "gap": round(row.gap, 6),
+            }
+            for row in scores
+        ],
+    }

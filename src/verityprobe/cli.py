@@ -27,6 +27,7 @@ from verityprobe.report import (
     short_answer_evidence,
     similarity_text,
 )
+from verityprobe.stats import probe_quality_report
 
 app = typer.Typer(
     name="verityprobe",
@@ -332,6 +333,38 @@ def identify(
     report = asyncio.run(engine.identify(ep, depth=depth, recheck_siblings=recheck_siblings))
     _render_report(report)
     _save_report_if_requested(report, json_out, None)
+
+
+@app.command("probe-quality")
+def probe_quality(
+    as_json: bool = typer.Option(False, "--json", help="输出不含原始回答的 JSON 统计"),
+) -> None:
+    """从本地指纹估算题目区分力，不发起模型请求。"""
+    report = probe_quality_report(FingerprintRegistry().list_profiles())
+    if as_json:
+        typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+    if not report["probes"]:
+        console.print(
+            "没有可比题目。需要至少两个家族在相同设置下回答同一题，"
+            "每个型号至少 8 条有效回答且有效率不低于 80%。"
+        )
+        return
+    console.print(
+        f"题目区分力 · {report['families']} 个家族，{report['models']} 个型号。"
+        f"以同一型号的 {report['context_size']} 条回答为样本，比较下一条回答未出现过的概率。"
+    )
+    table = Table()
+    table.add_column("题目")
+    for column in ("家族数", "型号数", "同型号", "其他家族", "差值（百分点）"):
+        table.add_column(column, justify="right")
+    for row in report["probes"]:
+        table.add_row(
+            row["label_zh"], str(row["families"]), str(row["models"]),
+            f"{row['same_unseen']:.1%}", f"{row['other_unseen']:.1%}", f"{100 * row['gap']:+.1f}",
+        )
+    console.print(table)
+    console.print("差值越大，这道题越有助于区分库内家族。仅供分析，不能当作检出率，不改变扫描题组。")
 
 
 @app.command("list")

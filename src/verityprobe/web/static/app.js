@@ -2,6 +2,7 @@ const state = {
   lang: "zh",
   presets: [],
   profiles: [],
+  probeQuality: null,
   history: [],
   historyFilter: "all",
   hideDemoHistory: false,
@@ -149,6 +150,7 @@ function applyLang() {
   document.getElementById("langToggle").textContent = state.lang === "zh" ? "EN" : "中文";
   renderProviderDropdowns();
   renderProviderCards();
+  renderProbeQuality();
 }
 
 function switchTab(tabName) {
@@ -240,10 +242,67 @@ async function loadPresets() {
   renderProviderCards();
 }
 
+function renderProbeQuality() {
+  const box = document.getElementById("probeQuality");
+  if (!box) return;
+  const report = state.probeQuality;
+  box.hidden = !report || !report.total_profiles;
+  const body = document.getElementById("probeQualityContent");
+  const title = document.getElementById("probeQualitySummary");
+  if (box.hidden) {
+    box.open = false;
+    body.innerHTML = "";
+    title.textContent = "";
+    return;
+  }
+  const zh = state.lang === "zh";
+  const rows = report.probes;
+  title.textContent = zh
+    ? `题目区分力 · ${rows.length} 道可比题目`
+    : `Probe quality · ${rows.length} comparable prompts`;
+  if (!rows.length) {
+    body.textContent = zh
+      ? "需要至少两个家族在相同设置下回答同一题，每个型号至少 8 条有效回答且有效率不低于 80%。快速档样本不足。"
+      : "A common prompt needs two families with matching settings. Each model needs at least 8 valid answers and 80% coverage. Quick scans are too small.";
+    return;
+  }
+  const intro = zh
+    ? `本次比较涵盖 ${report.families} 个家族、${report.models} 个型号。先取同一型号的 ${report.context_size} 条回答，再估算下一条回答是新答案的概率。差值越大，越有助于区分库内家族。`
+    : `Comparing ${report.models} models across ${report.families} families. Given ${report.context_size} answers from one model, how often would the next answer be new? Larger gaps suggest better separation between enrolled families.`;
+  const note = zh
+    ? "每道题的可比型号可能不同。差值按百分点计算，不代表换模检出率。这里只分析已有指纹，不增加请求或改变题组。"
+    : "Coverage varies by prompt. Gaps are in percentage points and do not measure detection rates. This analysis uses saved data without extra requests or changes to the scan.";
+  const columns = zh
+    ? ["题目", "家族数", "型号数", "同型号", "其他家族", "差值（百分点）"]
+    : ["Prompt", "Families", "Models", "Same model", "Other family", "Gap (pp)"];
+  const percent = value => (100 * value).toFixed(1) + "%";
+  body.innerHTML = `
+    <p class="card-hint">${escapeHtml(intro)}</p>
+    <div class="table-wrap"><table>
+      <thead><tr>${columns.map(c => `<th scope="col">${c}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map(row => {
+        const gap = 100 * row.gap;
+        const width = Math.max(0, Math.min(100, gap));
+        return `<tr>
+          <td>${escapeHtml(zh ? row.label_zh : row.label_en)}</td>
+          <td>${Number(row.families)}</td><td>${Number(row.models)}</td>
+          <td>${percent(row.same_unseen)}</td><td>${percent(row.other_unseen)}</td>
+          <td><div class="quality-gap">
+            <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:${width}%"></div></div>
+            <span>${gap > 0 ? "+" : ""}${gap.toFixed(1)}</span>
+          </div></td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table></div>
+    <p class="card-hint">${escapeHtml(note)}</p>`;
+}
+
 async function loadProfiles() {
   const res = await fetch("/api/profiles");
   const data = await res.json();
   state.profiles = data.profiles || [];
+  state.probeQuality = data.probe_quality || null;
+  renderProbeQuality();
   document.getElementById("enrolledModels").innerHTML = [...new Set(state.profiles.map(p => p.model_id))]
     .map(id => `<option value="${escapeHtml(id)}"></option>`).join("");
   const wrap = document.getElementById("profilesTableWrap");

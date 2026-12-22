@@ -736,6 +736,42 @@ th {
   letter-spacing: 0.03em;
 }
 
+.probe-quality {
+  border-top: 1px solid var(--border);
+  margin-top: 18px;
+  padding-top: 14px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.probe-quality summary {
+  color: var(--text);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.probe-quality[open] summary {
+  margin-bottom: 10px;
+}
+
+.probe-quality table {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.probe-quality :is(td, th):not(:first-child) {
+  text-align: right;
+}
+
+.quality-gap {
+  display: grid;
+  grid-template-columns: minmax(52px, 120px) 5ch;
+  justify-content: end;
+  align-items: center;
+  gap: 12px;
+}
+
 /* Provider cards */
 .provider-grid {
   display: grid;

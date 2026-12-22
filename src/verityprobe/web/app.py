@@ -31,6 +31,7 @@ from verityprobe.probes.single_token import DEPTH_CONFIG
 from verityprobe.providers import UnifiedLLMClient
 from verityprobe.registry import FingerprintRegistry
 from verityprobe.report import report_to_json, report_to_markdown
+from verityprobe.stats import probe_quality_report
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -230,6 +231,7 @@ async def fetch_provider_models(req: ListProviderModelsRequest) -> dict[str, Any
 async def list_profiles() -> dict[str, Any]:
     profiles = _get_registry().list_profiles()
     return {
+        "probe_quality": probe_quality_report(profiles),
         "profiles": [
             {
                 "profile_id": p.profile_id,
