@@ -42,6 +42,7 @@ const I18N = {
     lbl_off_model: "对照模型 ID（可选）",
     lbl_off_key: "官方 API Key（若已保存可留空）",
     lbl_depth: "检测深度",
+    adaptive_hint: "边界结果自动复测（每端最多追加 100 次短答探针，可能产生费用）",
     btn_start_verify: "开始鉴定",
     why_title: "为什么问“你是谁”没用？",
     why_p1: "系统提示词可以改写自我介绍，中转站也能修改响应字段。比较独立基准可以发现异常，但无法证明每次请求的底层身份。",
@@ -94,6 +95,7 @@ const I18N = {
     lbl_off_model: "Reference ID (optional)",
     lbl_off_key: "Official API Key (Optional if saved)",
     lbl_depth: "Scan Depth",
+    adaptive_hint: "Retest borderline results (up to 100 extra probes per endpoint, charges may apply)",
     btn_start_verify: "Start Verification",
     why_title: "Why asking 'Who are you?' fails",
     why_p1: "Prompts and relays can rewrite an identity claim. Independent comparisons can detect drift but cannot prove identity.",
@@ -1010,6 +1012,7 @@ document.addEventListener("DOMContentLoaded", () => {
           official_api_key: document.getElementById("vOffKey").value,
           official_model: document.getElementById("vOffModel").value,
           depth: document.getElementById("vDepth").value,
+          adaptive: mode === "live_ab" && document.getElementById("vAdaptive").checked,
         }),
       });
       const data = await res.json();

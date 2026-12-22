@@ -24,7 +24,7 @@ def similarity_text(report: VerificationReport) -> str:
         "no_reference": "缺少可比基准",
         "preflight_failed": "接口预检失败",
         "sampling_mismatch": "采样或推理设置不可比",
-        "unstable_reference": "基准计数不稳定",
+        "unstable_reference": "基准短答分布不稳定" if report.reference_info.get("unstable_answers") else "基准计数不稳定",
         "service_template": "检测到重复服务状态或模板回复",
         "insufficient_data": "有效短答不足",
         "unavailable": "本次无法判定",

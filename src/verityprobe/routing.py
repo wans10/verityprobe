@@ -1,0 +1,192 @@
+"""Directional short-answer drift. No usage, logits or extra network calls required."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from typing import Any
+
+import numpy as np
+
+from verityprobe.models import FingerprintProfile, SingleTokenDistribution
+from verityprobe.probes.single_token import CONSTRAINED_PROBES, PROBE_BY_ID
+from verityprobe.stats import (
+    compare_single_token_profiles,
+    sampling_settings_differ,
+    select_references,
+)
+
+Answers = dict[str, SingleTokenDistribution]
+FamilyCounts = dict[str, dict[str, Counter[str]]]
+ROUTING_ALPHA = 0.005
+FOLLOWUP_REPEATS = 10
+FOLLOWUP_LIMIT = 10
+
+
+def family_counts(
+    reference: FingerprintProfile, candidates: list[FingerprintProfile]
+) -> FamilyCounts:
+    """Only use independent enrollments. Never choose directions by target rank."""
+    selected = select_references(
+        candidates,
+        probe_pack_version=reference.probe_pack_version,
+        simulated=reference.source == "demo" or reference.provider == "mock",
+    )
+    groups: FamilyCounts = {}
+    for p in selected:
+        if (
+            p.family in ("unknown", reference.family)
+            or p.model_id.strip().casefold() == reference.model_id.strip().casefold()
+            or p.profile_id == reference.profile_id
+            or sampling_settings_differ(p.sampling_settings, reference.sampling_settings)
+        ):
+            continue
+        for pid, d in p.single_token.items():
+            size = sum(d.counts.values())
+            if size >= 3 and size >= 0.6 * max(d.total_trials, size + d.error_count):
+                groups.setdefault(p.family, defaultdict(Counter))[pid].update(d.counts)
+    return groups
+
+
+def routing_test(
+    target: Answers,
+    reference: Answers,
+    groups: FamilyCounts | None = None,
+    *,
+    n_permutations: int = 999,
+    seed: int = 216,
+    exploratory: bool = False,
+) -> dict[str, Any]:
+    """One-sided conditional randomization test, after the common quality gate.
+
+    Under exchangeability the pooled counts and independent family profiles are
+    fixed. The base direction measures excess surprisal on the relay side. Each
+    library direction adds a regularized likelihood contrast for that family.
+    Studentize *including* the observed labeling and compare the maximum across
+    directions on every shuffle. Ties are conservative even for point masses.
+    """
+    if n_permutations < 1:
+        raise ValueError("n_permutations must be positive")
+    shared = [
+        pid
+        for pid in sorted(target.keys() & reference.keys())
+        if min(sum(side[pid].counts.values()) for side in (target, reference)) >= 3
+    ]
+    groups = groups or {}
+    families = sorted(
+        fam
+        for fam, probes in groups.items()
+        if sum(bool(probes.get(k)) for k in shared) >= max(6, len(shared) * 0.6)
+    )
+    scores = np.zeros((n_permutations + 1, 1 + len(families)))
+    rng = np.random.default_rng(seed)
+    for pid in shared:
+        t, r = target[pid].counts, reference[pid].counts
+        keys = sorted(k for k in t.keys() | r.keys() if t.get(k, 0) + r.get(k, 0) > 0)
+        if len(keys) < 2:
+            continue
+        observed = np.array([t.get(k, 0) for k in keys])
+        pool = observed + np.array([r.get(k, 0) for k in keys])
+        n_target = sum(t.values())
+        freq = pool / pool.sum()
+        weights = np.repeat(-np.log(freq)[:, None], scores.shape[1], axis=1)
+        for j, family in enumerate(families, start=1):
+            counts = groups[family].get(pid)
+            if counts and sum(counts.values()) > 0:
+                alt = np.array([counts.get(k, 0) for k in keys]) / sum(counts.values())
+                weights[:, j] += 2 * np.log1p(alt / freq)
+        draws = rng.multivariate_hypergeometric(pool, n_target, size=n_permutations)
+        scores += (np.vstack((observed, draws)) - n_target * freq) @ weights
+
+    std = scores.std(axis=0)
+    if len(shared) < 6 or not np.any(std > 1e-10):
+        return {"available": False, "reason": "insufficient_variation"}
+    z = np.divide(scores - scores.mean(axis=0), std, out=np.zeros_like(scores), where=std > 1e-10)
+    maximum = z.max(axis=1)
+    p = float(np.mean(maximum >= maximum[0] - 1e-10))
+    result = {
+        "available": True,
+        "permutation_p": p,
+        "n_permutations": n_permutations,
+        "seed": seed,
+        "families_compared": len(families),
+        "num_probes": len(shared),
+        "threshold": ROUTING_ALPHA,
+        "suspect": p <= ROUTING_ALPHA,
+    }
+    if exploratory:
+        result["family_direction"] = _explore_direction(scores, families, p)
+    return result
+
+
+def _explore_direction(scores: np.ndarray, families: list[str], p: float) -> str | None:
+    """Offline benchmark only. Missing families can produce false attributions."""
+    direction = None
+    if p <= ROUTING_ALPHA and len(families) >= 2:
+        # Remove the common rarity term. A rising tail alone says nothing
+        # about which (if any) of the enrolled families is a plausible match.
+        contrasts = scores[:, 1:] - scores[:, :1]
+        scales = contrasts.std(axis=0)
+        if np.count_nonzero(scales > 1e-10) >= 2:
+            normalized = np.divide(
+                contrasts - contrasts.mean(axis=0),
+                scales,
+                out=np.zeros_like(contrasts),
+                where=scales > 1e-10,
+            )
+            peaks = normalized.max(axis=1)
+            winner = int(np.argmax(normalized[0]))
+            margin = peaks[0] - np.partition(normalized[0], -2)[-2]
+            if margin >= 1 and np.mean(peaks >= peaks[0] - 1e-10) <= ROUTING_ALPHA:
+                direction = families[winner]
+    return direction
+
+
+def followup_probes(short: dict[str, Any]) -> list[str]:
+    """Choose up to ten prompts for a separate, bounded live replication."""
+    if not short.get("sufficient_data"):
+        return []
+    p = short.get("routing", {}).get("permutation_p")
+    if p is None or not ROUTING_ALPHA < p <= 0.10:
+        return []
+    # The first sample is for selection only. Include a shared format control.
+    ranked = [
+        row["probe_id"]
+        for row in short["per_probe"]
+        if row["probe_id"] in PROBE_BY_ID and min(row["target_trials"], row["ref_trials"]) >= 3
+    ]
+    control = next((k for k in ranked if k in CONSTRAINED_PROBES), None)
+    if not control or len(ranked) < 6:
+        return []
+    return [control, *(k for k in ranked if k != control)][:FOLLOWUP_LIMIT]
+
+
+def within_scan_drift(rounds: dict[str, list[str]]) -> dict[str, Any]:
+    """Compare early and late short answers, without persisting raw responses."""
+    if not rounds or min(map(len, rounds.values())) < 10:
+        return {"available": False}
+
+    def window(first: bool) -> Answers:
+        side = {}
+        for k, answers in rounds.items():
+            n = len(answers) // 2
+            values = answers[:n] if first else answers[-n:]
+            counts = Counter(filter(None, values))
+            side[k] = SingleTokenDistribution(
+                probe_id=k,
+                counts=dict(counts),
+                total_trials=n,
+                error_count=n - sum(counts.values()),
+            )
+        return side
+
+    result = compare_single_token_profiles(window(True), window(False))
+    if not result["sufficient_data"]:
+        return {"available": False}
+    p = result["permutation_p"]
+    return {
+        "available": True,
+        "permutation_p": p,
+        "paired_answers": result["paired_answers"],
+        "excess_jsd": result["excess_jsd"],
+        "suspect": p <= 0.001 and result["excess_jsd"] >= 0.06,
+    }

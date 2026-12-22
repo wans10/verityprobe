@@ -132,6 +132,7 @@ class VerifyJobRequest(BaseModel):
     official_api_key: str = ""
     official_model: str = ""
     depth: ScanDepth = "standard"
+    adaptive: bool = Field(default=False, strict=True)
 
 
 class EnrollJobRequest(BaseModel):
@@ -289,6 +290,8 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
     if not req.target_base_url.strip() or not req.target_model.strip():
         raise HTTPException(status_code=400, detail="请填写中转站地址和模型名称")
 
+    if req.adaptive and req.mode != "live_ab":
+        raise HTTPException(status_code=400, detail="追加复测需要实时对照")
     job_id, _ = _create_job("verify")
 
     async def _worker() -> None:
@@ -318,6 +321,7 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                         target_ep,
                         off_ep,
                         depth=req.depth,
+                        adaptive=req.adaptive,
                         progress_cb=lambda evt: _push_progress(job_id, evt),
                     )
                 else:

@@ -785,7 +785,10 @@ def _distribution_status(st: dict[str, Any]) -> str:
         )
     if p <= 0.005 and excess >= 0.06:
         return "fail"
-    if p <= 0.015 and excess >= 0.04:
+    # Split the short-answer error budget when testing both JSD and direction.
+    # Ranking and old summaries without a directional test retain their cutoff.
+    warn_p = 0.005 if st.get("routing", {}).get("available") else 0.015
+    if p <= warn_p and excess >= 0.04:
         return "warn"
     return "pass"
 
@@ -812,6 +815,18 @@ def fuse_verification_verdict(
     """Fuse all available probe layers + protocol red flags into a final forensic verdict."""
     has_hard = bool(hard_cmp and hard_cmp.get("available"))
     st_status = _distribution_status(st_cmp)
+    routing = st_cmp.get("routing", {})
+    routing_used = (
+        st_status != "skipped" and not sampling_mismatch and routing.get("available")
+        and not st_cmp.get("reference_window", {}).get("suspect")
+    )
+    followup = routing.get("followup", {}) if routing_used else {}
+    followup_failed = bool(followup and not followup.get("available"))
+    routing_alert = bool(routing_used and (
+        routing.get("suspect") or (followup.get("available") and followup.get("suspect"))
+    ))
+    time_alert = not sampling_mismatch and st_cmp.get("within_scan", {}).get("suspect", False)
+    unstable_ref = st_cmp.get("reference_window", {}).get("suspect", False)
     tok_status = _tokenizer_status(tok_cmp)
     has_tail = bool(api_tail_cmp and api_tail_cmp.get("available") and st_status != "skipped")
     raw_weights = {
@@ -845,8 +860,36 @@ def fuse_verification_verdict(
             "warn": ("短答分布有偏移，需复测", "Short answers differ, repeat the test"),
             "pass": ("未检出明显的短答分布差异", "No substantial short-answer drift detected"),
         }[status]
+        if (routing_alert or time_alert or unstable_ref or followup_failed) and status == "pass":
+            status = "warn"
+            description = ("短答分布需复测", "Repeat the short-answer check")
         summary_zh = f"{description[0]}（{st_cmp['num_probes']} 题，{metrics}）。"
         summary_en = f"{description[1]} ({st_cmp['num_probes']} prompts, {metrics})."
+        if routing_used:
+            rp, nf = routing["permutation_p"], routing["families_compared"]
+            sources = f"另参考 {nf} 个家族" if nf else "仅对照指定基准"
+            summary_zh += f" 混合路由筛查 p={rp:.3g}（{sources}）。"
+            summary_en += f" Routing screen p={rp:.3g} ({nf} other reference families)."
+            if followup:
+                count = followup["calls"]
+                if followup.get("available"):
+                    fp = followup["permutation_p"]
+                    summary_zh += f" 独立复测 {count} 次调用，p={fp:.3g}。"
+                    summary_en += f" Fresh batch of {count} calls, p={fp:.3g}."
+                else:
+                    summary_zh += f" 复测 {count} 次调用，证据不足。"
+                    summary_en += f" Follow-up ({count} calls) unusable."
+            if routing_alert:
+                # Same answers, no second vote or independent corroboration.
+                shift = "少见回答增多或偏向其他家族" if nf else "少见回答增多"
+                summary_zh += f" 中转端{shift}，请复测。无法由此确定替换比例。"
+                summary_en += " Unusual short answers warrant a retest. No substitution rate inferred."
+        if time_alert:
+            summary_zh += " 本轮前后半段的中转端短答分布变化明显，建议分时复测。"
+            summary_en += " Relay answers shifted between the first and second halves. Repeat at another time."
+        if unstable_ref:
+            summary_zh += " 官方对照在本轮前后半段出现偏移。"
+            summary_en += " The reference drifted during this scan."
         if status != "pass":
             red_flags.append(summary_zh)
         layers.append(
@@ -1091,6 +1134,16 @@ def fuse_verification_verdict(
         confidence = 0.0
         summary_zh = "两端采用的采样或推理设置不同。请先对齐设置再复测，暂不能区分配置差异和换模。"
         summary_en = "Sampling or reasoning settings differ. Align settings and repeat before attributing any drift."
+    elif unstable_ref:
+        verdict = "INCONCLUSIVE"
+        confidence = 0.0
+        summary_zh = "官方对照短答在本轮前后半段出现明显偏移，请更换时段复测。"
+        summary_en = "Reference answers drifted within this scan. Repeat later."
+    elif followup_failed:
+        verdict = "INCONCLUSIVE"
+        confidence = 0.0
+        summary_zh = "首轮结果接近报警线，追加复测未取得可比较的证据。请核对两端设置和响应后再试。"
+        summary_en = "The initial result was borderline and follow-up data were unusable. Check both endpoints."
     elif strong_short or strong_long or strong_extreme_st or strong_corroborated:
         verdict = "FAKE_SPOOFED"
         confidence = min(99.0, 84.0 + (1.0 - composite_sim) * 20.0)
@@ -1104,7 +1157,7 @@ def fuse_verification_verdict(
             summary_zh = "即使分词计数一致或缺失，短答分布出现极端偏离或已有多层交叉印证异常，疑似同词表换模。请核对版本与采样设置后复测。"
             summary_en = "Extreme short-answer divergence or corroborated multi-layer failure suggests substitution even with matching/missing token counts."
     elif (
-        st_status != "pass" or tok_status in ("warn", "fail") or hard_lc_suspect
+        time_alert or routing_alert or st_status != "pass" or tok_status in ("warn", "fail") or hard_lc_suspect
         or hard_cap_drop or tail_suspect or protocol_dna.mixed_backend_suspect
         or (style_cmp.get("available") and float(style_cmp["similarity"]) < 0.45)
     ):
@@ -1112,6 +1165,9 @@ def fuse_verification_verdict(
         confidence = min(85.0, 58.0 + (1.0 - composite_sim) * 28.0)
         summary_zh = "部分测量与基准有差异。模型版本、采样设置、系统提示词或混合路由都可能导致偏移。"
         summary_en = "Some measurements differ. Check model revision, decoding, system prompts and routing."
+        if routing_alert:
+            summary_zh = "短答出现与混合路由相符的偏移。模型版本、系统提示词和采样设置也会影响结果，建议分时复测。"
+            summary_en = "The drift is compatible with mixed routing. Check revisions, prompts and decoding, then repeat later."
     else:
         verdict = "VERIFIED_GENUINE"
         confidence = min(97.0, 72.0 + composite_sim * 25.0)
@@ -1246,6 +1302,7 @@ def assess_identification(
     matches: list[IdentificationMatch],
     *,
     mixed_backend: bool = False,
+    distribution_shift: bool = False,
     sampling_mismatch: bool = False,
 ) -> IdentificationDecision:
     """Abstain on incomplete, weak, ambiguous, conflicting or mixed observations.
@@ -1277,6 +1334,11 @@ def assess_identification(
         return explain(
             "sampling_mismatch", "采样或推理设置不一致，暂不归因模型身份。",
             "Sampling or reasoning settings differ. No identity attribution.",
+        )
+    if distribution_shift:
+        return explain(
+            "distribution_shift", "本轮短答出现异常偏移，先复测再归因到单一家族。",
+            "Short answers shifted. Retest before attributing a single family.",
         )
     id_families: dict[str, set[str]] = {}
     for m in matches:

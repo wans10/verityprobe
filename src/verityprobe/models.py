@@ -284,11 +284,13 @@ class VerificationReport(BaseModel):
             if self.closest_models[0].sampling_mismatch:
                 return "sampling_mismatch"
         elif self.verdict == "INCONCLUSIVE":
-            if self.reference_info.get("unstable_counts"):
+            if self.reference_info.get("unstable_counts") or self.reference_info.get("unstable_answers"):
                 return "unstable_reference"
             short = next((layer for layer in self.layers if layer.name == "single_token"), None)
             if short and short.details.get("template_suspect"):
                 return "service_template"
+            if short and short.details.get("routing", {}).get("followup", {}).get("available") is False:
+                return "insufficient_data"
             if short and not short.available:
                 return "insufficient_data"
             if self.reference_info.get("sampling_mismatch"):

@@ -181,8 +181,13 @@ def verify(
     depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
     json_out: Path | None = typer.Option(None, "--json-out", help="导出 JSON 报告路径"),
     md_out: Path | None = typer.Option(None, "--md-out", help="导出 Markdown 报告路径"),
+    adaptive: bool = typer.Option(
+        False, "--adaptive", help="仅实时对照，边界结果每端最多追加 100 次短答探针，可能产生费用"
+    ),
 ) -> None:
     """鉴定某个中转站接口的模型真伪。"""
+    if adaptive and not official_provider:
+        raise typer.BadParameter("--adaptive 需要 --official-provider 实时对照")
     target_ep = EndpointConfig(
         base_url=base_url,
         api_key=api_key,
@@ -217,7 +222,9 @@ def verify(
                     model=official_model or model,
                     provider=preset["provider"],
                 )
-                return await engine.verify_live_ab(target_ep, off_ep, depth=depth, progress_cb=cb)
+                return await engine.verify_live_ab(
+                    target_ep, off_ep, depth=depth, progress_cb=cb, adaptive=adaptive
+                )
             return await engine.verify_against_registry(target_ep, claimed_model=official_model or model, depth=depth, progress_cb=cb)
 
     report = asyncio.run(_run())

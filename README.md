@@ -55,6 +55,14 @@ For Claude, set `ANTHROPIC_API_KEY` and use `--official-provider anthropic --off
 
 These totals exclude preflight, model listing, retries and parameter negotiation. Both endpoints may charge for input, output and reasoning. Start with a quick scan. Retest anomalies at other times and lengths with a pinned revision and matched decoding settings before drawing conclusions about a provider.
 
+### Screen for mixed routing
+
+Live A/B and exact-ID registry checks test whether the relay produces more unusual short answers, even when `usage` is missing. Compatible enrollments from other families provide additional directions to test. Standard and deep scans also compare the first and second halves of a scan. These checks reuse the original responses.
+
+For live A/B only, enable the optional retest in the UI or pass `--adaptive` to `verify`. It defaults to off. When the initial scan has no alert and the routing p-value falls in (0.005, 0.10], each endpoint receives ten fresh repeats of up to ten selected prompts. **This may cost up to 100 extra probes per endpoint**, excluding retries and negotiation. Only the new responses enter the confirmation test. Unusable follow-up data give an inconclusive result.
+
+A routing warning warrants a repeat with matched settings. Temperature changes, caching or system prompts can cause drift. The screen cannot identify a substitute or measure its routing share. Quick scans missed most partial replacements in the simulation. See the [offline experiments](benchmarks/README.md#混合路由筛查).
+
 ### Build a library
 
 Use direct provider keys for enrollment. Set each model variable to an ID available to your account. The Web UI can query the provider's catalog.

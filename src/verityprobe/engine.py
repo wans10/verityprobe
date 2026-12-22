@@ -47,6 +47,14 @@ from verityprobe.probes.tokenizer import (
 )
 from verityprobe.providers import MOCK_PERSONAS, MockLLMBackend, UnifiedLLMClient
 from verityprobe.registry import FingerprintRegistry
+from verityprobe.routing import (
+    FOLLOWUP_LIMIT,
+    FOLLOWUP_REPEATS,
+    family_counts,
+    followup_probes,
+    routing_test,
+    within_scan_drift,
+)
 from verityprobe.stats import (
     assess_identification,
     compare_hard_probe_profiles,
@@ -96,13 +104,33 @@ def _sanitize_report(
     return VerificationReport.model_validate(sanitize_payload(report.model_dump(), extra_secrets=extra))
 
 
+def _defer_attribution(short: dict[str, Any], verdict: str) -> bool:
+    """Avoid a single-family claim while a mixed-routing warning is unresolved."""
+    if short.get("within_scan", {}).get("suspect") or short.get("reference_window", {}).get("suspect"):
+        return True
+    route = short.get("routing", {})
+    if route.get("followup") and not route["followup"].get("available"):
+        return True
+    return verdict == "SUSPICIOUS_MODIFIED" and bool(
+        route.get("suspect") or route.get("followup", {}).get("suspect")
+    )
+
+
 def _compare_layers(
-    target: FingerprintProfile, reference: FingerprintProfile
+    target: FingerprintProfile, reference: FingerprintProfile,
+    candidates: list[FingerprintProfile],
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Apply the same measurements and sample requirements in every verification mode."""
     short = compare_single_token_profiles(target.single_token, reference.single_token)
     if target.protocol_dna.constant_template_suspect or reference.protocol_dna.constant_template_suspect:
         short.update(sufficient_data=False, template_suspect=True)
+    if (
+        short["sufficient_data"] and not _sampling_differs(target, reference)
+        and not reference.protocol_dna.mixed_backend_suspect
+    ):
+        short["routing"] = routing_test(
+            target.single_token, reference.single_token, family_counts(reference, candidates)
+        )
     tokenizer = compare_tokenizer_profiles(target.tokenizer, reference.tokenizer)
     style = compare_stylometry_profiles(target.stylometry, reference.stylometry)
     hard = compare_hard_probe_profiles(target.hard_probes, reference.hard_probes)
@@ -139,6 +167,7 @@ class VerityProbeEngine:
         progress_offset: int = 0,
         progress_total_override: int | None = None,
         tokenizer_only: bool = False,
+        followup_ids: list[str] | None = None,
     ) -> tuple[FingerprintProfile, dict[str, Any]]:
         """Collect short answers, usage, style and task results without querying identity."""
         t_start = time.perf_counter()
@@ -147,7 +176,14 @@ class VerityProbeEngine:
         beh_probes = BEHAVIORAL_PROBES
         hard_probes = get_hard_probes_for_depth(depth)
 
+        if followup_ids is not None:
+            st_probes = [PROBE_BY_ID[pid] for pid in followup_ids]
+            trials_per_probe = FOLLOWUP_REPEATS
+            tok_ids, beh_probes, hard_probes = [], [], []
+
         local_total = len(st_probes) * trials_per_probe + (1 + len(tok_ids)) + len(beh_probes) + len(hard_probes)
+        if followup_ids is not None:
+            local_total = len(st_probes) * trials_per_probe
         overall_total = progress_total_override or (1 + len(tok_ids) if tokenizer_only else local_total)
         done_count = progress_offset
         if tokenizer_only:
@@ -207,7 +243,7 @@ class VerityProbeEngine:
                 },
             )
 
-        tok_tasks = [_run_tok("__baseline__", BASELINE_PROMPT)] + [
+        tok_tasks = [] if followup_ids is not None else [_run_tok("__baseline__", BASELINE_PROMPT)] + [
             _run_tok(pid, build_tokenizer_prompt(pid)) for pid in tok_ids
         ]
         await asyncio.gather(*tok_tasks)
@@ -318,6 +354,7 @@ class VerityProbeEngine:
         st_counts: dict[str, dict[str, int]] = {p.probe_id: {} for p in st_probes}
         st_errors: dict[str, int] = {p.probe_id: 0 for p in st_probes}
         st_prompt_tokens: dict[str, set[int]] = {p.probe_id: set() for p in st_probes}
+        rounds: dict[str, list[str]] = {p.probe_id: [] for p in st_probes}
         st_raw_records: list[tuple[str, str, str]] = []  # (probe_id, raw_key, normalized_ans)
 
         async def _run_st(probe_id: str, prompt: str) -> None:
@@ -331,6 +368,7 @@ class VerityProbeEngine:
                     probe_kind="single_token",
                 )
             _record(resp)
+            ans = ""
             if resp.raw_error:
                 st_errors[probe_id] += 1
             else:
@@ -345,6 +383,7 @@ class VerityProbeEngine:
                     st_errors[probe_id] += 1
                     if raw_key:
                         st_raw_records.append((probe_id, raw_key, ""))
+            rounds[probe_id].append(ans)
             _emit(
                 progress_cb,
                 {
@@ -467,6 +506,8 @@ class VerityProbeEngine:
             "completion_tokens": total_completion_tokens,
             "duration_s": round(time.perf_counter() - t_start, 2),
         }
+        if not protocol_dna.constant_template_suspect:
+            stats["within_scan"] = within_scan_drift(rounds)
         return profile, stats
 
     async def enroll_official(
@@ -499,10 +540,11 @@ class VerityProbeEngine:
         quality = compare_single_token_profiles(profile.single_token, profile.single_token, n_permutations=1)
         if (
             not quality["sufficient_data"]
+            or _stats.get("within_scan", {}).get("suspect")
             or profile.protocol_dna.mixed_backend_suspect
             or profile.protocol_dna.constant_template_suspect
         ):
-            raise RuntimeError("参考样本不足、存在固定错误模板或同题计数不稳定，已保留原指纹。请检查限流及模型设置。")
+            raise RuntimeError("参考样本不足、存在固定错误模板、前后分布偏移或同题计数不稳定，已保留原指纹。请检查限流及模型设置。")
         profile.self_jsd_baseline = compute_self_split_half_jsd(profile.single_token)
         profile.notes = notes
         dumped_profile = profile.model_dump_json()
@@ -558,6 +600,7 @@ class VerityProbeEngine:
         official_endpoint: EndpointConfig,
         *,
         depth: ScanDepth = "standard",
+        adaptive: bool = False,
         progress_cb: ProgressCallback | None = None,
     ) -> VerificationReport:
         """Compare a relay to the explicitly selected, independently called reference."""
@@ -565,7 +608,9 @@ class VerityProbeEngine:
         st_probes, trials = get_probes_for_depth(depth)
         hard_probes = get_hard_probes_for_depth(depth)
         per_side_calls = len(st_probes) * trials + 1 + len(TOKENIZER_PAYLOADS) + len(BEHAVIORAL_PROBES) + len(hard_probes)
-        total_calls = per_side_calls * 2
+        # Reserve the optional batch up front so progress never goes backwards.
+        reserve = FOLLOWUP_LIMIT * FOLLOWUP_REPEATS if adaptive else 0
+        total_calls = (per_side_calls + reserve) * 2
 
         _emit(progress_cb, {"stage": "preflight", "done": 0, "total": total_calls, "message": "正在校验官方模型列表并预检双端连通性..."})
         official_models = await self.client.list_models(official_endpoint)
@@ -615,8 +660,58 @@ class VerityProbeEngine:
                 official_models_set=official_models, progress_cb=on_probe,
             ),
         )
-        st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, official_fp)
+        candidates = self.registry.list_profiles()
+        st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(
+            target_fp, official_fp, candidates
+        )
         sampling_mismatch = _sampling_differs(target_fp, official_fp)
+        st_cmp["within_scan"] = t_stats.get("within_scan", {})
+        st_cmp["reference_window"] = o_stats.get("within_scan", {})
+        ids = followup_probes(st_cmp) if adaptive else []
+        if ids and fuse_verification_verdict(
+            st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp,
+            api_tail_cmp=api_tail_cmp, sampling_mismatch=sampling_mismatch,
+        )[0] == "VERIFIED_GENUINE":
+            total_calls = completed + 2 * len(ids) * FOLLOWUP_REPEATS
+            (t2, t_extra), (r2, r_extra) = await asyncio.gather(
+                self.collect_fingerprint(
+                    target_endpoint, depth=depth, label="中转站复测", progress_cb=on_probe,
+                    followup_ids=ids,
+                ),
+                self.collect_fingerprint(
+                    official_endpoint, depth=depth, label="官方复测", progress_cb=on_probe,
+                    followup_ids=ids,
+                ),
+            )
+            for initial, extra in ((t_stats, t_extra), (o_stats, r_extra)):
+                initial["followup_calls"] = extra["total_calls"]
+                for key in ("total_calls", "error_count", "empty_count", "prompt_tokens",
+                            "completion_tokens", "usable_answers", "rejected_answers", "duration_s"):
+                    initial[key] += extra[key]
+                initial["sample_errors"] = (initial["sample_errors"] + extra["sample_errors"])[:3]
+            # Never pool the selected pilot answers with the confirmatory batch.
+            second = compare_single_token_profiles(t2.single_token, r2.single_token, n_permutations=1)
+            followup = {"available": False, "reason": "unusable_batch"}
+            if (
+                second["sufficient_data"]
+                and not t_extra.get("within_scan", {}).get("suspect")
+                and not r_extra.get("within_scan", {}).get("suspect")
+                and not any(side.protocol_dna.constant_template_suspect
+                            or side.protocol_dna.mixed_backend_suspect for side in (t2, r2))
+                and not _sampling_differs(t2, r2)
+                and not _sampling_differs(t2, target_fp)
+                and not _sampling_differs(r2, official_fp)
+            ):
+                followup = routing_test(t2.single_token, r2.single_token, family_counts(r2, candidates))
+            st_cmp["routing"]["followup"] = {
+                **followup, "probe_ids": ids, "paired_answers": second["paired_answers"],
+                "calls": t_extra["total_calls"] + r_extra["total_calls"],
+            }
+        elif adaptive:
+            _emit(progress_cb, {
+                "stage": "single_token", "done": completed, "total": completed,
+                "message": "首轮完成，无需追加复测。",
+            })
         ref_info = {
             "type": "live_official",
             "model_id": official_fp.model_id,
@@ -625,6 +720,7 @@ class VerityProbeEngine:
             "listed_for_account": listed,
             "sampling_mismatch": sampling_mismatch,
             "unstable_counts": official_fp.protocol_dna.mixed_backend_suspect,
+            "unstable_answers": bool(st_cmp["reference_window"].get("suspect")),
         }
         for side, stats in (("target", t_stats), ("official", o_stats)):
             pf_diagnostics[side].update(stats["sampling_settings"])
@@ -662,7 +758,6 @@ class VerityProbeEngine:
             red_flags.append(f"官方对照部分探针失败（{o_stats['error_count']} 次）：{o_stats['sample_errors'][0]}")
 
         # Also attempt Phase 2/3 identification against any enrolled fingerprints in registry
-        candidates = self.registry.list_profiles()
         closest_families, closest_models = rank_candidate_models(target_fp, candidates)
 
         report = VerificationReport(
@@ -680,6 +775,7 @@ class VerityProbeEngine:
             identification=assess_identification(
                 closest_models,
                 mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
+                distribution_shift=_defer_attribution(st_cmp, verdict),
                 sampling_mismatch=sampling_mismatch,
             ) if candidates else None,
             closest_families=closest_families[:5],
@@ -766,6 +862,7 @@ class VerityProbeEngine:
             closest_models,
             mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
             sampling_mismatch=ref_sampling_mismatch,
+            distribution_shift=bool(t_stats.get("within_scan", {}).get("suspect")),
         )
         layers: list[LayerScore] = []
         st_cmp: dict[str, Any] = {}
@@ -783,11 +880,18 @@ class VerityProbeEngine:
                 comp_sim = closest_models[0].composite_similarity
             ref_info["type"] = "identify"
         elif ref is not None:
-            st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, ref)
+            st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, ref, candidates)
+            st_cmp["within_scan"] = t_stats.get("within_scan", {})
             verdict, confidence, comp_sim, layers, red_flags, summary_zh, summary_en = fuse_verification_verdict(
                 st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp,
                 sampling_mismatch=ref_sampling_mismatch,
             )
+            if _defer_attribution(st_cmp, verdict):
+                decision = assess_identification(
+                    closest_models, distribution_shift=True,
+                    mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
+                    sampling_mismatch=ref_sampling_mismatch,
+                )
             ref_info.update({
                 "type": "registry", "profile_id": ref.profile_id, "model_id": ref.model_id,
                 "family": ref.family, "display_name": ref.display_name, "created_at": ref.created_at,
@@ -937,7 +1041,8 @@ class VerityProbeEngine:
         )
         ref_fp = next(p for p in candidates if p.model_id == ref_model_id)
 
-        st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, ref_fp)
+        st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, ref_fp, candidates)
+        st_cmp["within_scan"] = t_stats.get("within_scan", {})
         verdict, confidence, comp_sim, layers, red_flags, summary_zh, summary_en = fuse_verification_verdict(
             st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp
         )
@@ -956,7 +1061,8 @@ class VerityProbeEngine:
             summary_zh=f"[模拟演示] {summary_zh}",
             summary_en=f"[Demo Simulation] {summary_en}",
             identification=assess_identification(
-                closest_models, mixed_backend=target_fp.protocol_dna.mixed_backend_suspect
+                closest_models, mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
+                distribution_shift=_defer_attribution(st_cmp, verdict),
             ) if candidates else None,
             closest_families=closest_families[:5],
             closest_models=closest_models[:5],
