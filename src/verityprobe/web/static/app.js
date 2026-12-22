@@ -42,6 +42,7 @@ const I18N = {
     lbl_off_model: "对照模型 ID（可选）",
     lbl_off_key: "官方 API Key（若已保存可留空）",
     lbl_depth: "检测深度",
+    burst_hint: "实验性短时集中检查（寻找集中出现的少见回答，不增加请求，缓存可能导致误报）",
     enrollment_hint: "实验性历史指纹加权（使用已录入的同型号指纹，不增加请求，可能增加误报）",
     adaptive_hint: "边界结果自动复测（每端最多追加 100 次短答探针，可能产生费用）",
     btn_start_verify: "开始鉴定",
@@ -96,6 +97,7 @@ const I18N = {
     lbl_off_model: "Reference ID (optional)",
     lbl_off_key: "Official API Key (Optional if saved)",
     lbl_depth: "Scan Depth",
+    burst_hint: "Experimental check for clusters of rare answers (no extra requests, caching can cause false alarms)",
     enrollment_hint: "Experimental weighting from a matching enrollment (no extra requests, may increase false alarms)",
     adaptive_hint: "Retest borderline results (up to 100 extra probes per endpoint, charges may apply)",
     btn_start_verify: "Start Verification",
@@ -964,12 +966,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const depth = document.getElementById("vDepth");
   const enrollment = document.getElementById("vEnrollment");
-  const syncEnrollment = () => {
-    enrollment.disabled = depth.value === "quick";
+  const burst = document.getElementById("vBurst");
+  const syncDepthOptions = () => {
+    enrollment.disabled = burst.disabled = depth.value === "quick";
     document.getElementById("vEnrollmentOption").classList.toggle("hidden", enrollment.disabled);
+    document.getElementById("vBurstOption").classList.toggle("hidden", burst.disabled);
   };
-  depth.addEventListener("change", syncEnrollment);
-  syncEnrollment();
+  depth.addEventListener("change", syncDepthOptions);
+  syncDepthOptions();
 
   // Demo buttons
   document.querySelectorAll("[data-demo]").forEach((btn) => {
@@ -1023,6 +1027,7 @@ document.addEventListener("DOMContentLoaded", () => {
           official_api_key: document.getElementById("vOffKey").value,
           official_model: document.getElementById("vOffModel").value,
           depth: document.getElementById("vDepth").value,
+          check_bursts: mode === "live_ab" && !burst.disabled && burst.checked,
           use_enrollment: mode === "live_ab" && !enrollment.disabled && enrollment.checked,
           adaptive: mode === "live_ab" && document.getElementById("vAdaptive").checked,
         }),

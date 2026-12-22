@@ -819,9 +819,14 @@ def fuse_verification_verdict(
     has_hard = bool(hard_cmp and hard_cmp.get("available"))
     st_status = _distribution_status(st_cmp)
     routing = st_cmp.get("routing", {})
+    burst = st_cmp.get("burst", {})
+    burst_used = burst.get("available") and not sampling_mismatch and st_status != "skipped"
+    burst_alert = bool(burst_used and burst["target"]["suspect"])
+    reference_burst = bool(burst_used and burst["reference"]["suspect"])
+    unstable_ref = reference_burst or st_cmp.get("reference_window", {}).get("suspect", False)
     routing_used = (
         st_status != "skipped" and not sampling_mismatch and routing.get("available")
-        and not st_cmp.get("reference_window", {}).get("suspect")
+        and not unstable_ref
     )
     followup = routing.get("followup", {}) if routing_used else {}
     followup_failed = bool(followup and not followup.get("available"))
@@ -831,7 +836,6 @@ def fuse_verification_verdict(
         or (followup.get("available") and followup.get("suspect"))
     ))
     time_alert = not sampling_mismatch and st_cmp.get("within_scan", {}).get("suspect", False)
-    unstable_ref = st_cmp.get("reference_window", {}).get("suspect", False)
     tok_status = _tokenizer_status(tok_cmp)
     has_tail = bool(api_tail_cmp and api_tail_cmp.get("available") and st_status != "skipped")
     raw_weights = {
@@ -865,7 +869,7 @@ def fuse_verification_verdict(
             "warn": ("短答分布有偏移，需复测", "Short answers differ, repeat the test"),
             "pass": ("未检出明显的短答分布差异", "No substantial short-answer drift detected"),
         }[status]
-        if (routing_alert or time_alert or unstable_ref or followup_failed) and status == "pass":
+        if (routing_alert or time_alert or burst_alert or unstable_ref or followup_failed) and status == "pass":
             status = "warn"
             description = ("短答分布需复测", "Repeat the short-answer check")
         summary_zh = f"{description[0]}（{st_cmp['num_probes']} 题，{metrics}）。"
@@ -928,7 +932,29 @@ def fuse_verification_verdict(
         if time_alert:
             summary_zh += " 本轮前后半段的中转端短答分布变化明显，建议分时复测。"
             summary_en += " Relay answers shifted between the first and second halves. Repeat at another time."
-        if unstable_ref:
+        if burst_used:
+            tp = burst["target"]["permutation_p"]
+            rp = burst["reference"]["permutation_p"]
+            cutoff = burst["threshold"]
+            summary_zh += f" 短时集中检查（中转端 p={tp:.3g}，官方对照 p={rp:.3g}，报警线 {cutoff:.3g}）。"
+            summary_en += f" Burst screen (relay p={tp:.3g}, reference p={rp:.3g}, cutoff {cutoff:.3g})."
+            if burst_alert or reference_burst:
+                peak = burst["reference" if reference_burst else "target"]
+                zh, en = ("官方对照", "Reference") if reference_burst else ("中转端", "Relay")
+                lo, hi = peak["first_slot"], peak["last_slot"]
+                summary_zh += (
+                    f" {zh}的少见回答集中在计划中的第 {lo}–{hi} 次短答请求。"
+                    "并发请求的实际处理顺序可能不同，无法据此推算换模次数或时间。"
+                )
+                summary_en += (
+                    f" {en} rare answers clustered in scheduled short-answer slots {lo}–{hi}. "
+                    "Concurrent requests may run out of order. The window cannot establish "
+                    "the number or timing of substitutions."
+                )
+        elif burst:
+            summary_zh += " 短时集中检查缺少可比数据，已跳过。"
+            summary_en += " Insufficient comparable data for burst screening."
+        if st_cmp.get("reference_window", {}).get("suspect"):
             summary_zh += " 官方对照在本轮前后半段出现偏移。"
             summary_en += " The reference drifted during this scan."
         if status != "pass":
@@ -1180,6 +1206,9 @@ def fuse_verification_verdict(
         confidence = 0.0
         summary_zh = "官方对照短答在本轮前后半段出现明显偏移，请更换时段复测。"
         summary_en = "Reference answers drifted within this scan. Repeat later."
+        if reference_burst:
+            summary_zh = "官方对照在部分连续短答中集中出现少见回答，无法可靠核验，请分时复测。"
+            summary_en = "Rare reference answers clustered within the scan. Inconclusive. Repeat later."
     elif followup_failed:
         verdict = "INCONCLUSIVE"
         confidence = 0.0
@@ -1199,7 +1228,7 @@ def fuse_verification_verdict(
             summary_zh = "即使分词计数一致或缺失，短答分布出现极端偏离或已有多层交叉印证异常，疑似同词表换模。请核对版本与采样设置后复测。"
             summary_en = "Extreme short-answer divergence or corroborated multi-layer failure suggests substitution even with matching/missing token counts."
     elif (
-        time_alert or routing_alert or st_status != "pass" or tok_status in ("warn", "fail") or hard_lc_suspect
+        time_alert or burst_alert or routing_alert or st_status != "pass" or tok_status in ("warn", "fail") or hard_lc_suspect
         or hard_cap_drop or tail_suspect or protocol_dna.mixed_backend_suspect
         or (style_cmp.get("available") and float(style_cmp["similarity"]) < 0.45)
     ):
@@ -1207,7 +1236,10 @@ def fuse_verification_verdict(
         confidence = min(85.0, 58.0 + (1.0 - composite_sim) * 28.0)
         summary_zh = "部分测量与基准有差异。模型版本、采样设置、系统提示词或混合路由都可能导致偏移。"
         summary_en = "Some measurements differ. Check model revision, decoding, system prompts and routing."
-        if supplement.get("suspect") and not routing.get("suspect"):
+        if burst_alert:
+            summary_zh = "中转端少见回答集中出现。缓存、临时配置变化或短时分流都可能导致这种现象，建议分时复测。"
+            summary_en = "Rare relay answers clustered within the scan. Check caching, settings and temporary routing changes. Repeat later."
+        elif supplement.get("suspect") and not routing.get("suspect"):
             summary_zh = "补充检查发现中转端的少见回答偏多。可能存在分流，也可能与模型版本、提示词或采样设置有关，建议分时复测。"
             summary_en = "The supplemental check found excess rare answers. Check versions, prompts and sampling settings, then repeat at a different time."
         elif routing_alert:

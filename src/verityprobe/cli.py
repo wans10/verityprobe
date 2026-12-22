@@ -184,11 +184,16 @@ def verify(
     adaptive: bool = typer.Option(
         False, "--adaptive", help="仅实时对照，边界结果每端最多追加 100 次短答探针，可能产生费用"
     ),
+    check_bursts: bool = typer.Option(
+        False, "--check-bursts", help="实验性短时集中检查，仅标准或深度实时对照，不增加请求，缓存可能导致误报"
+    ),
     use_enrollment: bool = typer.Option(
         False, "--use-enrollment", help="实验性历史指纹加权，仅标准或深度实时对照，不增加探针，可能增加误报"
     ),
 ) -> None:
     """鉴定某个中转站接口的模型真伪。"""
+    if check_bursts and (not official_provider or depth == "quick"):
+        raise typer.BadParameter("--check-bursts 需要标准或深度实时对照")
     if use_enrollment and (not official_provider or depth == "quick"):
         raise typer.BadParameter("--use-enrollment 需要标准或深度实时对照")
     if adaptive and not official_provider:
@@ -229,7 +234,7 @@ def verify(
                 )
                 return await engine.verify_live_ab(
                     target_ep, off_ep, depth=depth, progress_cb=cb, adaptive=adaptive,
-                    use_enrollment=use_enrollment,
+                    use_enrollment=use_enrollment, check_bursts=check_bursts,
                 )
             return await engine.verify_against_registry(target_ep, claimed_model=official_model or model, depth=depth, progress_cb=cb)
 

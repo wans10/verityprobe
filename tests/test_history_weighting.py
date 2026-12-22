@@ -295,7 +295,7 @@ def test_supplemental_null_probability_matches_independent_exact_oracle():
         assert result["supplement"]["permutation_p"] == pytest.approx(2**-10, abs=0.0006)
 
 
-def test_web_weighting_only_in_live_standard_and_deep(tmp_path):
+def test_web_weighting_and_bursts_only_in_live_standard_and_deep(tmp_path):
     import shutil
     import subprocess
     from pathlib import Path
@@ -306,6 +306,7 @@ def test_web_weighting_only_in_live_standard_and_deep(tmp_path):
         pytest.skip("Node is needed for the offline UI test")
     html = (Path(STATIC_DIR) / "index.html").read_text()
     assert '<input id="vEnrollment" type="checkbox" />' in html
+    assert '<input id="vBurst" type="checkbox" />' in html
     code = r"""
 const fs=require("node:fs"), vm=require("node:vm"), assert=require("node:assert/strict");
 const elements={}, jobs=[];
@@ -326,22 +327,25 @@ const ctx=vm.createContext({document,fetch:async (url,init)=>{
 }});
 vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
 vm.runInContext("loadProfiles=loadHistory=loadPresets=()=>{}",ctx);
-const depth=element("vDepth"),option=element("vEnrollment");
+const depth=element("vDepth"),option=element("vEnrollment"),burst=element("vBurst");
 depth.value="standard";
 boot();
-async function submit(expected) {
+async function submit(expected,expectedBurst=false) {
   await element("verifyForm").listeners.submit({preventDefault(){}});
   const request=jobs.at(-1);
   assert.equal(request.use_enrollment,expected);
+  assert.equal(request.check_bursts,expectedBurst);
   assert.equal(request.adaptive,false);
 }
 (async()=>{
   await submit(false);
+  burst.checked=true;
+  await submit(false,true);
   option.checked=true;
-  await submit(true);
+  await submit(true,true);
   depth.value="quick"; depth.listeners.change();
-  assert.ok(option.disabled); await submit(false);
-  depth.value="deep"; depth.listeners.change(); await submit(true);
+  assert.ok(option.disabled && burst.disabled); await submit(false);
+  depth.value="deep"; depth.listeners.change(); await submit(true,true);
   mode="registry"; await submit(false);
 })().catch(err=>{ console.error(err);process.exitCode=1; });
 """

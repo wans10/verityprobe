@@ -61,6 +61,10 @@ Live A/B and exact-ID registry checks test whether the relay produces more unusu
 
 **Standard and deep verification also check for excess rare answers** using the existing sample. This check alone can prompt a retest. Quick scans skip it.
 
+**For suspected runs of consecutive substitutions**, use `verify --check-bursts` or the matching checkbox in a standard or deep live A/B scan. This experimental option defaults to off. It looks for clusters of rare answers in the scheduled order of the first batch, without extra requests or prior enrollments. A relay flag alone prompts a retest. A reference flag makes the result inconclusive. Concurrency, caching and configuration changes can affect the result.
+
+In English/Chinese replays with 9 consecutive substitutions among 180 short requests, alerts rose from 47/864 to 135/864. After shuffling those same answers within each prompt, both settings raised 47/864 alerts. **Scattered substitutions remain difficult to detect.** See the [burst and false-alarm comparisons](benchmarks/README.md#短时集中检查).
+
 For live A/B, the experimental `verify --use-enrollment` option and matching checkbox **default to off**. The check places more weight on unexpected answers to prompts that previously elicited consistent replies. The report counts how often each endpoint produced an answer missing from the same prior enrollment for that prompt. Ordinary variation can produce unseen answers, so these counts cannot estimate the routing share.
 
 Use trusted enrollments with matching revisions and sampling settings. Older revisions and caching can increase false alarms. If no compatible profile exists, the scan uses the ordinary rare-answer check. The option does not enroll a model or enable paid follow-up.

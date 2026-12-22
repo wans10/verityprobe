@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from verityprobe.bursts import Rounds, burst_test
 from verityprobe.config import find_secret_value, infer_family_from_model_name, sanitize_payload
 from verityprobe.models import (
     PROBE_PACK_VERSION,
@@ -110,6 +111,9 @@ def _defer_attribution(short: dict[str, Any], verdict: str) -> bool:
     """Avoid a single-family claim while a mixed-routing warning is unresolved."""
     if short.get("within_scan", {}).get("suspect") or short.get("reference_window", {}).get("suspect"):
         return True
+    burst = short.get("burst", {})
+    if burst.get("available") and any(burst[k]["suspect"] for k in ("target", "reference")):
+        return True
     route = short.get("routing", {})
     if route.get("followup") and not route["followup"].get("available"):
         return True
@@ -175,6 +179,7 @@ class VerityProbeEngine:
         progress_total_override: int | None = None,
         tokenizer_only: bool = False,
         followup_ids: list[str] | None = None,
+        ordered_answers: Rounds | None = None,
     ) -> tuple[FingerprintProfile, dict[str, Any]]:
         """Collect short answers, usage, style and task results without querying identity."""
         t_start = time.perf_counter()
@@ -515,6 +520,9 @@ class VerityProbeEngine:
         }
         if not protocol_dna.constant_template_suspect:
             stats["within_scan"] = within_scan_drift(rounds)
+            if ordered_answers is not None:
+                # Separate transient buffer. Never put ordered answers into stats or profiles.
+                ordered_answers.update(rounds)
         return profile, stats
 
     async def enroll_official(
@@ -609,9 +617,12 @@ class VerityProbeEngine:
         depth: ScanDepth = "standard",
         adaptive: bool = False,
         use_enrollment: bool = False,
+        check_bursts: bool = False,
         progress_cb: ProgressCallback | None = None,
     ) -> VerificationReport:
         """Compare a relay to the explicitly selected, independently called reference."""
+        if check_bursts and depth not in ("standard", "deep"):
+            raise ValueError("Burst screening requires standard or deep live A/B")
         t0 = time.perf_counter()
         st_probes, trials = get_probes_for_depth(depth)
         hard_probes = get_hard_probes_for_depth(depth)
@@ -661,13 +672,17 @@ class VerityProbeEngine:
             completed += 1
             _emit(progress_cb, {**event, "done": completed, "total": total_calls})
 
+        target_order: Rounds = {}
+        reference_order: Rounds = {}
         (target_fp, t_stats), (official_fp, o_stats) = await asyncio.gather(
             self.collect_fingerprint(
                 target_endpoint, depth=depth, label="中转站", progress_cb=on_probe,
+                ordered_answers=target_order if check_bursts else None,
             ),
             self.collect_fingerprint(
                 official_endpoint, depth=depth, label="官方对照",
                 official_models_set=official_models, progress_cb=on_probe,
+                ordered_answers=reference_order if check_bursts else None,
             ),
         )
         st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(
@@ -681,6 +696,15 @@ class VerityProbeEngine:
         sampling_mismatch = _sampling_differs(target_fp, official_fp)
         st_cmp["within_scan"] = t_stats.get("within_scan", {})
         st_cmp["reference_window"] = o_stats.get("within_scan", {})
+        if check_bursts:
+            st_cmp["burst"] = (
+                burst_test(target_order, reference_order)
+                if st_cmp.get("sufficient_data") and not sampling_mismatch
+                and not official_fp.protocol_dna.mixed_backend_suspect
+                else {"available": False}
+            )
+            target_order.clear()
+            reference_order.clear()
         ids = followup_probes(st_cmp) if adaptive else []
         if ids and fuse_verification_verdict(
             st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp,
@@ -752,7 +776,10 @@ class VerityProbeEngine:
             "listed_for_account": listed,
             "sampling_mismatch": sampling_mismatch,
             "unstable_counts": official_fp.protocol_dna.mixed_backend_suspect,
-            "unstable_answers": bool(st_cmp["reference_window"].get("suspect")),
+            "unstable_answers": bool(
+                st_cmp["reference_window"].get("suspect")
+                or st_cmp.get("burst", {}).get("reference", {}).get("suspect")
+            ),
         }
         for side, stats in (("target", t_stats), ("official", o_stats)):
             pf_diagnostics[side].update(stats["sampling_settings"])
