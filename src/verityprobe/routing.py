@@ -57,6 +57,18 @@ def family_counts(
     return groups
 
 
+def _usable_history_row(key: str, row: SingleTokenDistribution) -> bool:
+    n = sum(row.counts.values())
+    return (
+        row.probe_id == key
+        and n >= 8
+        and row.error_count >= 0
+        and n + row.error_count <= row.total_trials
+        and 5 * n >= 4 * row.total_trials
+        and all(k.strip() and c > 0 for k, c in row.counts.items())
+    )
+
+
 def historical_answers(
     reference: FingerprintProfile, snapshot: list[FingerprintProfile]
 ) -> Answers:
@@ -98,15 +110,7 @@ def historical_answers(
         valid = {}
         for key in reference.single_token.keys() & item.single_token.keys():
             row = item.single_token[key]
-            n = sum(row.counts.values())
-            if (
-                row.probe_id == key
-                and n >= 8
-                and row.error_count >= 0
-                and n + row.error_count <= row.total_trials
-                and 5 * n >= 4 * row.total_trials
-                and all(k.strip() and c > 0 for k, c in row.counts.items())
-            ):
+            if _usable_history_row(key, row):
                 valid[key] = row
         if len(valid) >= max(6, 0.8 * len(reference.single_token)):
             priority = (
@@ -117,6 +121,47 @@ def historical_answers(
             )
             eligible.append((priority, valid))
     return max(eligible, key=lambda pair: pair[0])[1] if eligible else {}
+
+
+def _history_weights(prior: SingleTokenDistribution, keys: list[str]) -> np.ndarray:
+    """Favor novelty on prompts with repeatable answers in a separate enrollment.
+
+    All coefficients are frozen before permuting either live sample. The
+    smoothed fraction of non-singletons and the concentration of the prior
+    reduce the influence of intrinsically diverse prompts. These heuristics
+    are weights, not estimates of the probability of a model substitution.
+    """
+    counts = prior.counts
+    n = sum(counts.values())
+    singletons = sum(c == 1 for c in counts.values())
+    repeatability = (n - singletons + 1) / (n + 2)
+    concentration = sum((c / n) ** 2 for c in counts.values())
+    scale = repeatability * concentration**0.25
+    seen = np.array([counts.get(k, 0) for k in keys], dtype=float)
+    return scale / (1.0 + 20 * seen)
+
+
+def _history_novelty(
+    target: Answers, reference: Answers, history: Answers, dense: set[str]
+) -> dict[str, int]:
+    """Count occurrences on the same prompts, including constant live answers.
+
+    Compare each side to the same frozen history. This is descriptive only
+    and must not affect the test, its weights or the decision to retest.
+    """
+    prompts = dense & history.keys()
+    result = {"num_probes": len(prompts)}
+    for name, side in (("target", target), ("ref", reference)):
+        total = unseen = 0
+        for pid in prompts:
+            seen = history[pid].counts
+            for token, count in side[pid].counts.items():
+                total += count
+                if token not in seen:
+                    unseen += count
+        result[f"{name}_unseen"] = unseen
+        result[f"{name}_total"] = total
+    return result
 
 
 def _max_direction_p(scores: np.ndarray) -> float | None:
@@ -159,6 +204,15 @@ def routing_test(
         raise ValueError("History requires the supplemental comparison")
     if pilot_reference is not None and supplemental:
         raise ValueError("The supplemental contrast is for the first batch only")
+    if history:
+        # Direct callers can bypass historical_answers. Reject shared data
+        # before filtering malformed rows or counting informative prompts.
+        live_counts = {id(d.counts) for side in (target, reference) for d in side.values()}
+        if any(id(d.counts) in live_counts for d in history.values()):
+            raise ValueError("Historical and current counts must come from separate batches")
+        history = {k: d for k, d in history.items() if k in reference and _usable_history_row(k, d)}
+        if len(history) < max(6, 0.8 * len(reference)):
+            history = None
     if n_permutations < 1:
         raise ValueError("n_permutations must be positive")
     shared = [
@@ -223,12 +277,8 @@ def routing_test(
                 prior = history.get(pid)
                 if prior is None:
                     continue
-                if prior is target[pid] or prior is reference[pid]:
-                    raise ValueError(
-                        "Historical and current counts must come from separate batches"
-                    )
-                counts = np.array([prior.counts.get(k, 0) for k in keys], dtype=float)
-                extra += centered @ (weights / (1.0 + 2 * counts[:, None]))
+                factors = _history_weights(prior, keys)
+                extra += centered @ (weights * factors[:, None])
             else:
                 # Emphasize singletons, downweight high-diversity questions.
                 rare = np.linalg.norm(freq) / np.square(freq)
@@ -260,6 +310,11 @@ def routing_test(
                 "threshold": SUPPLEMENT_ALPHA,
                 "suspect": extra_p <= SUPPLEMENT_ALPHA,
             }
+            if history:
+                result["supplement"].update(
+                    weighting="repeatability",
+                    novelty=_history_novelty(target, reference, history, dense),
+                )
     if exploratory:
         proposal = _explore_direction(scores, families, p)
         result["family_direction"] = None

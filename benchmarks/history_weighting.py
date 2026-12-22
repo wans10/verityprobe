@@ -103,7 +103,7 @@ def mix(primary, alternative, seed, rate):
     return batch
 
 
-def simulations(pairs, start, seeds, rates, depth, library):
+def simulations(pairs, start, seeds, rates, depth, library, history_trials=20):
     probes, n = get_probes_for_depth(depth)
     # A reverse cohort can contain the same claimed model twice (e.g. Kimi).
     # Its two negative controls need independent streams even at zero routing.
@@ -119,14 +119,16 @@ def simulations(pairs, start, seeds, rates, depth, library):
                 return {p.probe_id: draw(model, p.probe_id, tag + label, count) for p in probes}
 
             direct = profile(claimed, family, block(claimed, "direct", n), "direct")
-            prior = profile(claimed, family, block(claimed, "history", 20), "history")
+            prior = profile(claimed, family, block(claimed, "history", history_trials), "history")
             history = historical_answers(direct, [prior])
             groups = {}
             if library:
                 groups = family_counts(
                     direct,
                     [
-                        profile(name, meta["family"], block(name, "history", 20), "history")
+                        profile(
+                            name, meta["family"], block(name, "history", history_trials), "history"
+                        )
                         for name, meta in MOCK_PERSONAS.items()
                     ],
                 )
@@ -168,7 +170,7 @@ def public_blocks(dataset, languages):
     return blocks, labels
 
 
-def public_trials(dataset, languages, pairs, seed, rates, library):
+def public_panel(dataset, languages, seed):
     blocks, labels = public_blocks(dataset, languages)
     # Select one fixed bilingual panel without consulting response availability.
     prompts = sorted(set().union(*(set(rows) for rows in blocks.values())))
@@ -182,6 +184,11 @@ def public_trials(dataset, languages, pairs, seed, rates, library):
     def block(model, offset):
         return {k: blocks[model][k][offset : offset + 10] for k in keys}
 
+    return labels, keys, block
+
+
+def public_trials(dataset, languages, pairs, seed, rates, library):
+    labels, _, block = public_panel(dataset, languages, seed)
     prior = [profile(m, labels[m], block(m, 0), "prior") for m in sorted(labels)]
     for declared, substitute in pairs:
         for model in sorted(m for m, f in labels.items() if f == declared):
@@ -199,10 +206,7 @@ def public_trials(dataset, languages, pairs, seed, rates, library):
                         yield rate, paired(batch, direct.single_token, history, bank)
 
 
-def summarize(rows):
-    totals = defaultdict(Counter)
-    for rate, row in rows:
-        totals[rate].update(row)
+def alert_counts(counts):
     fields = (
         "trials",
         "eligible",
@@ -214,9 +218,14 @@ def summarize(rows):
         "lost",
         "rare_lost",
     )
-    return [
-        dict(rate=rate, **{key: c[key] for key in fields}) for rate, c in sorted(totals.items())
-    ]
+    return {key: counts[key] for key in fields}
+
+
+def summarize(rows):
+    totals = defaultdict(Counter)
+    for rate, row in rows:
+        totals[rate].update(row)
+    return [dict(rate=rate, **alert_counts(c)) for rate, c in sorted(totals.items())]
 
 
 if __name__ == "__main__":
@@ -231,9 +240,17 @@ if __name__ == "__main__":
     parser.add_argument("--rates", type=int, nargs="+", choices=RATES, default=RATES)
     parser.add_argument("--seed", type=int, default=271828)
     parser.add_argument("--seeds", type=int, default=250)
+    parser.add_argument(
+        "--history-trials",
+        type=int,
+        choices=(10, 20),
+        help="Synthetic prior sample size per prompt (default 20, public fixed at 10)",
+    )
     args = parser.parse_args()
     rates = sorted(set(args.rates))
     if args.dataset:
+        if args.history_trials == 20:
+            parser.error("Public records allow only ten history observations per prompt")
         if args.cohort not in PUBLIC_PAIRS or args.depth != "standard":
             parser.error("Public replays support original, cross or other at standard depth")
         rows = public_trials(
@@ -248,6 +265,12 @@ if __name__ == "__main__":
         if args.cohort not in SIM_PAIRS or args.seeds < 1:
             parser.error("Use original, cross or reverse and a positive number of seeds")
         rows = simulations(
-            SIM_PAIRS[args.cohort], args.seed, args.seeds, rates, args.depth, args.library
+            SIM_PAIRS[args.cohort],
+            args.seed,
+            args.seeds,
+            rates,
+            args.depth,
+            args.library,
+            args.history_trials or 20,
         )
     print(json.dumps(summarize(rows), indent=2))

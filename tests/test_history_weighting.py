@@ -346,3 +346,155 @@ async function submit(expected) {
 })().catch(err=>{ console.error(err);process.exitCode=1; });
 """
     subprocess.run(["node", "-e", code, str(STATIC_DIR / "app.js")], cwd=tmp_path, check=True)
+
+
+def test_history_weights_prioritize_repeatable_prompts_and_unseen_answers():
+    from verityprobe.routing import _history_weights
+
+    concentrated = answers(9, 1)["test_0"]
+    dispersed = SingleTokenDistribution(
+        probe_id="test_0", counts={str(i): 1 for i in range(10)}, total_trials=10
+    )
+    unseen, once, common = _history_weights(concentrated, ["new", "b0", "a0"])
+    assert unseen > once > common > 0
+    assert once == pytest.approx(unseen / 21)
+    assert unseen == pytest.approx((10 / 12) * (0.82**0.25))
+    assert 0 < _history_weights(dispersed, ["new"])[0] < unseen
+
+
+@pytest.mark.parametrize(
+    "bad_row",
+    [
+        {"counts": {}},
+        {"counts": {"bad": 0}},
+        {"counts": {"bad": 0, "good": 10}},
+        {"counts": {"bad": -1, "good": 11}},
+        {"counts": {" ": 1, "good": 9}},
+        {"counts": {"x": 7}, "total_trials": 7},
+        {"counts": {"x": 8}, "total_trials": 11},
+        {"probe_id": "wrong"},
+        {"error_count": 1},
+        {"error_count": -1},
+    ],
+)
+def test_invalid_prior_cannot_change_default_result(bad_row):
+    t, r = answers(7, 3), answers(8, 2)
+    expected = routing_test(t, r, supplemental=True)
+    assert expected["supplement"]["method"] == "rare"
+    # Leave 9/12 usable prompts, just under the required 80% coverage.
+    prior = answers()
+    for key in list(prior)[:3]:
+        prior[key] = prior[key].model_copy(update=bad_row)
+    assert not historical_answers(profile("direct"), [profile("old", single_token=prior)])
+    for history in (prior, {}, dict(list(answers().items())[:9])):
+        assert routing_test(t, r, supplemental=True, history=history) == expected
+
+
+def test_copied_rows_with_shared_live_counts_are_not_independent():
+    t, r = answers(), answers()
+    for current in (t, r):
+        prior = answers()
+        prior["test_0"] = current["test_0"].model_copy()
+        with pytest.raises(ValueError, match="separate batches"):
+            routing_test(t, r, supplemental=True, history=prior)
+
+
+def test_history_counts_use_matching_prompts_and_include_repeated_and_constant_answers():
+    t, r, h = answers(7, 3), answers(6, 2), answers(9, 1)
+    for k in t:
+        # The same answer on a different prompt must not affect membership.
+        i = int(k.split("_")[1])
+        h[k].counts = {f"a{i}": 9, f"b{(i + 1) % 12}": 1}
+    t["test_0"].counts = {"constant": 10}
+    r["test_0"].counts = {"constant": 8}
+    del h["test_1"]
+    t["test_2"] = answers(4, 3)["test_2"]
+    report = routing_test(t, r, supplemental=True, history=h)
+    extra = report["supplement"]
+    assert extra["num_probes"] == 9 and extra["weighting"] == "repeatability"
+    assert extra["novelty"] == {
+        "num_probes": 10,
+        "target_unseen": 10 + 9 * 3,
+        "target_total": 100,
+        "ref_unseen": 8 + 9 * 2,
+        "ref_total": 80,
+    }
+    short = compare_single_token_profiles(t, r)
+    short["routing"] = report
+    result = fuse_verification_verdict(short, {}, {}, ProtocolDNA())
+    assert "中转端占 37/100，在官方对照占 26/80" in result[3][0].summary_zh
+    assert "37/100 valid relay answers and 26/80 reference" in result[3][0].summary_en
+    extra.pop("novelty")
+    legacy = fuse_verification_verdict(short, {}, {}, ProtocolDNA())
+    assert result[:3] == legacy[:3]
+    assert "历史指纹未记录" not in legacy[3][0].summary_zh
+
+
+@pytest.fixture
+async def weighted_report(tmp_path):
+    direct = endpoint("official-gpt")
+    registry = FingerprintRegistry(tmp_path / "o", tmp_path / "u")
+    async with UnifiedLLMClient(mock_backend=HiddenUsage(seed=21)) as client:
+        await VerityProbeEngine(registry, client).enroll_official(direct, depth="standard")
+    async with UnifiedLLMClient(mock_backend=HiddenUsage(seed=18)) as client:
+        report = await VerityProbeEngine(registry, client).verify_live_ab(
+            endpoint(ROUTES["mixed"]), direct, use_enrollment=True
+        )
+    assert report.probe_stats["total_calls"] == 406
+    return report
+
+
+def test_history_novelty_in_exports_and_cli(weighted_report, monkeypatch):
+    import io
+
+    from rich.console import Console
+
+    from verityprobe import cli
+
+    report = weighted_report
+    exported = report_to_json(report)
+    details = json.loads(exported)["layers"][0]["details"]
+    counts = details["routing"]["supplement"]["novelty"]
+    assert counts["num_probes"] == 18
+    assert counts["target_total"] == counts["ref_total"] == 180
+    assert all(type(v) is int for v in counts.values())
+    stream = io.StringIO()
+    monkeypatch.setattr(cli, "console", Console(file=stream, width=500, force_terminal=False))
+    cli._render_report(report)
+    for rendered in [stream.getvalue(), report_to_markdown(report), exported]:
+        assert f"中转端占 {counts['target_unseen']}/180" in rendered
+        assert f"官方对照占 {counts['ref_unseen']}/180" in rendered
+        assert "正常波动" in rendered
+
+
+def test_history_novelty_in_both_web_languages(weighted_report):
+    import shutil
+    import subprocess
+
+    from verityprobe.web.app import STATIC_DIR
+
+    if not shutil.which("node"):
+        pytest.skip("Node is needed for the offline UI test")
+    code = r"""
+const fs=require("node:fs"), vm=require("node:vm"), assert=require("node:assert/strict");
+const report=JSON.parse(fs.readFileSync(0,"utf8"));
+const el={classList:{remove(){}},scrollIntoView(){}};
+const document={addEventListener(){},getElementById:()=>el};
+const ctx=vm.createContext({document,report});
+vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
+const n=report.layers[0].details.routing.supplement.novelty;
+for (const lang of ["zh","en"]) {
+  ctx.lang=lang;
+  vm.runInContext("state.lang=lang;renderReport(report,'result')",ctx);
+  const layer=el.innerHTML.split('class="layer-desc">')[1].split("</p>")[0];
+  assert.ok(layer.includes(n.target_unseen+"/"+n.target_total));
+  assert.ok(layer.includes(n.ref_unseen+"/"+n.ref_total));
+  assert.ok(layer.includes(lang==="zh"?"正常波动":"Normal variation"));
+}
+"""
+    subprocess.run(
+        ["node", "-e", code, str(STATIC_DIR / "app.js")],
+        check=True,
+        input=report_to_json(weighted_report),
+        text=True,
+    )

@@ -61,9 +61,11 @@ Live A/B and exact-ID registry checks test whether the relay produces more unusu
 
 **Standard and deep verification also check for excess rare answers** using the existing sample. This check alone can prompt a retest. Quick scans skip it.
 
-For live A/B, the experimental `--use-enrollment` flag or the matching checkbox uses frequencies from a compatible prior enrollment to weight this check. It defaults to off and falls back to ordinary rare-answer screening if there is no match. It never enrolls a model or triggers paid follow-up on its own. Use trusted profiles. Older revisions and caching may increase false alarms.
+For live A/B, the experimental `verify --use-enrollment` option and matching checkbox **default to off**. The check places more weight on unexpected answers to prompts that previously elicited consistent replies. The report counts how often each endpoint produced an answer missing from the same prior enrollment for that prompt. Ordinary variation can produce unseen answers, so these counts cannot estimate the routing share.
 
-In 80 full-flow, standard-depth simulations with usage hidden and 10% random substitution, alerts rose from 7 to 12 by default and to 34 with history weighting. Public-data gains were smaller, with one additional same-label alert on English and Chinese prompts when using history. See the [paired comparisons](benchmarks/README.md#首轮补充检查).
+Use trusted enrollments with matching revisions and sampling settings. Older revisions and caching can increase false alarms. If no compatible profile exists, the scan uses the ordinary rare-answer check. The option does not enroll a model or enable paid follow-up.
+
+At 10% random substitution in 400 standard-depth, full-flow simulations with usage hidden, the default check raised 87 alerts and history weighting raised 174. The weighted check raised only 147 alerts in 864 English/Chinese short-answer replays on public data. Results at 5% varied, and controls also produced false alarms. See the [paired comparisons](benchmarks/README.md#历史加权与低比例分流).
 
 For live A/B only, enable the optional retest in the UI or pass `--adaptive` to `verify`. It defaults to off. When the initial scan has no alert and the routing p-value falls in (0.005, 0.10], each endpoint receives ten fresh repeats of up to ten selected prompts. **This may cost up to 100 extra probes per endpoint**, excluding retries and negotiation. Answers common in the initial direct-provider sample receive lower weights. The confirmation permutation test compares only fresh responses. Unusable follow-up data give an inconclusive result.
 

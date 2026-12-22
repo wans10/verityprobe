@@ -48,9 +48,13 @@ class SimulatedRelay(MockLLMBackend):
         return result
 
 
-async def evaluate(pairs, seeds, rates, history, adaptive):
+async def evaluate(
+    pairs, seeds, rates, history, adaptive, *, seed_start=913500, history_seed=818117
+):
     if seeds < 1:
         raise ValueError("Need a positive seed count")
+    if history and seed_start <= history_seed < seed_start + seeds:
+        raise ValueError("History seed must be separate from live seeds")
     # The same file also drives the old package, which had no weighting option.
     options = {}
     if "use_enrollment" in inspect.signature(VerityProbeEngine.verify_live_ab).parameters:
@@ -63,12 +67,14 @@ async def evaluate(pairs, seeds, rates, history, adaptive):
             direct = EndpointConfig(base_url="mock://direct", model=claimed, provider="mock")
             target = direct.model_copy(update={"base_url": "mock://relay"})
             if history:
-                async with UnifiedLLMClient(mock_backend=MockLLMBackend(seed=818117)) as client:
+                async with UnifiedLLMClient(
+                    mock_backend=MockLLMBackend(seed=history_seed)
+                ) as client:
                     await VerityProbeEngine(registry, client).enroll_official(direct, depth="deep")
             for rate in rates:
                 verdicts = Counter()
                 probes = replaced = 0
-                for seed in range(913500, 913500 + seeds):
+                for seed in range(seed_start, seed_start + seeds):
                     backend = SimulatedRelay(seed, rate, other)
                     async with UnifiedLLMClient(mock_backend=backend) as client:
                         result = await VerityProbeEngine(registry, client).verify_live_ab(
@@ -93,6 +99,8 @@ async def evaluate(pairs, seeds, rates, history, adaptive):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seed", type=int, default=913500)
+    parser.add_argument("--history-seed", type=int, default=818117)
     parser.add_argument("--seeds", type=int, default=20)
     parser.add_argument(
         "--rates", type=int, choices=(0, 5, 10, 25, 100), nargs="+", default=(0, 5, 10, 25)
@@ -103,7 +111,15 @@ if __name__ == "__main__":
     print(
         json.dumps(
             asyncio.run(
-                evaluate(PAIRS + CROSS_PAIRS, args.seeds, args.rates, args.history, args.adaptive)
+                evaluate(
+                    PAIRS + CROSS_PAIRS,
+                    args.seeds,
+                    args.rates,
+                    args.history,
+                    args.adaptive,
+                    seed_start=args.seed,
+                    history_seed=args.history_seed,
+                )
             ),
             indent=2,
         )

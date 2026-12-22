@@ -883,6 +883,19 @@ def fuse_verification_verdict(
                 sp, limit = supplement["permutation_p"], supplement["threshold"]
                 summary_zh += f" {zh}补充检查 {n} 题，p={sp:.3g}，报警线为 {limit:.3g}。"
                 summary_en += f" {en} check on {n} prompts, p={sp:.3g}, cutoff {limit:.3g}."
+                if history and (novelty := supplement.get("novelty")):
+                    prompts = novelty["num_probes"]
+                    relay = f"{novelty['target_unseen']}/{novelty['target_total']}"
+                    direct = f"{novelty['ref_unseen']}/{novelty['ref_total']}"
+                    summary_zh += (
+                        f" 在 {prompts} 道可比题中，历史指纹未记录的回答在中转端占 {relay}，"
+                        f"在官方对照占 {direct}。正常波动也会产生新回答。"
+                    )
+                    summary_en += (
+                        f" Across {prompts} prompts, {relay} valid relay answers and {direct} "
+                        "reference answers were absent from the same prior enrollment for that "
+                        "prompt. Normal variation can also produce new answers."
+                    )
                 if supplement["suspect"]:
                     summary_zh += " 补充检查提示异常，与首轮共用样本。"
                     summary_en += " This flag reuses the initial responses."
