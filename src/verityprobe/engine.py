@@ -884,11 +884,16 @@ class VerityProbeEngine:
         progress_cb: ProgressCallback | None = None,
         candidate_profiles: list[FingerprintProfile] | None = None,
         mode_label: str = "registry",
+        recheck_siblings: bool = False,
     ) -> VerificationReport:
         """Verify against an exact enrolled ID, or run identity attribution alone."""
         claimed = claimed_model or target_endpoint.model
         t0 = time.perf_counter()
         identify_only = mode_label == "identify"
+        if type(recheck_siblings) is not bool or (
+            recheck_siblings and (not identify_only or depth not in ("standard", "deep"))
+        ):
+            raise ValueError("逐题复核仅适用于标准或深度溯源识别")
         candidates = select_references(
             candidate_profiles if candidate_profiles is not None else self.registry.list_profiles(),
             probe_pack_version=PROBE_PACK_VERSION,
@@ -904,6 +909,7 @@ class VerityProbeEngine:
         if ref is None and local_tok is None and len(families) < 2:
             # With no baseline and no alternatives, querying a paid endpoint cannot help.
             decision = IdentificationDecision(
+                recheck_siblings=recheck_siblings,
                 reason="single_family" if families else "empty_registry",
                 summary_zh=(
                     "仅有一个可比较家族，请先补充其他家族的基准指纹。"
@@ -948,6 +954,7 @@ class VerityProbeEngine:
             closest_models,
             mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
             sampling_mismatch=ref_sampling_mismatch,
+            recheck_siblings=recheck_siblings,
             distribution_shift=bool(t_stats.get("within_scan", {}).get("suspect")),
         )
         layers: list[LayerScore] = []
@@ -1047,11 +1054,13 @@ class VerityProbeEngine:
         depth: ScanDepth = "standard",
         progress_cb: ProgressCallback | None = None,
         candidate_profiles: list[FingerprintProfile] | None = None,
+        recheck_siblings: bool = False,
     ) -> VerificationReport:
         """Rank enrolled references and explicitly abstain on ambiguous identity."""
         return await self.verify_against_registry(
             target_endpoint, depth=depth, progress_cb=progress_cb,
             candidate_profiles=candidate_profiles, mode_label="identify",
+            recheck_siblings=recheck_siblings,
         )
 
     async def build_demo_candidates(self, depth: ScanDepth = "standard") -> list[FingerprintProfile]:

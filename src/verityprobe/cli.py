@@ -314,8 +314,14 @@ def identify(
     provider: str = typer.Option("openai_compat", help="协议类型: openai_compat | anthropic | gemini"),
     depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
     json_out: Path | None = typer.Option(None, "--json-out", help="导出 JSON 报告路径"),
+    recheck_siblings: bool = typer.Option(
+        False, "--recheck-siblings",
+        help="实验性逐题复核，仅标准或深度溯源。不增加请求，真实版本缺失时可能增加误认",
+    ),
 ) -> None:
     """与本地参考库比较，返回候选家族及可区分的版本。"""
+    if recheck_siblings and depth == "quick":
+        raise typer.BadParameter("--recheck-siblings 仅适用于标准或深度溯源识别")
     ep = EndpointConfig(
         base_url=base_url,
         api_key=api_key,
@@ -323,7 +329,7 @@ def identify(
         provider=provider,  # type: ignore[arg-type]
     )
     engine = VerityProbeEngine()
-    report = asyncio.run(engine.identify(ep, depth=depth))
+    report = asyncio.run(engine.identify(ep, depth=depth, recheck_siblings=recheck_siblings))
     _render_report(report)
     _save_report_if_requested(report, json_out, None)
 

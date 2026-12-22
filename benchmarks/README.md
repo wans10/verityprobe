@@ -26,7 +26,7 @@ uv run python benchmarks/public_fingerprints.py /path/to/pamela-publish-data.zip
 
 ## 结果
 
-完整库、移除正确 ID、移除整个正确家族的判定规则与旧版对比见[缺少正确型号或家族时的识别表现](open_set.md)。小题组中仍发现家族误认。
+完整库、移除正确 ID、移除整个正确家族的判定规则与旧版对比见[缺少正确型号或家族时的识别表现](open_set.md)。小题组中仍发现家族误认。下表沿用默认判定。[实验性逐题复核](sibling_recheck.md)另列正确版本缺失时的误认、库外标签和新增拆分对照。
 
 | 指标 | 中英 | 阿拉伯语和俄语 |
 |---|---:|---:|

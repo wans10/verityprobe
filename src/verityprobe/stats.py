@@ -1356,6 +1356,7 @@ def sampling_settings_differ(left: dict[str, Any], right: dict[str, Any]) -> boo
 
 # Empirical abstention threshold, not an identity probability.
 ID_MARGIN = 0.30
+ID_RECHECK_MARGIN = 0.20
 FAMILY_OVERLAP = 0.50
 
 
@@ -1396,6 +1397,52 @@ def _comparable_prompts(top: IdentificationMatch, rival: IdentificationMatch) ->
         len(shared) >= max(6, 0.6 * max(len(a), len(b)))
         and sum(min(a[key], b[key]) for key in shared) >= 30
     )
+
+
+def _stable_sibling_contrast(top: IdentificationMatch, rival: IdentificationMatch) -> bool:
+    """Compare raw short-answer distances after removing any one prompt.
+
+    Only a supplement to the normal compatibility, label and sampling checks.
+    The permutation tests use the full panel. We do not run another test or
+    treat the overlapping subsets as independent observations.
+    """
+    a, b = top.paired_by_probe, rival.paired_by_probe
+    if (
+        not a or not b or a.keys() != b.keys() or len(a) < 18
+        or top.answer_overlap is None or top.answer_overlap < 0.75
+        or top.permutation_p is None or top.permutation_p < 0.75
+        or rival.permutation_p is None or not 0 < rival.permutation_p <= 0.005
+    ):
+        return False
+    pairs = [min(a[k], b[k]) for k in a]
+    if min(pairs) < 6 or sum(pairs) < 150:
+        return False
+
+    def distances(match: IdentificationMatch) -> list[int] | None:
+        values = match.jsd_by_probe
+        if not values or values.keys() != a.keys() or any(
+            not 0 <= v <= 1 for v in values.values()
+        ):
+            return None
+        # Use integer units for ties. Per-prompt and overall means are each
+        # rounded once, so their reported means may differ by one unit.
+        units = [round(values[k] * 10000) for k in a]
+        if abs(sum(units) - len(a) * round(match.jsd_distance * 10000)) > len(a):
+            return None
+        return units
+
+    left, right = distances(top), distances(rival)
+    if left is None or right is None:
+        return False
+    top_sum, rival_sum = sum(left), sum(right)
+    # Require both a twofold difference and an absolute gap of 0.04.
+    # The second condition excludes tiny distances and zero/zero ties.
+    min_gap = 400 * (len(a) - 1)
+    for top_value, rival_value in zip(left, right, strict=True):
+        remaining = top_sum - top_value
+        if rival_sum - rival_value < max(2 * remaining, remaining + min_gap):
+            return False
+    return True
 
 
 def _match_order(match: IdentificationMatch) -> tuple[float, float, str, str]:
@@ -1458,6 +1505,7 @@ def rank_candidate_models(
             paired_answers=st["paired_answers"],
             permutation_p=st["permutation_p"],
             paired_by_probe=paired_by_probe,
+            jsd_by_probe={row["probe_id"]: row["jsd"] for row in st["per_probe"]},
             answer_overlap=_answer_overlap(
                 target_profile.single_token, cand.single_token, paired_by_probe
             ),
@@ -1501,6 +1549,7 @@ def assess_identification(
     mixed_backend: bool = False,
     distribution_shift: bool = False,
     sampling_mismatch: bool = False,
+    recheck_siblings: bool = False,
 ) -> IdentificationDecision:
     """Abstain on incomplete, weak, ambiguous, conflicting or mixed observations.
 
@@ -1508,7 +1557,7 @@ def assess_identification(
     probabilities. A model candidate requires a distinct same-family alternative.
     """
     valid = [m for m in matches if m.sufficient_data]
-    result = IdentificationDecision()
+    result = IdentificationDecision(recheck_siblings=recheck_siblings is True)
 
     def explain(reason: str, zh: str, en: str) -> IdentificationDecision:
         result.reason, result.summary_zh, result.summary_en = reason, zh, en
@@ -1635,6 +1684,22 @@ def assess_identification(
             "ambiguous_model", prefix_zh + "现有证据不足以区分同家族版本。",
             prefix_en + "Insufficient evidence to distinguish versions in this family.",
         )
+    if result.recheck_siblings and ID_RECHECK_MARGIN <= result.model_margin < ID_MARGIN:
+        close = [
+            m for m in valid[1:] if m.family == top.family
+            and round(top.composite_similarity - m.composite_similarity, 4) < ID_MARGIN
+        ]
+        if all(comparable(m) and _stable_sibling_contrast(top, m) for m in close):
+            result.level, result.model_id = "model_candidate", top.model_id
+            return explain(
+                "leave_one_out_candidate",
+                prefix_zh + f"实验性逐题复核给出型号候选。与最近同族版本的分差为 {result.model_margin:.4f}。"
+                f"逐一去掉任意一道题后，短答分布仍更接近 `{top.model_id}`。"
+                "真实版本未入库时容易误认相近版本。",
+                prefix_en + f"Experimental prompt recheck. The closest sibling trails by {result.model_margin:.4f}. "
+                f"Short answers remain closer to `{top.model_id}` after dropping any one prompt. "
+                "A missing revision can be mistaken for a similar one.",
+            )
     if result.model_margin < ID_MARGIN:
         return explain(
             "narrow_model_margin",

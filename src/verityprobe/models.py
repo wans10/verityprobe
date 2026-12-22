@@ -241,6 +241,8 @@ class IdentificationMatch(BaseModel):
     conflicting_model_id: bool = False
     # Prompt IDs and paired counts only. Legacy rankings have no such map.
     paired_by_probe: dict[str, int] | None = Field(default=None, repr=False)
+    # Same four-decimal distances as the comparison report. No answer strings.
+    jsd_by_probe: dict[str, float] | None = Field(default=None, repr=False)
     sufficient_data: bool = False
     compatible: bool = False
     sampling_mismatch: bool = False
@@ -259,6 +261,7 @@ class IdentificationDecision(BaseModel):
     compared_models: int = 0
     family_margin: float | None = None
     model_margin: float | None = None
+    recheck_siblings: bool = False
 
 
 class VerificationReport(BaseModel):

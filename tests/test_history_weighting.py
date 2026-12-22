@@ -309,6 +309,7 @@ def test_web_weighting_and_bursts_only_in_live_standard_and_deep(tmp_path):
     assert '<input id="vFocus" type="checkbox" />' in html
     assert '<input id="vBurst" type="checkbox" />' in html
     assert '<input id="vPool" type="checkbox" disabled />' in html
+    assert '<input id="iRecheck" type="checkbox" autocomplete="off" />' in html
     code = r"""
 const fs=require("node:fs"), vm=require("node:vm"), assert=require("node:assert/strict");
 const elements={}, jobs=[];
@@ -321,7 +322,7 @@ function element(id) {
 const document={getElementById:element,querySelectorAll(){return []},
   querySelector(){return {value:mode};},addEventListener(name,cb){boot=cb;}};
 const ctx=vm.createContext({document,fetch:async (url,init)=>{
-  if(url==="/api/jobs/verify"){
+  if(url==="/api/jobs/verify" || url==="/api/jobs/identify"){
     jobs.push(JSON.parse(init.body));
     throw new Error("offline form check");
   }
@@ -366,6 +367,18 @@ async function submit(expected,expectedBurst=false,expectedPool=false,expectedFo
   assert.ok(focus.disabled);
   pool.checked=true; await submit(true,true,true);
   mode="registry"; await submit(false);
+  const iDepth=element("iDepth"), recheck=element("iRecheck");
+  async function identify(value, expected){
+    iDepth.value=value; iDepth.listeners.change();
+    await element("identifyForm").listeners.submit({preventDefault(){}});
+    assert.equal(jobs.at(-1).recheck_siblings,expected);
+  }
+  await identify("standard",false);
+  recheck.checked=true; await identify("standard",true);
+  await identify("deep",true);
+  await identify("quick",false);
+  assert.ok(recheck.disabled && !recheck.checked);
+  await identify("standard",false);
 })().catch(err=>{ console.error(err);process.exitCode=1; });
 """
     subprocess.run(["node", "-e", code, str(STATIC_DIR / "app.js")], cwd=tmp_path, check=True)

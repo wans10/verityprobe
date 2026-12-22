@@ -154,6 +154,7 @@ class IdentifyJobRequest(BaseModel):
     target_model: str
     target_provider: Literal["openai_compat", "anthropic", "gemini", "mock"] = "openai_compat"
     depth: ScanDepth = "standard"
+    recheck_siblings: bool = Field(default=False, strict=True)
 
 
 class DemoRequest(BaseModel):
@@ -430,6 +431,8 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
     if not req.target_base_url.strip() or not req.target_model.strip():
         raise HTTPException(status_code=400, detail="请填写接口地址与模型参数名")
 
+    if req.recheck_siblings and req.depth == "quick":
+        raise HTTPException(status_code=400, detail="逐题复核仅适用于标准或深度溯源识别")
     job_id, _ = _create_job("identify")
 
     async def _worker() -> None:
@@ -445,6 +448,7 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
                 report = await engine.identify(
                     ep,
                     depth=req.depth,
+                    recheck_siblings=req.recheck_siblings,
                     progress_cb=lambda evt: _push_progress(job_id, evt),
                 )
             with contextlib.suppress(Exception):

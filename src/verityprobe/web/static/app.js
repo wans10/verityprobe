@@ -67,6 +67,7 @@ const I18N = {
     lbl_model_id: "官方模型 ID",
     reg_title: "本地与官方指纹库",
     reg_desc: "导出的指纹用于复核和共享。提交前请检查模型 ID、采集来源和输出片段。",
+    recheck_hint: "实验性逐题复核（不增加请求。真实版本未入库时，可能更容易误认相近版本）",
     identify_title: "候选家族与模型 ID",
     identify_desc: "比较 Qwen、Kimi、GLM、Doubao、DeepSeek 等已录入的家族。需要至少两个家族，同家族有多个版本才能进一步区分 ID。",
   },
@@ -124,6 +125,7 @@ const I18N = {
     lbl_model_id: "Official Model ID",
     reg_title: "Local & Official Fingerprint Registry",
     reg_desc: "Review model IDs, provenance and output excerpts before sharing exported profiles.",
+    recheck_hint: "Experimental prompt recheck (no extra requests, higher risk of a wrong ID if the actual revision is missing)",
     identify_title: "Candidate families and model IDs",
     identify_desc: "Compare at least two enrolled families. Distinguishing model IDs requires multiple versions in the same family.",
   },
@@ -839,7 +841,10 @@ function renderHistoryChart(items) {
 function historyModeLabel(item) {
   const zh = state.lang === "zh";
   if (item.mode === "demo") return zh ? "模拟" : "Demo";
-  if (item.mode === "identify") return zh ? "溯源" : "Attribution";
+  if (item.mode === "identify") {
+    if (item.identification?.recheck_siblings) return zh ? "溯源 · 逐题复核" : "Attribution · Recheck";
+    return zh ? "溯源" : "Attribution";
+  }
   if (item.mode !== "live_ab") return zh ? "指纹库" : "Registry";
   if (item.focused) return zh ? "实时对照 · 集中采样" : "Live A/B · Focused";
   return zh ? "实时对照" : "Live A/B";
@@ -1152,6 +1157,15 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("refreshProfilesBtn").addEventListener("click", loadProfiles);
 
   // Identify form
+  const identifyDepth = document.getElementById("iDepth");
+  const recheck = document.getElementById("iRecheck");
+  const syncRecheck = () => {
+    recheck.disabled = identifyDepth.value === "quick";
+    if (recheck.disabled) recheck.checked = false;
+    document.getElementById("iRecheckOption").classList.toggle("hidden", recheck.disabled);
+  };
+  identifyDepth.addEventListener("change", syncRecheck);
+  syncRecheck();
   document.getElementById("identifyForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = document.getElementById("identifySubmitBtn");
@@ -1168,7 +1182,8 @@ document.addEventListener("DOMContentLoaded", () => {
           target_api_key: document.getElementById("iApiKey").value,
           target_provider: document.getElementById("iProvider").value,
           target_model: targetModel,
-          depth: document.getElementById("iDepth").value,
+          depth: identifyDepth.value,
+          recheck_siblings: identifyDepth.value !== "quick" && recheck.checked,
         }),
       });
       const data = await res.json();
