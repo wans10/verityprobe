@@ -33,28 +33,46 @@ def decisions(target, references):
     return base, recheck
 
 
-def outside_registry(path, languages, *, limited):
-    """Request prefixes outside both development cohorts. Use only the seven primary families as references."""
+def outside_registry(path, languages, *, limited, expanded=False):
+    """Compare hidden labels to the seven primary families, without enrolling them."""
     prefixes = {row["model"].partition("/")[0] for row in records(path)}
-    unseen = dict.fromkeys(prefixes - FAMILIES.keys() - EXTRA_FAMILIES.keys(), "unknown")
-    split = dict(
-        standard_seed=320241 if limited else None, split_seed=501034 if limited else 330501
-    )
-    _, targets, _ = load_samples(path, languages, families=unseen, **split)
-    refs, _, _ = load_samples(path, languages, **split)
+    outside = prefixes - FAMILIES.keys()
+    confirmation = expanded and languages in ("en-zh", "ar-ru")
+    if confirmation:
+        if not limited:
+            raise ValueError("The confirmation split has only a standard panel")
+        split = dict(standard_seed=475901, split_seed=903614)
+    elif expanded:
+        # Include the extra cohort as unknowns. Reverse the small split.
+        split = dict(
+            standard_seed=638150 if limited else None, split_seed=273481 if limited else 971225
+        )
+    else:
+        outside -= EXTRA_FAMILIES.keys()
+        split = dict(
+            standard_seed=320241 if limited else None, split_seed=501034 if limited else 330501
+        )
+    swap = expanded and limited and not confirmation
+    unseen = dict.fromkeys(outside, "unknown")
+    targets = load_samples(path, languages, families=unseen, **split)[0 if swap else 1]
+    refs = load_samples(path, languages, **split)[1 if swap else 0]
     counts = Counter(
         queries=len(targets), comparable=0, family_calls=0, default_ids=0, recheck_ids=0
     )
     calls = []
+    reasons = Counter()
     for target in targets:
         base, extra = decisions(target, refs)
+        reasons[base.reason] += 1
         counts["comparable"] += base.compared_models > 0
         counts["family_calls"] += base.family != "unknown"
         counts["default_ids"] += base.model_id is not None
         counts["recheck_ids"] += extra.model_id is not None
         if base.family != "unknown":
             calls.append(dict(requested=target.model_id, family=base.family, model=extra.model_id))
-    return dict(languages=languages, **split, counts=counts, calls=calls)
+    return dict(
+        languages=languages, **split, swapped=swap, counts=counts, reasons=reasons, calls=calls
+    )
 
 
 def synthetic_profile(name, depth, seed, alternative=None, fraction=0.0):
@@ -122,13 +140,26 @@ if __name__ == "__main__":
     parser.add_argument(
         "--dataset", type=Path, help="Run unseen request labels instead of simulations"
     )
+    parser.add_argument(
+        "--expanded",
+        action="store_true",
+        help="Include all non-primary labels and use the new language splits",
+    )
     args = parser.parse_args()
+    if args.expanded and not args.dataset:
+        parser.error("--expanded requires --dataset")
     if args.dataset:
+        languages = ("en-ar", "zh-ru") if args.expanded else ("en-ru", "ar-zh")
         results = [
-            outside_registry(args.dataset, lang, limited=limited)
-            for lang in ("en-ru", "ar-zh")
+            outside_registry(args.dataset, lang, limited=limited, expanded=args.expanded)
+            for lang in languages
             for limited in (False, True)
         ]
+        if args.expanded:
+            results.extend(
+                outside_registry(args.dataset, lang, limited=True, expanded=True)
+                for lang in ("en-zh", "ar-ru")
+            )
     else:
         results = [simulations(depth) for depth in ("quick", "standard", "deep")]
     print(json.dumps(results, indent=2))

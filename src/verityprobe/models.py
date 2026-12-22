@@ -238,6 +238,10 @@ class IdentificationMatch(BaseModel):
     paired_answers: int = 0
     permutation_p: float | None = None
     answer_overlap: float | None = None
+    # Optional for rankings saved before the open-set checks.
+    valid_rate_gap: float | None = None
+    valid_rate_z: float | None = None
+    trimmed_l2_squared: float | None = None
     conflicting_model_id: bool = False
     # Prompt IDs and paired counts only. Legacy rankings have no such map.
     paired_by_probe: dict[str, int] | None = Field(default=None, repr=False)

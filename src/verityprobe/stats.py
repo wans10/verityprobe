@@ -1378,6 +1378,70 @@ def _answer_overlap(
     return math.fsum(overlaps) / len(overlaps)
 
 
+def _family_evidence(
+    target: dict[str, SingleTokenDistribution],
+    reference: dict[str, SingleTokenDistribution],
+    paired_by_probe: dict[str, int],
+) -> dict[str, float | None]:
+    """Measure unequal response availability and persistent distribution differences."""
+    differences, variances, weights = [], [], []
+    effects = []
+    for key in target.keys() & reference.keys():
+        left, right = target[key], reference[key]
+        a, b = left.counts, right.counts
+        x, y = sum(a.values()), sum(b.values())
+        n = max(left.total_trials, x + left.error_count)
+        m = max(right.total_trials, y + right.error_count)
+        if min(n, m) <= 0:
+            continue
+
+        # Include even unanswered questions. Under a within-question shuffle
+        # of valid/invalid attempts, the valid count is hypergeometric.
+        total = n + m
+        valid = x + y
+        differences.append((x * m - y * n) / total)
+        weights.append(n * m / total)
+        variances.append(n * m * valid * (total - valid) / (total**2 * (total - 1)))
+        if key not in paired_by_probe:
+            continue
+
+        # Estimate squared L2 distance without counting a draw paired with
+        # itself. Negative estimates can occur and must not be clipped.
+        within_a = sum(v * (v - 1) for v in a.values()) / (x * (x - 1))
+        within_b = sum(v * (v - 1) for v in b.values()) / (y * (y - 1))
+        across = sum(a[k] * b[k] for k in a.keys() & b.keys()) / (x * y)
+        effects.append(within_a + within_b - 2 * across)
+
+    difference = abs(math.fsum(differences))
+    variance = math.fsum(variances)
+    # Removing the largest estimated shift gives the smallest leave-one-out mean.
+    trimmed = None
+    if len(effects) > 1:
+        effects.remove(max(effects))
+        trimmed = math.fsum(effects) / len(effects)
+    return {
+        "valid_rate_gap": difference / math.fsum(weights) if weights else None,
+        "valid_rate_z": difference / math.sqrt(variance) if variance else 0.0,
+        "trimmed_l2_squared": trimmed,
+    }
+
+
+def _family_concern(match: IdentificationMatch, margin: float) -> str | None:
+    """Screen the leading reference. These are empirical gates, not probabilities."""
+    if (
+        match.valid_rate_gap is not None and match.valid_rate_gap >= 0.10
+        and match.valid_rate_z is not None and match.valid_rate_z >= 4.0
+    ):
+        return "valid_rate_mismatch"
+    persistent = match.trimmed_l2_squared is not None and match.trimmed_l2_squared >= 0.025
+    if (
+        margin < 0.25 and match.permutation_p is not None and match.permutation_p < 0.05
+        and match.answer_overlap is not None and (match.answer_overlap < 0.65 or persistent)
+    ):
+        return "weak_family_evidence"
+    return None
+
+
 def _comparable_prompts(top: IdentificationMatch, rival: IdentificationMatch) -> bool:
     """Require evidence from common questions, not just two separate totals."""
     a, b = top.paired_by_probe, rival.paired_by_probe
@@ -1506,6 +1570,7 @@ def rank_candidate_models(
             permutation_p=st["permutation_p"],
             paired_by_probe=paired_by_probe,
             jsd_by_probe={row["probe_id"]: row["jsd"] for row in st["per_probe"]},
+            **_family_evidence(target_profile.single_token, cand.single_token, paired_by_probe),
             answer_overlap=_answer_overlap(
                 target_profile.single_token, cand.single_token, paired_by_probe
             ),
@@ -1574,6 +1639,10 @@ def assess_identification(
         or type(m.shared_probes) is not int or type(m.paired_answers) is not int
         or m.shared_probes < 6 or m.paired_answers < max(30, 3 * m.shared_probes)
         or (m.answer_overlap is not None and not 0 <= m.answer_overlap <= 1)
+        or (m.valid_rate_gap is None) != (m.valid_rate_z is None)
+        or (m.valid_rate_gap is not None and not 0 <= m.valid_rate_gap <= 1)
+        or (m.valid_rate_z is not None and (not math.isfinite(m.valid_rate_z) or m.valid_rate_z < 0))
+        or (m.trimmed_l2_squared is not None and not -2 <= m.trimmed_l2_squared <= 2)
         for m in valid
     ):
         return explain(
@@ -1655,6 +1724,58 @@ def assess_identification(
         return explain(
             "ambiguous_family", "多个家族难以区分，暂不指定家族。",
             "Competing families cannot be distinguished with this sample.",
+        )
+
+    concern = _family_concern(top, result.family_margin)
+    if concern:
+        # First look for a distinct, compatible version that independently
+        # meets the family checks. Never replace the leader or promote an ID.
+        for support in valid[1:]:
+            gap = round(support.composite_similarity - other.composite_similarity, 4)
+            if (
+                support.family == top.family and support.compatible
+                and support.composite_similarity >= 0.75 and gap >= 0.08
+                and support.answer_overlap is not None and support.answer_overlap >= FAMILY_OVERLAP
+                and support.valid_rate_gap is not None and support.trimmed_l2_squared is not None
+                and support.permutation_p is not None and 0 < support.permutation_p <= 1
+                and comparable(support) and _comparable_prompts(support, other)
+                and not _family_concern(support, gap)
+            ):
+                result.family, result.level = top.family, "family"
+                label = FAMILY_LABELS[top.family]
+                return explain(
+                    "family_only_support",
+                    f"首位参考的证据不足，另一个同族版本提供了佐证。仅给出家族候选 {label['zh']}。",
+                    f"Another version supports {label['en']} despite weak evidence for the leader. Family only.",
+                )
+        if concern == "valid_rate_mismatch":
+            gap = 100 * top.valid_rate_gap
+            zh = f"共同题的有效回答率相差 {gap:.1f} 个百分点。"
+            en = f"Valid answer rates on shared prompts differ by {gap:.1f} percentage points. "
+            # Missing attempts can be random. Preserve a strong family lead
+            # when the valid answers show no shift, but never assign an ID.
+            if (
+                result.family_margin >= 0.25 and top.permutation_p is not None
+                and 0.05 <= top.permutation_p <= 1.0
+            ):
+                result.family, result.level = top.family, "family"
+                label = FAMILY_LABELS[top.family]
+                return explain(
+                    "family_only_rate_gap",
+                    zh + f"缺答可能影响排名，仅保留家族候选 {label['zh']}。请排查失败原因后复测。",
+                    en + f"Missing answers may bias the ranking. Only the {label['en']} family is suggested. "
+                    "Check failures and retest.",
+                )
+            return explain(
+                concern,
+                zh + "缺答可能影响排名，暂不指定家族或型号。请检查采样失败和拒答后复测。",
+                en + "Missing answers may bias the ranking. Check failures and refusals before retrying. No family or ID assigned.",
+            )
+        return explain(
+            concern,
+            "短答分布出现偏移，首位参考对其他家族的优势有限。目标可能未入库，暂不指定家族或型号。",
+            "Short answers shifted and the lead over other families is limited. "
+            "The target may be absent. No family or ID assigned.",
         )
 
     result.family, result.level = top.family, "family"

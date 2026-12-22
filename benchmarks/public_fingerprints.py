@@ -234,6 +234,7 @@ def evaluate(
                 "without_id_margin": unseen_id.model_margin,
                 "without_family": unseen_family.family,
                 "without_family_id": unseen_family.model_id,
+                "without_family_reason": unseen_family.reason,
             }
         )
         if (idx + 1) % 10 == 0:
@@ -262,7 +263,9 @@ if __name__ == "__main__":
         "dataset", type=Path, help="Local pamela-publish-data.zip or normalized.jsonl"
     )
     parser.add_argument(
-        "--languages", choices=("en-zh", "ar-ru", "en-ru", "ar-zh"), default="en-zh"
+        "--languages",
+        choices=("en-zh", "ar-ru", "en-ru", "ar-zh", "en-ar", "zh-ru"),
+        default="en-zh",
     )
     parser.add_argument("--extra", action="store_true", help="Use the separate four-family cohort")
     parser.add_argument("--swap", action="store_true", help="Exchange reference and query halves")
