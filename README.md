@@ -59,6 +59,8 @@ These totals exclude preflight, model listing, retries and parameter negotiation
 
 Live A/B and exact-ID registry checks test whether the relay produces more unusual short answers, even when `usage` is missing. Compatible enrollments from other families provide additional directions to test. Standard and deep scans also compare the first and second halves of a scan. These checks reuse the original responses.
 
+**If substitution may occur during specific periods**, select spaced sampling in a standard or deep live A/B scan, or pass `--split-delay 60` to `verify`. This option is off by default. Both sides finish their first short-answer batch, wait together, then resume without extra initial probes. The 60-second gap is an example. Spacing produced no additional alerts on independently routed requests in our replay. Insufficient responses in either window or a shifting reference can make the result inconclusive. See [assumptions, false alarms and counterexamples](benchmarks/spaced_sampling.md).
+
 **Standard and deep scans automatically check directional drift and rare answers together** when there is enough data. A joint warning can appear even when neither check flagged on its own. It reuses the same answers and only recommends retesting. Quick scans skip it.
 
 Across 6,720 public short-answer comparisons per rate on new splits without a registry, alerts rose from 324 to 355 at 5% random substitution and from 991 to 1,078 at 10%. **Most comparisons still raised no alert at either rate.** In 4,000 unmodified full-flow simulations, false alerts rose from 46 to 47. See [joint screening, misses and false alerts](benchmarks/joint_screen.md).

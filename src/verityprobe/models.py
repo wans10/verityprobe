@@ -35,7 +35,8 @@ Verdict = Literal[
 ScanDepth = Literal["quick", "standard", "deep"]
 SimilarityStatus = Literal[
     "measured", "no_reference", "preflight_failed", "sampling_mismatch",
-    "unstable_reference", "service_template", "insufficient_data", "insufficient_tasks", "unavailable",
+    "unstable_reference", "service_template", "insufficient_data", "insufficient_tasks",
+    "insufficient_windows", "unavailable",
 ]
 PROBE_PACK_VERSION = "1.0"
 
@@ -336,6 +337,8 @@ class VerificationReport(BaseModel):
                 return "insufficient_data"
             if self.reference_info.get("sampling_mismatch"):
                 return "sampling_mismatch"
+            if short and short.details.get("split", {}).get("sufficient_data") is False:
+                return "insufficient_windows"
             if any(layer.details.get("insufficient_tasks") for layer in self.layers):
                 return "insufficient_tasks"
             return "unavailable"

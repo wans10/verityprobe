@@ -43,6 +43,13 @@ const I18N = {
     lbl_off_model: "对照模型 ID（可选）",
     lbl_off_key: "官方 API Key（若已保存可留空）",
     lbl_depth: "检测深度",
+    split_label: "首轮短答分时采样",
+    split_off: "关闭 · 连续采样",
+    split_30: "分两批 · 间隔 30 秒",
+    split_60: "分两批 · 间隔 1 分钟",
+    split_300: "分两批 · 间隔 5 分钟",
+    split_900: "分两批 · 间隔 15 分钟",
+    split_hint: "适合排查不同时段的变化。两端一起等待，不增加首轮探针。关闭页面不会取消任务。",
     focus_hint: "实验性集中采样（每端 12 题各 15 次，探针总数不变，无需历史指纹，可能漏掉其他题型的差异）",
     burst_hint: "实验性短时集中检查（寻找集中出现的少见回答，不增加请求，缓存可能导致误报）",
     pool_hint: "实验性历史合并检查（仅用独立采集、版本一致的可信指纹，旧数据可能增加误报）",
@@ -101,6 +108,13 @@ const I18N = {
     lbl_off_model: "Reference ID (optional)",
     lbl_off_key: "Official API Key (Optional if saved)",
     lbl_depth: "Scan Depth",
+    split_label: "Space out the initial short answers",
+    split_off: "Off · Continuous sampling",
+    split_30: "Two batches · 30 seconds apart",
+    split_60: "Two batches · 1 minute apart",
+    split_300: "Two batches · 5 minutes apart",
+    split_900: "Two batches · 15 minutes apart",
+    split_hint: "Check for changes over time. Both endpoints pause together with no extra initial probes. Closing this page does not cancel the job.",
     focus_hint: "Experimental focused sampling (12 prompts × 15 per side, same probe count, no enrollment needed, may miss other differences)",
     burst_hint: "Experimental check for clusters of rare answers (no extra requests, caching can cause false alarms)",
     pool_hint: "Experimental pooling with a trusted, independent enrollment of the same revision. Stale data can cause false alarms.",
@@ -811,11 +825,24 @@ function streamJob(jobId, prefix, onDone, subtitleText) {
   box.scrollIntoView({ behavior: "smooth", block: "center" });
 
   const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+  let countdown;
   es.onmessage = async (ev) => {
+    if (countdown != null) clearInterval(countdown);
     const evt = JSON.parse(ev.data);
     if (evt.type === "progress") {
       const ratio = evt.total > 0 ? Math.min(0.99, evt.done / evt.total) : 0.05;
       txt.textContent = evt.message || "处理中...";
+      if (evt.pause_seconds > 0) {
+        const until = performance.now() + Number(evt.pause_seconds) * 1000;
+        const tick = () => {
+          const left = Math.max(0, Math.ceil((until - performance.now()) / 1000));
+          txt.textContent = state.lang === "zh"
+            ? (left ? `第一批短答已完成，约 ${left} 秒后两端继续` : "正在开始第二批短答…")
+            : (left ? `First batch complete. Both endpoints resume in about ${left}s` : "Starting the second batch…");
+        };
+        tick();
+        countdown = setInterval(tick, 1000);
+      }
       setGaugeProgress(prefix, ratio, evt.done || 0, evt.total || 0, evt.stage || "preflight");
     } else if (evt.type === "completed") {
       es.close();
@@ -841,6 +868,7 @@ function streamJob(jobId, prefix, onDone, subtitleText) {
     }
   };
   es.onerror = () => {
+    if (countdown != null) clearInterval(countdown);
     es.close();
     stopStopwatch(prefix);
     box.classList.add("hidden");
@@ -917,13 +945,20 @@ function renderHistoryChart(items) {
 
   const circles = pts
     .map((p) => {
-      const plan = p.it.focused ? (state.lang === "zh" ? " · 集中采样" : " · Focused") : "";
+      const plan = samplingLabel(p.it);
       const tip = `${formatDateTime(p.it.created_at)} | ${p.it.claimed_model}${plan} | ${(p.sim * 100).toFixed(1)}%`;
       return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5" fill="${colorOf(p.it.verdict)}" stroke="#0b1020" stroke-width="1.5"><title>${escapeHtml(tip)}</title></circle>`;
     })
     .join("");
 
   chart.innerHTML = `<svg class="history-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${gridLines}${polyline}${circles}</svg>`;
+}
+
+function samplingLabel(item) {
+  const zh = state.lang === "zh";
+  const focus = item.focused ? (zh ? " · 集中采样" : " · Focused") : "";
+  const delay = Number(item.split_delay);
+  return delay > 0 ? focus + (zh ? ` · 分时 ${delay} 秒` : ` · Spaced ${delay}s`) : focus;
 }
 
 function historyModeLabel(item) {
@@ -934,8 +969,7 @@ function historyModeLabel(item) {
     return zh ? "溯源" : "Attribution";
   }
   if (item.mode !== "live_ab") return zh ? "指纹库" : "Registry";
-  if (item.focused) return zh ? "实时对照 · 集中采样" : "Live A/B · Focused";
-  return zh ? "实时对照" : "Live A/B";
+  return (zh ? "实时对照" : "Live A/B") + samplingLabel(item);
 }
 
 function renderHistoryTable() {
@@ -1078,12 +1112,15 @@ document.addEventListener("DOMContentLoaded", () => {
   const enrollment = document.getElementById("vEnrollment");
   const focused = document.getElementById("vFocus");
   const burst = document.getElementById("vBurst");
+  const split = document.getElementById("vSplitDelay");
   const pool = document.getElementById("vPool");
   const syncDepthOptions = () => {
     focused.disabled = depth.value !== "standard";
     if (focused.disabled) focused.checked = false;
     document.getElementById("vFocusOption").classList.toggle("hidden", focused.disabled);
-    enrollment.disabled = burst.disabled = depth.value === "quick";
+    enrollment.disabled = burst.disabled = split.disabled = depth.value === "quick";
+    if (split.disabled) split.value = "0";
+    document.getElementById("vSplitOption").classList.toggle("hidden", split.disabled);
     pool.disabled = enrollment.disabled || !enrollment.checked;
     if (pool.disabled) pool.checked = false;
     document.getElementById("vPoolOption").classList.toggle("hidden", pool.disabled);
@@ -1148,6 +1185,7 @@ document.addEventListener("DOMContentLoaded", () => {
           depth: document.getElementById("vDepth").value,
           focused: mode === "live_ab" && !focused.disabled && focused.checked,
           check_bursts: mode === "live_ab" && !burst.disabled && burst.checked,
+          split_delay: mode === "live_ab" && !split.disabled ? Number(split.value) : 0,
           pool_history: mode === "live_ab" && enrollment.checked && !pool.disabled && pool.checked,
           use_enrollment: mode === "live_ab" && !enrollment.disabled && enrollment.checked,
           adaptive: mode === "live_ab" && document.getElementById("vAdaptive").checked,

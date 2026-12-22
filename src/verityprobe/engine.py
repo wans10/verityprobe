@@ -6,9 +6,9 @@ import asyncio
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from verityprobe.bursts import Rounds, burst_test
 from verityprobe.config import find_secret_value, infer_family_from_model_name, sanitize_payload
@@ -62,6 +62,7 @@ from verityprobe.routing import (
     routing_test,
     within_scan_drift,
 )
+from verityprobe.schedule import MAX_SPLIT_DELAY, SplitSchedule, reference_guard, window_quality
 from verityprobe.stats import (
     assess_identification,
     compare_hard_probe_profiles,
@@ -77,6 +78,23 @@ from verityprobe.stats import (
 )
 
 ProgressCallback = Callable[[dict[str, Any]], None]
+_T = TypeVar("_T")
+
+
+async def _gather(*jobs: Coroutine[Any, Any, _T]) -> list[_T]:
+    """Drain all siblings before propagating a failed or cancelled probe.
+
+    Plain gather leaves its siblings running on an exception. Apply this at
+    both levels so neither queued probes nor a peer at a barrier outlive a scan.
+    """
+    tasks = [asyncio.create_task(job) for job in jobs]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 def _emit(cb: ProgressCallback | None, event: dict[str, Any]) -> None:
@@ -185,6 +203,7 @@ class VerityProbeEngine:
         tokenizer_only: bool = False,
         followup_ids: list[str] | None = None,
         ordered_answers: Rounds | None = None,
+        schedule: SplitSchedule | None = None,
         focused: bool = False,
     ) -> tuple[FingerprintProfile, dict[str, Any]]:
         """Collect short answers, usage, style and task results without querying identity."""
@@ -266,7 +285,7 @@ class VerityProbeEngine:
         tok_tasks = [] if followup_ids is not None else [_run_tok("__baseline__", BASELINE_PROMPT)] + [
             _run_tok(pid, build_tokenizer_prompt(pid)) for pid in tok_ids
         ]
-        await asyncio.gather(*tok_tasks)
+        await _gather(*tok_tasks)
 
         baseline_pt = tok_prompt_counts.get("__baseline__")
         deltas: dict[str, int] = {}
@@ -312,7 +331,7 @@ class VerityProbeEngine:
             )
 
         beh_tasks = [_run_beh(bp.probe_id, bp.prompt, bp.max_tokens, bp.temperature) for bp in beh_probes]
-        await asyncio.gather(*beh_tasks)
+        await _gather(*beh_tasks)
 
         stylometry_profile = StylometryProfile(
             checks={
@@ -365,7 +384,7 @@ class VerityProbeEngine:
             _run_hard(hp.probe_id, hp.prompt, hp.max_tokens, hp.temperature, hp.is_long_context)
             for hp in hard_probes
         ]
-        await asyncio.gather(*hard_tasks)
+        await _gather(*hard_tasks)
 
         hard_avg = (
             round(sum(r.score for r in hard_results.values()) / len(hard_results), 4)
@@ -428,8 +447,10 @@ class VerityProbeEngine:
 
         # Never have two identical short prompts in flight on one endpoint.
         # A gateway may otherwise coalesce requests, inflating the sample size.
-        for _ in range(trials_per_probe):
-            await asyncio.gather(*(_run_st(p.probe_id, p.prompt) for p in st_probes))
+        for index in range(trials_per_probe):
+            if schedule is not None:
+                await schedule.checkpoint(index, trials_per_probe)
+            await _gather(*(_run_st(p.probe_id, p.prompt) for p in st_probes))
 
         protocol_dna = extract_protocol_dna(
             all_responses,
@@ -541,7 +562,7 @@ class VerityProbeEngine:
             "duration_s": round(time.perf_counter() - t_start, 2),
         }
         if not protocol_dna.constant_template_suspect:
-            stats["within_scan"] = within_scan_drift(rounds)
+            stats["within_scan"] = within_scan_drift(rounds, spaced=schedule is not None)
             if ordered_answers is not None:
                 # Separate transient buffer. Never put ordered answers into stats or profiles.
                 ordered_answers.update(rounds)
@@ -641,10 +662,15 @@ class VerityProbeEngine:
         use_enrollment: bool = False,
         pool_history: bool = False,
         check_bursts: bool = False,
+        split_delay: int = 0,
         focused: bool = False,
         progress_cb: ProgressCallback | None = None,
     ) -> VerificationReport:
         """Compare a relay to the explicitly selected, independently called reference."""
+        if type(split_delay) is not int or not 0 <= split_delay <= MAX_SPLIT_DELAY:
+            raise ValueError(f"split_delay must be an integer from 0 to {MAX_SPLIT_DELAY} seconds")
+        if split_delay and depth not in ("standard", "deep"):
+            raise ValueError("Spaced sampling requires standard or deep live A/B")
         if pool_history and depth not in ("standard", "deep"):
             raise ValueError("History pooling requires standard or deep live A/B")
         if check_bursts and depth not in ("standard", "deep"):
@@ -667,7 +693,7 @@ class VerityProbeEngine:
             if official_models is not None else None
         )
         self.client.configure_alias(target_endpoint, official_endpoint)
-        target_pf, official_pf = await asyncio.gather(
+        target_pf, official_pf = await _gather(
             self.client.preflight(target_endpoint), self.client.preflight(official_endpoint)
         )
         pf_diagnostics = {"target": target_pf, "official": official_pf}
@@ -700,16 +726,26 @@ class VerityProbeEngine:
 
         target_order: Rounds = {}
         reference_order: Rounds = {}
-        (target_fp, t_stats), (official_fp, o_stats) = await asyncio.gather(
-            self.collect_fingerprint(
-                target_endpoint, depth=depth, label="中转站", progress_cb=on_probe,
-                ordered_answers=target_order if check_bursts else None, focused=focused,
-            ),
-            self.collect_fingerprint(
-                official_endpoint, depth=depth, label="官方对照",
-                official_models_set=official_models, progress_cb=on_probe,
-                ordered_answers=reference_order if check_bursts else None, focused=focused,
-            ),
+
+        def notify_pause(seconds: int) -> None:
+            _emit(progress_cb, {
+                "stage": "single_token", "done": completed, "total": total_calls,
+                "pause_seconds": seconds,
+                "message": f"第一批短答已完成，等待 {seconds} 秒后两端同时继续。",
+            })
+
+        schedule = SplitSchedule(split_delay, notify_pause) if split_delay else None
+        keep_order = check_bursts or schedule is not None
+
+        async def collect(endpoint, label, order, models=None):
+            return await self.collect_fingerprint(
+                endpoint, depth=depth, label=label, official_models_set=models, progress_cb=on_probe,
+                ordered_answers=order if keep_order else None, focused=focused, schedule=schedule,
+            )
+
+        (target_fp, t_stats), (official_fp, o_stats) = await _gather(
+            collect(target_endpoint, "中转站", target_order),
+            collect(official_endpoint, "官方对照", reference_order, official_models),
         )
         history = historical_answers(official_fp, candidates) if use_enrollment or pool_history else {}
         st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(
@@ -727,16 +763,26 @@ class VerityProbeEngine:
             }.get(method, "insufficient_data")
         sampling_mismatch = _sampling_differs(target_fp, official_fp)
         st_cmp["within_scan"] = t_stats.get("within_scan", {})
+        if schedule is not None and "within_scan" in o_stats:
+            o_stats["within_scan"] = reference_guard(o_stats["within_scan"])
         st_cmp["reference_window"] = o_stats.get("within_scan", {})
         if check_bursts:
             st_cmp["burst"] = (
-                burst_test(target_order, reference_order)
+                burst_test(target_order, reference_order, spaced=schedule is not None)
                 if st_cmp.get("sufficient_data") and not sampling_mismatch
                 and not official_fp.protocol_dna.mixed_backend_suspect
                 else {"available": False}
             )
-            target_order.clear()
-            reference_order.clear()
+        if schedule is not None:
+            windows = window_quality(target_order, reference_order)
+            st_cmp["split"] = {
+                "delay_seconds": split_delay,
+                "elapsed_seconds": round(schedule.elapsed, 3),
+                "windows": windows,
+                "sufficient_data": len(windows) == 2 and all(w["sufficient_data"] for w in windows),
+            }
+        target_order.clear()
+        reference_order.clear()
         if pool_history and (route := st_cmp.get("routing")):
             if (
                 st_cmp["reference_window"].get("suspect")
@@ -753,7 +799,7 @@ class VerityProbeEngine:
             api_tail_cmp=api_tail_cmp, sampling_mismatch=sampling_mismatch,
         )[0] == "VERIFIED_GENUINE":
             total_calls = completed + 2 * len(ids) * FOLLOWUP_REPEATS
-            (t2, t_extra), (r2, r_extra) = await asyncio.gather(
+            (t2, t_extra), (r2, r_extra) = await _gather(
                 self.collect_fingerprint(
                     target_endpoint, depth=depth, label="中转站复测", progress_cb=on_probe,
                     followup_ids=ids,
@@ -858,7 +904,9 @@ class VerityProbeEngine:
         if o_stats["sample_errors"]:
             red_flags.append(f"官方对照部分探针失败（{o_stats['error_count']} 次）：{o_stats['sample_errors'][0]}")
 
-        # Also attempt Phase 2/3 identification against any enrolled fingerprints in registry
+        # A partly unusable schedule must not publish a single ID or a ranking.
+        if not st_cmp.get("split", {}).get("sufficient_data", True):
+            candidates = []
         closest_families, closest_models = rank_candidate_models(target_fp, candidates)
 
         report = VerificationReport(

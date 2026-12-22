@@ -122,6 +122,17 @@
                   <label for="vOffKey" data-i18n="lbl_off_key">官方 API Key（若已保存可留空）</label>
                   <input id="vOffKey" type="password" placeholder="留空自动使用本机已保存的官Key" autocomplete="off" />
                 </div>
+                <div class="field" id="vSplitOption">
+                  <label for="vSplitDelay" data-i18n="split_label">首轮短答分时采样</label>
+                  <select id="vSplitDelay" aria-describedby="vSplitHint" autocomplete="off">
+                    <option value="0" selected data-i18n="split_off">关闭 · 连续采样</option>
+                    <option value="30" data-i18n="split_30">分两批 · 间隔 30 秒</option>
+                    <option value="60" data-i18n="split_60">分两批 · 间隔 1 分钟</option>
+                    <option value="300" data-i18n="split_300">分两批 · 间隔 5 分钟</option>
+                    <option value="900" data-i18n="split_900">分两批 · 间隔 15 分钟</option>
+                  </select>
+                  <span id="vSplitHint" class="card-hint" data-i18n="split_hint">适合排查不同时段的变化。两端一起等待，不增加首轮探针。关闭页面不会取消任务。</span>
+                </div>
                 <label class="card-hint" id="vFocusOption">
                   <input id="vFocus" type="checkbox" />
                   <span data-i18n="focus_hint">实验性集中采样（每端 12 题各 15 次，探针总数不变，无需历史指纹，可能漏掉其他题型的差异）</span>

@@ -1072,6 +1072,25 @@ def fuse_verification_verdict(
             "Narrower coverage can miss other differences."
         )
 
+    split = st_cmp.get("split")
+    if split:
+        delay = split["delay_seconds"]
+        layers[0].summary_zh += f" 分时采样，两批短答间隔 {delay} 秒。"
+        layers[0].summary_en += f" Spaced sampling with a {delay}s pause between short-answer batches."
+        for i, window in enumerate(split["windows"], 1):
+            pairs, total = window["paired_answers"], window["attempts_per_side"]
+            layers[0].summary_zh += f" 第 {i} 批有效配对 {pairs}/{total}。"
+            layers[0].summary_en += f" Batch {i} had {pairs}/{total} usable pairs."
+            if not window["sufficient_data"]:
+                left, right = window["target_valid_rate"], window["ref_valid_rate"]
+                layers[0].summary_zh += f" 该批目标有效率 {left:.0%}，基准有效率 {right:.0%}。"
+                layers[0].summary_en += f" Valid answers in this batch were {left:.0%} on target and {right:.0%} on reference."
+        if not split["sufficient_data"]:
+            layers[0].summary_zh += " 分批证据不足。"
+            layers[0].summary_en += " Insufficient evidence in at least one batch."
+            if layers[0].status == "pass":
+                layers[0].status = "warn"
+
     # Layer 2: Differential Tokenizer
     if tok_status != "skipped":
         rel_err = float(tok_cmp["rel_l1_error"])
@@ -1349,6 +1368,10 @@ def fuse_verification_verdict(
         elif routing_alert:
             summary_zh = "短答出现与混合路由相符的偏移。模型版本、系统提示词和采样设置也会影响结果，建议分时复测。"
             summary_en = "The drift is compatible with mixed routing. Check revisions, prompts and decoding, then repeat later."
+    elif split and not split["sufficient_data"]:
+        verdict, confidence = "INCONCLUSIVE", 0.0
+        summary_zh = "至少一个时段的有效短答不足，无法比较两个时段。请检查接口状态后复测。"
+        summary_en = "At least one window lacks usable short answers. Check both endpoints before repeating."
     # Insufficient task coverage blocks a clean result. Independent alerts above still apply.
     elif any(layer.details.get("insufficient_tasks") for layer in layers):
         verdict, confidence = "INCONCLUSIVE", 0.0

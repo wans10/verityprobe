@@ -18,8 +18,18 @@ SEED = 877
 ALPHA = 0.0002
 
 
-def _windows(prompts: int, rounds: int) -> tuple[np.ndarray, np.ndarray]:
+def _windows(prompts: int, rounds: int, *, spaced: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Use the same intervals for the observation and for every permutation."""
+    if spaced:
+        # No interval may jump over the pause. Calibrate a single maximum
+        # across both batches, keeping the schedule of each batch intact.
+        cut = rounds // 2
+        first = _windows(prompts, cut)
+        second = _windows(prompts, rounds - cut)
+        return (
+            np.concatenate((first[0], second[0] + cut * prompts)),
+            np.concatenate((first[1], second[1] + cut * prompts)),
+        )
     starts, ends = [], []
     for width in (prompts // 2, prompts, 2 * prompts):
         last = prompts * rounds - width
@@ -36,6 +46,8 @@ def _scan(
     pooled: dict[str, Counter[str]],
     starts: np.ndarray,
     ends: np.ndarray,
+    *,
+    spaced: bool = False,
 ) -> dict[str, Any]:
     """Test time exchangeability separately within each prompt on this side.
 
@@ -49,10 +61,16 @@ def _scan(
     for column, (key, values) in enumerate(series.items()):
         if key not in pooled:
             continue
-        valid = [i for i, answer in enumerate(values) if answer]
-        scores = np.array([1.0 / pooled[key][values[i]] for i in valid])
-        scores -= scores.mean()
-        columns.append((column, valid, scores))
+        # A change between batches is handled by the existing drift test.
+        # Shuffle only within one batch so it cannot look like a local burst.
+        spans = ((0, n // 2), (n // 2, n)) if spaced else ((0, n),)
+        for lo, hi in spans:
+            valid = [i for i in range(lo, hi) if values[i]]
+            if not valid:
+                continue
+            scores = np.array([1.0 / pooled[key][values[i]] for i in valid])
+            scores -= scores.mean()
+            columns.append((column, valid, scores))
 
     # Count the observed arrangement as one draw. Chunk the fixed-size
     # distribution so a deep scan never needs a full permutations x slots array.
@@ -88,7 +106,7 @@ def _scan(
     return result
 
 
-def burst_test(target: Rounds, reference: Rounds) -> dict[str, Any]:
+def burst_test(target: Rounds, reference: Rounds, *, spaced: bool = False) -> dict[str, Any]:
     """Compare aligned schedules. Neither endpoint contributes to the other's order."""
     if not target or target is reference or list(target) != list(reference):
         return {"available": False}
@@ -103,7 +121,7 @@ def burst_test(target: Rounds, reference: Rounds) -> dict[str, Any]:
     if len(pooled) < max(10, 0.8 * len(target)):
         return {"available": False}
 
-    starts, ends = _windows(len(target), n)
+    starts, ends = _windows(len(target), n, spaced=spaced)
     return {
         "available": True,
         "num_probes": len(pooled),
@@ -112,6 +130,6 @@ def burst_test(target: Rounds, reference: Rounds) -> dict[str, Any]:
         "threshold": ALPHA,
         "n_permutations": PERMUTATIONS,
         "seed": SEED,
-        "target": _scan(target, pooled, starts, ends),
-        "reference": _scan(reference, pooled, starts, ends),
+        "target": _scan(target, pooled, starts, ends, spaced=spaced),
+        "reference": _scan(reference, pooled, starts, ends, spaced=spaced),
     }

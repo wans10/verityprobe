@@ -31,6 +31,7 @@ from verityprobe.probes.single_token import DEPTH_CONFIG
 from verityprobe.providers import UnifiedLLMClient
 from verityprobe.registry import FingerprintRegistry
 from verityprobe.report import report_to_json, report_to_markdown
+from verityprobe.schedule import MAX_SPLIT_DELAY
 from verityprobe.stats import probe_quality_report
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -137,6 +138,7 @@ class VerifyJobRequest(BaseModel):
     use_enrollment: bool = Field(default=False, strict=True)
     pool_history: bool = Field(default=False, strict=True)
     check_bursts: bool = Field(default=False, strict=True)
+    split_delay: int = Field(default=0, strict=True, ge=0, le=MAX_SPLIT_DELAY)
     focused: bool = Field(default=False, strict=True)
 
 
@@ -299,6 +301,8 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
 
     if req.focused and (req.mode != "live_ab" or req.depth != "standard"):
         raise HTTPException(status_code=400, detail="集中采样仅适用于标准档实时对照")
+    if req.split_delay and (req.mode != "live_ab" or req.depth == "quick"):
+        raise HTTPException(status_code=400, detail="分时采样需要标准或深度实时对照")
     if req.check_bursts and (req.mode != "live_ab" or req.depth == "quick"):
         raise HTTPException(status_code=400, detail="短时集中检查需要标准或深度实时对照")
     if req.pool_history and (req.mode != "live_ab" or req.depth == "quick"):
@@ -341,6 +345,7 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                         pool_history=req.pool_history,
                         check_bursts=req.check_bursts,
                         focused=req.focused,
+                        split_delay=req.split_delay,
                         progress_cb=lambda evt: _push_progress(job_id, evt),
                     )
                 else:

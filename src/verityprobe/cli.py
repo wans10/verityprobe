@@ -28,6 +28,7 @@ from verityprobe.report import (
     short_answer_evidence,
     similarity_text,
 )
+from verityprobe.schedule import MAX_SPLIT_DELAY
 from verityprobe.stats import probe_quality_report
 
 app = typer.Typer(
@@ -199,6 +200,10 @@ def verify(
     focused: bool = typer.Option(
         False, "--focused", help="实验性集中采样，仅标准实时对照。每端 12 题各 15 次，题型减少，探针总数不变"
     ),
+    split_delay: int = typer.Option(
+        0, "--split-delay", min=0, max=MAX_SPLIT_DELAY,
+        help="分时采样的间隔秒数，0 表示关闭。标准或深度实时对照首轮短答分两批，不增加探针。",
+    ),
     check_bursts: bool = typer.Option(
         False, "--check-bursts", help="实验性短时集中检查，仅标准或深度实时对照，不增加请求，缓存可能导致误报"
     ),
@@ -212,6 +217,8 @@ def verify(
     """鉴定某个中转站接口的模型真伪。"""
     if focused and (not official_provider or depth != "standard"):
         raise typer.BadParameter("--focused 仅适用于标准档实时对照")
+    if split_delay and (not official_provider or depth == "quick"):
+        raise typer.BadParameter("--split-delay 需要标准或深度实时对照")
     if check_bursts and (not official_provider or depth == "quick"):
         raise typer.BadParameter("--check-bursts 需要标准或深度实时对照")
     if pool_history and (not official_provider or depth == "quick"):
@@ -257,7 +264,7 @@ def verify(
                 return await engine.verify_live_ab(
                     target_ep, off_ep, depth=depth, progress_cb=cb, adaptive=adaptive,
                     use_enrollment=use_enrollment, pool_history=pool_history, check_bursts=check_bursts,
-                    focused=focused,
+                    focused=focused, split_delay=split_delay,
                 )
             return await engine.verify_against_registry(target_ep, claimed_model=official_model or model, depth=depth, progress_cb=cb)
 

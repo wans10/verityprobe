@@ -33,6 +33,7 @@ def similarity_text(report: VerificationReport) -> str:
         "service_template": "检测到重复服务状态或模板回复",
         "insufficient_data": "有效短答不足",
         "insufficient_tasks": "完整行为题或难题回答不足",
+        "insufficient_windows": "至少一个时段的有效短答不足",
         "unavailable": "本次无法判定",
     }
     return f"不适用（{reasons[status]}）"

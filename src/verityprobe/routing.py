@@ -592,7 +592,7 @@ def followup_probes(short: dict[str, Any]) -> list[str]:
     return [control, *(k for k in ranked if k != control)][:FOLLOWUP_LIMIT]
 
 
-def within_scan_drift(rounds: dict[str, list[str]]) -> dict[str, Any]:
+def within_scan_drift(rounds: dict[str, list[str]], *, spaced: bool = False) -> dict[str, Any]:
     """Compare early and late short answers, without persisting raw responses."""
     if not rounds or min(map(len, rounds.values())) < 10:
         return {"available": False}
@@ -601,13 +601,16 @@ def within_scan_drift(rounds: dict[str, list[str]]) -> dict[str, Any]:
         side = {}
         for k, answers in rounds.items():
             n = len(answers) // 2
-            values = answers[:n] if first else answers[-n:]
+            # Keep all 7 + 8 rounds of a spaced focused scan. Unspaced
+            # scans retain their legacy equal-length comparison.
+            tail = n if spaced else len(answers) - n
+            values = answers[:n] if first else answers[tail:]
             counts = Counter(filter(None, values))
             side[k] = SingleTokenDistribution(
                 probe_id=k,
                 counts=dict(counts),
-                total_trials=n,
-                error_count=n - sum(counts.values()),
+                total_trials=len(values),
+                error_count=len(values) - sum(counts.values()),
             )
         return side
 
