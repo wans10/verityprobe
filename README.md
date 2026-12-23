@@ -4,6 +4,8 @@ Compare an LLM relay with a direct provider endpoint, then look for candidate fa
 
 [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
 
+We thank [LLM Hub](https://www.llmhub.com.cn/) for providing access to language models.
+
 ## What an audit can tell you
 
 A relay can rewrite self-descriptions, model IDs and usage fields. VerityProbe repeatedly submits the same prompts to two endpoints and measures differences in their replies. **A black-box comparison cannot prove which weights served a request.** A relay can recognize public probes or route other traffic differently.

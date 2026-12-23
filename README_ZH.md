@@ -4,6 +4,8 @@
 
 [English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
 
+感谢 [LLM Hub](https://www.llmhub.com.cn/) 为 VerityProbe 提供模型支持。
+
 ## 能查到什么
 
 中转站可以修改系统提示词、输出文本、模型名和用量字段。问“你是谁”只能得到一段自我介绍。VerityProbe 让两端重复回答相同问题，比较回答分布和其他可观察信号。它能发现与参考服务不一致的现象，**无法单凭黑盒输出证明某次请求调用了哪一份权重**。尤其当服务会识别公开探针、重放结果或按流量分流时，抽测结论只适用于本批请求。
