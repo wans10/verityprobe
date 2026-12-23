@@ -75,7 +75,9 @@
                 <div class="field field-sm">
                   <label for="vProvider" data-i18n="lbl_protocol">接口协议</label>
                   <select id="vProvider">
-                    <option value="openai_compat">OpenAI 兼容</option>
+                    <option value="openai_compat" data-i18n="openai_auto">OpenAI 兼容（自动）</option>
+                    <option value="responses">OpenAI Responses</option>
+                    <option value="chat_completions">OpenAI Chat Completions</option>
                     <option value="anthropic">Claude 原生</option>
                     <option value="gemini">Gemini 原生</option>
                   </select>
@@ -116,6 +118,14 @@
                   <div class="field">
                     <label for="vOffPreset" data-i18n="lbl_off_provider">官方对照厂商</label>
                     <select id="vOffPreset"></select>
+                  </div>
+                  <div class="field" id="vOffApiModeField">
+                    <label for="vOffApiMode" data-i18n="openai_api">OpenAI 接口</label>
+                    <select id="vOffApiMode">
+                      <option value="auto" data-i18n="auto_api">自动</option>
+                      <option value="responses">Responses</option>
+                      <option value="chat_completions">Chat Completions</option>
+                    </select>
                   </div>
                 </div>
                 <div class="field">
@@ -310,7 +320,7 @@
             <p id="batchStatus" role="status" aria-live="polite"></p>
             <progress id="batchProgress" max="1" value="0" aria-label="Batch progress"></progress>
             <div id="batchModels" class="table-wrap"></div>
-            <p class="card-hint" data-i18n="batch_limit">所有重试都计入请求上限。金额按试算规则控制，实际账单可能更高。暂停会等待当前型号完成，关闭网页不会暂停。修改型号、顺序、币种或单价将创建新批次。</p>
+            <p class="card-hint" data-i18n="batch_limit">所有重试都计入请求上限。金额按试算规则控制，实际账单可能更高。暂停会等待当前型号完成，关闭网页不会暂停。修改型号、接口模式、顺序、币种或单价将创建新批次。</p>
             <div class="field-row">
               <button type="button" class="btn btn-primary" id="batchStart" data-i18n="batch_start" disabled>开始或继续采集（会产生费用）</button>
               <button type="button" class="btn btn-secondary" id="batchPause" data-i18n="batch_pause" disabled>当前型号完成后暂停</button>
@@ -332,6 +342,14 @@
               <div class="field">
                 <label for="ePreset" data-i18n="lbl_provider">官方厂商</label>
                 <select id="ePreset"></select>
+              </div>
+              <div class="field" id="eApiModeField">
+                <label for="eApiMode" data-i18n="openai_api">OpenAI 接口</label>
+                <select id="eApiMode">
+                  <option value="auto" data-i18n="auto_api">自动</option>
+                  <option value="responses">Responses</option>
+                  <option value="chat_completions">Chat Completions</option>
+                </select>
               </div>
               <div class="field">
                 <label for="eDepth" data-i18n="lbl_depth">采集深度</label>
@@ -397,7 +415,9 @@
                 <div class="field field-sm">
                   <label for="iProvider" data-i18n="lbl_protocol">接口协议</label>
                   <select id="iProvider">
-                    <option value="openai_compat">OpenAI 兼容</option>
+                    <option value="openai_compat" data-i18n="openai_auto">OpenAI 兼容（自动）</option>
+                    <option value="responses">OpenAI Responses</option>
+                    <option value="chat_completions">OpenAI Chat Completions</option>
                     <option value="anthropic">Claude 原生</option>
                     <option value="gemini">Gemini 原生</option>
                   </select>

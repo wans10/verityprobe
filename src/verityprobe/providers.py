@@ -10,6 +10,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -543,7 +544,8 @@ _OPENAI_RESOURCE_SUFFIXES = ("/chat/completions", "/completions", "/responses", 
 
 
 def _openai_endpoint_url(base_url: str, resource: str) -> str:
-    base = base_url.rstrip("/")
+    parts = urlsplit(base_url)
+    base = parts.path.rstrip("/")
     for _ in range(2):
         lower = base.lower()
         stripped = False
@@ -554,12 +556,37 @@ def _openai_endpoint_url(base_url: str, resource: str) -> str:
                 break
         if not stripped:
             break
-    if base.endswith("/v1") or base.endswith("/v3") or base.endswith("/v4"):
-        return f"{base}/{resource.lstrip('/')}"
-    # Preserve explicit OpenAI-compatible paths like DashScope compatible-mode
-    if "/compatible-mode/" in base:
-        return f"{base}/{resource.lstrip('/')}"
-    return f"{base}/v1/{resource.lstrip('/')}"
+    if not base.endswith(("/v1", "/v3", "/v4")) and "/compatible-mode/" not in base:
+        base += "/v1"
+    path = f"{base}/{resource.lstrip('/')}"
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+
+
+def _suggests_responses(response: httpx.Response, endpoint: EndpointConfig) -> bool:
+    """Only negotiate on a route error, never on a permission or missing-model error."""
+    if response.status_code not in (400, 404, 405):
+        return False
+    message = response.text.strip().lower()
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict):
+        error = payload.get("error") or payload
+        if isinstance(error, dict):
+            if error.get("code") in ("model_not_found", "invalid_api_key", "permission_denied"):
+                return False
+            error = error.get("message") or error.get("detail")
+        if isinstance(error, str):
+            message = error.strip().lower()
+    if any(hint in message for hint in ("v1/responses", "responses endpoint", "not a chat model")):
+        return True
+    return (
+        endpoint.provider in ("openai", "openai_compat")
+        and response.status_code in (404, 405)
+        and message in ("", "not found", "404 page not found", "method not allowed",
+                        "cannot post /v1/chat/completions")
+    )
 
 
 _REASONING_KEYWORDS = ("gpt-5", "gpt-6", "o1", "o3", "o4", "reasoner", "deepseek-r1", "qwq", "thinking")
@@ -623,7 +650,7 @@ def initial_capabilities(endpoint: EndpointConfig) -> EndpointCapabilities:
     if endpoint.provider in ("openai", "xai", "openai_compat") and _is_reasoning_model_name(endpoint.model):
         caps.token_param = "max_completion_tokens"
         lower = endpoint.model.lower()
-        if "gpt-6.2-sol" in lower:
+        if "gpt-6.2-sol" in lower or "gpt-6.3-astra" in lower:
             caps.requires_reasoning = True
             caps.supports_temperature = False
             caps.reasoning_effort = "low"
@@ -635,6 +662,15 @@ def initial_capabilities(endpoint: EndpointConfig) -> EndpointCapabilities:
         # Thinking is always on and consumes the same output budget as the answer.
         caps.requires_reasoning = True
         caps.min_tokens_single = caps.min_tokens_tok = 256
+    if endpoint.provider in ("openai", "openai_compat") and (
+        endpoint.api_mode == "responses"
+        or (
+            endpoint.api_mode == "auto"
+            and urlsplit(endpoint.base_url).path.rstrip("/").lower().endswith("/responses")
+        )
+    ):
+        caps.api_mode = "responses"
+        caps.token_param = "max_output_tokens"
     return caps
 
 
@@ -669,13 +705,13 @@ class UnifiedLLMClient:
         self._mock = mock_backend or MockLLMBackend()
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
-        self._caps_cache: dict[tuple[str, str, str], EndpointCapabilities] = {}
-        self._pace_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+        self._caps_cache: dict[tuple[str, str, str, str], EndpointCapabilities] = {}
+        self._pace_locks: dict[tuple[str, str, str, str], asyncio.Lock] = {}
 
-    def _endpoint_key(self, endpoint: EndpointConfig) -> tuple[str, str, str]:
-        return (endpoint.base_url.rstrip("/"), endpoint.model, endpoint.provider)
+    def _endpoint_key(self, endpoint: EndpointConfig) -> tuple[str, str, str, str]:
+        return (endpoint.base_url.rstrip("/"), endpoint.model, endpoint.provider, endpoint.api_mode)
 
-    def _get_pace_lock(self, key: tuple[str, str, str]) -> asyncio.Lock:
+    def _get_pace_lock(self, key: tuple[str, str, str, str]) -> asyncio.Lock:
         lock = self._pace_locks.get(key)
         if lock is None:
             lock = asyncio.Lock()
@@ -778,8 +814,9 @@ class UnifiedLLMClient:
         effort = settings.get("reasoning_effort")
         if reference.provider == "openai" and effort in ("none", "minimal", "low", "medium", "high", "xhigh"):
             alias.reasoning_effort = effort
-            alias.requires_reasoning = "gpt-6.2-sol" in name.lower()
-            alias.token_param = "max_completion_tokens"
+            alias.requires_reasoning = any(m in name.lower() for m in ("gpt-6.2-sol", "gpt-6.3-astra"))
+            if alias.api_mode != "responses":
+                alias.token_param = "max_completion_tokens"
             if alias.requires_reasoning:
                 alias.min_tokens_single = alias.min_tokens_tok = 256
 
@@ -969,6 +1006,7 @@ class UnifiedLLMClient:
             payload: dict[str, Any] = {
                 "model": endpoint.model,
                 "input": prompt,
+                "store": False,
                 "max_output_tokens": cur_limit,
             }
             if caps.supports_temperature:
@@ -1027,21 +1065,35 @@ class UnifiedLLMClient:
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=f"Invalid JSON: {exc}", latency_ms=latency_ms)
 
-            text = ""
-            if isinstance(data.get("output_text"), str):
-                text = data["output_text"]
-            else:
-                chunks: list[str] = []
-                for item in data.get("output") or []:
-                    if not isinstance(item, dict):
-                        continue
-                    for part in item.get("content") or []:
-                        if isinstance(part, dict) and part.get("type") in ("output_text", "text"):
-                            chunks.append(str(part.get("text", "")))
-                text = "".join(chunks)
-
+            if not isinstance(data, dict) or data.get("error"):
+                return LLMResponse(raw_error="Invalid Responses result", latency_ms=latency_ms)
+            status = data.get("status")
             incomplete = (data.get("incomplete_details") or {}).get("reason")
             is_truncated = incomplete == "max_output_tokens"
+            if status not in (None, "completed", "incomplete") or (
+                not is_truncated and (status == "incomplete" or incomplete)
+            ):
+                return LLMResponse(raw_error="Response did not complete", latency_ms=latency_ms)
+            # Raw HTTP returns output items. Ignore reasoning and tool calls.
+            # Some compatible servers instead expose only the SDK-style output_text.
+            chunks: list[str] = []
+            for item in data.get("output") or []:
+                if not isinstance(item, dict) or item.get("type") not in (None, "message"):
+                    continue
+                if item.get("role") not in (None, "assistant"):
+                    continue
+                if not is_truncated and item.get("status") not in (None, "completed"):
+                    return LLMResponse(raw_error="Incomplete output message", latency_ms=latency_ms)
+                for part in item.get("content") or []:
+                    if not isinstance(part, dict):
+                        continue
+                    if part.get("type") == "refusal":
+                        return LLMResponse(raw_error="Response refused", latency_ms=latency_ms)
+                    if part.get("type") in ("output_text", "text") and isinstance(part.get("text"), str):
+                        chunks.append(part["text"])
+            text = "".join(chunks)
+            if not text and not data.get("output") and isinstance(data.get("output_text"), str):
+                text = data["output_text"]
             if is_truncated and (not text.strip() or probe_kind == "single_token") and attempt < 4:
                 if not tried_disable_reasoning and not caps.requires_reasoning and caps.reasoning_effort != "none":
                     caps.reasoning_effort = "none"
@@ -1121,19 +1173,17 @@ class UnifiedLLMClient:
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
-            if resp.status_code in (400, 404) and attempt < 5:
-                body_lower = resp.text.lower()
-                if any(m in body_lower for m in ("v1/responses", "responses endpoint", "not a chat model")):
-                    caps.api_mode = "responses"
-                    caps.token_param = "max_output_tokens"
-                    return await self._call_openai_responses(
-                        endpoint,
-                        prompt,
-                        caps=caps,
-                        max_tokens=cur_limit,
-                        temperature=temperature,
-                        probe_kind=probe_kind,
-                    )
+            if endpoint.api_mode == "auto" and attempt < 5 and _suggests_responses(resp, endpoint):
+                caps.api_mode = "responses"
+                caps.token_param = "max_output_tokens"
+                return await self._call_openai_responses(
+                    endpoint,
+                    prompt,
+                    caps=caps,
+                    max_tokens=cur_limit,
+                    temperature=temperature,
+                    probe_kind=probe_kind,
+                )
 
             if resp.status_code == 400 and attempt < 5:
                 body_lower = resp.text.lower()

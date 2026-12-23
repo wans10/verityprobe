@@ -57,6 +57,15 @@ For Claude, set `ANTHROPIC_API_KEY` and use `--official-provider anthropic --off
 
 These totals exclude preflight, model listing, retries and parameter negotiation. Both endpoints may charge for input, output and reasoning. Start with a quick scan. Retest anomalies at other times and lengths with a pinned revision and matched decoding settings before drawing conclusions about a provider.
 
+### OpenAI Responses and Chat Completions
+
+Choose **OpenAI Responses** in the web protocol selector to send preflight and all generation requests directly to `/v1/responses`. The relay and direct OpenAI reference have independent selectors. Single and batch enrollment also support this choice. Model listing still uses `/v1/models`.
+
+- Use `--api-mode responses` with `verify`, `identify` or `enroll`. In a live comparison, use `--official-api-mode responses` for the direct OpenAI endpoint.
+- Choose `chat_completions` to pin `/v1/chat/completions`. Neither explicit mode switches to the other generation endpoint.
+- The default `auto` recognizes a full URL ending in `/responses`. Other URLs start with Chat Completions and can switch on an unsupported route hint or a common missing-route error.
+- OpenAI plan entries accept `"api_mode": "responses"`. Omitting the field preserves earlier batch checkpoints. Changing mode creates a separate batch and can refresh the same model and depth.
+
 ### Screen for mixed routing
 
 Live A/B and exact-ID registry checks test whether the relay produces more unusual short answers, even when `usage` is missing. Compatible enrollments from other families provide additional directions to test. Standard and deep scans also compare the first and second halves of a scan. These checks reuse the original responses.
@@ -113,7 +122,7 @@ The first command uses [five placeholder model IDs](examples/enrollment-plan.jso
 1. Use real model IDs available to your account, preview the plan and keep the downloaded JSON. The example IDs are placeholders. Configure provider keys separately. **Never put credentials in the plan.**
 2. Review the preview or load the downloaded file in **Batch enrollment and resume**. Check the pending updates and limits. Only a confirmed start or resume calls the providers. Models run in order, with one active batch per local data directory.
 3. A pause takes effect after the current model finishes. Closing the page leaves the worker running. Reload the same plan after a restart. Missing keys, failed enrollments, quality checks or insufficient budgets can stop the batch. Completed files are retained. An unfinished model restarts from its first request, with earlier charges still counted.
-4. To raise the cumulative limits, edit just the request or spending budget, preview again and keep the updated file. **Changing model IDs, providers, order, depth, currency or rates creates a different batch that can repeat charges and refresh files.**
+4. To raise the cumulative limits, edit just the request or spending budget, preview again and keep the updated file. **Changing model IDs, providers, API modes, order, depth, currency or rates creates a different batch that can repeat charges and refresh files.**
 
 The first command only checks status. The second authorizes paid execution or resume. Run the third from another terminal to request a pause.
 

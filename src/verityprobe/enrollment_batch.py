@@ -151,6 +151,9 @@ class EnrollmentBatch:
         identity = plan.model_dump(mode="json", exclude={"budget", "request_budget"})
         # Equivalent decimal spellings should resume the same paid work.
         for row in identity["models"]:
+            # Preserve the exact checkpoint ID of batches created before mode selection.
+            if row["api_mode"] == "auto":
+                del row["api_mode"]
             for field in ("input_per_million", "output_per_million"):
                 if row[field] is not None:
                     row[field] = format(Decimal(row[field]).normalize(), "f")
@@ -348,7 +351,8 @@ class EnrollmentBatch:
             raise RequestStopped("missing_key")
         preset = PROVIDER_PRESETS[item.provider]
         ep = EndpointConfig(
-            base_url=preset["base_url"], provider=preset["provider"], model=item.model, api_key=key
+            base_url=preset["base_url"], provider=preset["provider"], model=item.model,
+            api_key=key, api_mode=item.api_mode,
         )
         state.previous = self._stored(index)[0]
         state.pending = "batch-" + uuid.uuid4().hex

@@ -6,8 +6,9 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
 
-from pydantic import BaseModel, Field, computed_field, field_serializer
+from pydantic import BaseModel, Field, computed_field, field_serializer, model_validator
 
+OpenAIAPIMode = Literal["auto", "chat_completions", "responses"]
 ProviderType = Literal["openai", "anthropic", "gemini", "xai", "openai_compat", "mock"]
 
 ModelFamily = Literal[
@@ -73,8 +74,15 @@ class EndpointConfig(BaseModel):
     api_key: str = Field(default="", repr=False)
     model: str
     provider: ProviderType = "openai_compat"
+    api_mode: OpenAIAPIMode = "auto"
     timeout_s: float = 30.0
     extra_headers: dict[str, str] = Field(default_factory=dict, repr=False)
+
+    @model_validator(mode="after")
+    def validate_api_mode(self) -> EndpointConfig:
+        if self.api_mode != "auto" and self.provider not in ("openai", "openai_compat"):
+            raise ValueError("Only OpenAI and compatible endpoints support an API mode")
+        return self
 
     @field_serializer("api_key")
     def _redact_api_key(self, value: str) -> str:

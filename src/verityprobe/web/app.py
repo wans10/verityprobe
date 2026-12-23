@@ -28,7 +28,13 @@ from verityprobe.engine import VerityProbeEngine
 from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
 from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.history import DEFAULT_HISTORY_FILE, HistoryStore
-from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
+from verityprobe.models import (
+    EndpointConfig,
+    ModelFamily,
+    OpenAIAPIMode,
+    ScanDepth,
+    VerificationReport,
+)
 from verityprobe.probes.single_token import DEPTH_CONFIG
 from verityprobe.profile_health import profile_health
 from verityprobe.providers import UnifiedLLMClient
@@ -132,9 +138,11 @@ class VerifyJobRequest(BaseModel):
     target_base_url: str
     target_api_key: str
     target_model: str
+    target_api_mode: OpenAIAPIMode = "auto"
     target_provider: Literal["openai_compat", "anthropic", "gemini", "mock"] = "openai_compat"
     mode: Literal["live_ab", "registry"] = "live_ab"  # "live_ab" | "registry"
     official_preset: str = "openai"
+    official_api_mode: OpenAIAPIMode = "auto"
     official_api_key: str = ""
     official_model: str = ""
     depth: ScanDepth = "standard"
@@ -148,6 +156,7 @@ class VerifyJobRequest(BaseModel):
 
 
 class EnrollJobRequest(BaseModel):
+    api_mode: OpenAIAPIMode = "auto"
     preset_id: str
     api_key: str = ""
     model: str
@@ -160,6 +169,7 @@ class IdentifyJobRequest(BaseModel):
     target_base_url: str
     target_api_key: str
     target_model: str
+    target_api_mode: OpenAIAPIMode = "auto"
     target_provider: Literal["openai_compat", "anthropic", "gemini", "mock"] = "openai_compat"
     depth: ScanDepth = "standard"
     recheck_siblings: bool = Field(default=False, strict=True)
@@ -349,9 +359,13 @@ async def run_demo(req: DemoRequest) -> dict[str, Any]:
 
 @app.post("/api/jobs/verify")
 async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
+    if req.target_api_mode != "auto" and req.target_provider != "openai_compat":
+        raise HTTPException(status_code=400, detail="目标接口模式仅适用于 OpenAI 兼容协议")
     if not req.target_base_url.strip() or not req.target_model.strip():
         raise HTTPException(status_code=400, detail="请填写中转站地址和模型名称")
 
+    if req.official_api_mode != "auto" and (req.mode != "live_ab" or req.official_preset != "openai"):
+        raise HTTPException(status_code=400, detail="官方接口模式仅适用于 OpenAI 实时对照")
     if req.focused and (req.mode != "live_ab" or req.depth != "standard"):
         raise HTTPException(status_code=400, detail="集中采样仅适用于标准档实时对照")
     if req.contrast_profile is not None and (
@@ -377,6 +391,7 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                 api_key=req.target_api_key.strip(),
                 model=req.target_model.strip(),
                 provider=req.target_provider,  # type: ignore[arg-type]
+                api_mode=req.target_api_mode,
             )
             async with UnifiedLLMClient() as client:
                 engine = VerityProbeEngine(registry=_get_registry(), client=client)
@@ -392,6 +407,7 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                         api_key=off_key,
                         model=req.official_model.strip() or req.target_model.strip(),
                         provider=preset["provider"],
+                        api_mode=req.official_api_mode,
                     )
                     report = await engine.verify_live_ab(
                         target_ep,
@@ -486,6 +502,8 @@ async def enrollment_batch(action: Literal["review", "start", "pause"], request:
 
 @app.post("/api/jobs/enroll")
 async def start_enroll_job(req: EnrollJobRequest) -> dict[str, Any]:
+    if req.api_mode != "auto" and req.preset_id != "openai":
+        raise HTTPException(status_code=400, detail="指定接口模式仅适用于 OpenAI 采集")
     preset = PROVIDER_PRESETS.get(req.preset_id)
     if not preset:
         raise HTTPException(status_code=400, detail="未知的提供商")
@@ -504,6 +522,7 @@ async def start_enroll_job(req: EnrollJobRequest) -> dict[str, Any]:
                 api_key=key,
                 model=req.model.strip(),
                 provider=get_provider_type(req.preset_id),
+                api_mode=req.api_mode,
             )
             family: ModelFamily = preset["family"]
             async with UnifiedLLMClient() as client:
@@ -544,6 +563,8 @@ async def start_enroll_job(req: EnrollJobRequest) -> dict[str, Any]:
 
 @app.post("/api/jobs/identify")
 async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
+    if req.target_api_mode != "auto" and req.target_provider != "openai_compat":
+        raise HTTPException(status_code=400, detail="目标接口模式仅适用于 OpenAI 兼容协议")
     if not req.target_base_url.strip() or not req.target_model.strip():
         raise HTTPException(status_code=400, detail="请填写接口地址与模型参数名")
 
@@ -558,6 +579,7 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
                 api_key=req.target_api_key.strip(),
                 model=req.target_model.strip(),
                 provider=req.target_provider,  # type: ignore[arg-type]
+                api_mode=req.target_api_mode,
             )
             async with UnifiedLLMClient() as client:
                 engine = VerityProbeEngine(registry=_get_registry(), client=client)

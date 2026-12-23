@@ -20,7 +20,13 @@ from verityprobe.config import PROVIDER_PRESETS, get_provider_type, resolve_prov
 from verityprobe.engine import VerityProbeEngine
 from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
 from verityprobe.enrollment_plan import parse_plan, plan_enrollment
-from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
+from verityprobe.models import (
+    EndpointConfig,
+    ModelFamily,
+    OpenAIAPIMode,
+    ScanDepth,
+    VerificationReport,
+)
 from verityprobe.profile_health import profile_health
 from verityprobe.public_registry import SubmissionError, audit_public, prepare_public, public_bytes
 from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
@@ -189,11 +195,13 @@ def demo(
 
 @app.command()
 def verify(
+    api_mode: OpenAIAPIMode = typer.Option("auto", "--api-mode", help="OpenAI 接口模式"),
     base_url: str = typer.Option(..., "--base-url", help="待检测中转站的 Base URL"),
     api_key: str = typer.Option(..., "--api-key", envvar="VERITYPROBE_RELAY_KEY", help="中转站 API Key"),
     model: str = typer.Option(..., "--model", help="中转站宣称的模型 ID"),
     provider: str = typer.Option("openai_compat", help="中转站协议: openai_compat | anthropic | gemini"),
     official_provider: str | None = typer.Option(None, "--official-provider", help="官方提供商（启用实时 A/B 对照）"),
+    official_api_mode: OpenAIAPIMode = typer.Option("auto", "--official-api-mode", help="官方 OpenAI 接口模式"),
     official_key: str | None = typer.Option(None, "--official-key", help="官方 API Key（可留空自动读取环境变量/本地保存）"),
     official_model: str | None = typer.Option(None, "--official-model", help="官方模型 ID（默认与 --model 相同）"),
     depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
@@ -237,10 +245,15 @@ def verify(
         raise typer.BadParameter("--use-enrollment 需要标准或深度实时对照")
     if adaptive and not official_provider:
         raise typer.BadParameter("--adaptive 需要 --official-provider 实时对照")
+    if official_api_mode != "auto" and official_provider != "openai":
+        raise typer.BadParameter("--official-api-mode 需要 --official-provider openai")
+    if api_mode != "auto" and provider not in ("openai", "openai_compat"):
+        raise typer.BadParameter("--api-mode 仅适用于 OpenAI 协议")
     target_ep = EndpointConfig(
         base_url=base_url,
         api_key=api_key,
         model=model,
+        api_mode=api_mode,
         provider=provider,  # type: ignore[arg-type]
     )
     engine = VerityProbeEngine()
@@ -270,6 +283,7 @@ def verify(
                     api_key=resolved_key,
                     model=official_model or model,
                     provider=preset["provider"],
+                    api_mode=official_api_mode,
                 )
                 return await engine.verify_live_ab(
                     target_ep, off_ep, depth=depth, progress_cb=cb, adaptive=adaptive,
@@ -302,7 +316,8 @@ def preview_enrollment(
     table = Table("厂商", "模型", "深度", "指纹", "探针", "请求", "情景费用 " + data["currency"])
     for row in data["rows"]:
         table.add_row(
-            row["provider"], row["model"], row["depth"], "更新" if row["refresh"] else "新建",
+            row["provider"] if row["api_mode"] == "auto" else f"{row['provider']} ({row['api_mode']})",
+            row["model"], row["depth"], "更新" if row["refresh"] else "新建",
             str(row["probes"]), str(row["requests"]), row["scenario_cost"] or "未知",
         )
     console.print(table)
@@ -374,6 +389,7 @@ def enroll_batch(
 def enroll(
     provider: str = typer.Option(..., "--provider", help="官方提供商: openai | anthropic | gemini | xai | deepseek | qwen | kimi | glm | doubao"),
     model: str = typer.Option(..., "--model", help="官方模型 ID"),
+    api_mode: OpenAIAPIMode = typer.Option("auto", "--api-mode", help="官方 OpenAI 接口模式"),
     api_key: str | None = typer.Option(None, "--api-key", help="官方 API Key（可留空读取环境变量/本地保存）"),
     display_name: str | None = typer.Option(None, "--name", help="展示名称"),
     depth: ScanDepth = typer.Option("standard", help="采集深度: quick | standard | deep"),
@@ -383,6 +399,8 @@ def enroll(
     preset = PROVIDER_PRESETS.get(provider)
     if not preset:
         raise typer.BadParameter(f"未知的提供商: {provider}")
+    if api_mode != "auto" and provider != "openai":
+        raise typer.BadParameter("--api-mode 仅适用于 --provider openai")
     key = api_key or resolve_provider_key(provider)
     if not key:
         raise typer.BadParameter(f"未找到 API Key，请传入 --api-key 或设置 {preset['env_var']}")
@@ -392,6 +410,7 @@ def enroll(
         api_key=key,
         model=model,
         provider=get_provider_type(provider),
+        api_mode=api_mode,
     )
     family: ModelFamily = preset["family"]
     engine = VerityProbeEngine()
@@ -423,6 +442,7 @@ def enroll(
 
 @app.command()
 def identify(
+    api_mode: OpenAIAPIMode = typer.Option("auto", "--api-mode", help="OpenAI 接口模式"),
     base_url: str = typer.Option(..., "--base-url", help="待溯源接口的 Base URL"),
     api_key: str = typer.Option(..., "--api-key", envvar="VERITYPROBE_RELAY_KEY", help="中转站 API Key"),
     model: str = typer.Option(..., "--model", help="接口使用的模型参数名"),
@@ -435,12 +455,15 @@ def identify(
     ),
 ) -> None:
     """与本地参考库比较，返回候选家族及可区分的版本。"""
+    if api_mode != "auto" and provider not in ("openai", "openai_compat"):
+        raise typer.BadParameter("--api-mode 仅适用于 OpenAI 协议")
     if recheck_siblings and depth == "quick":
         raise typer.BadParameter("--recheck-siblings 仅适用于标准或深度溯源识别")
     ep = EndpointConfig(
         base_url=base_url,
         api_key=api_key,
         model=model,
+        api_mode=api_mode,
         provider=provider,  # type: ignore[arg-type]
     )
     engine = VerityProbeEngine()

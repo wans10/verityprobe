@@ -34,6 +34,7 @@ const I18N = {
     lbl_base_url: "中转站 API 地址 (Base URL)",
     lbl_api_key: "中转站 API Key",
     lbl_protocol: "接口协议",
+    openai_auto: "OpenAI 兼容（自动）", openai_api: "OpenAI 接口", auto_api: "自动",
     lbl_claimed_model: "中转站模型名",
     mode_ab_title: "官方实时 A/B 对照（推荐）",
     mode_ab_desc: "对两端发送同一批问题。两端均会产生调用费用。",
@@ -76,7 +77,7 @@ const I18N = {
     batch_hint: "先核对计划，确认后才会使用本机已配置的官方密钥。请下载并保留计划文件，重启后载入同一份计划即可查看进度。",
     batch_file: "载入已下载的计划 JSON", batch_review: "核对试算计划与进度",
     batch_start: "开始或继续采集（会产生费用）", batch_pause: "当前型号完成后暂停",
-    batch_limit: "所有重试都计入请求上限。金额按试算规则控制，实际账单可能更高。暂停会等待当前型号完成，关闭网页不会暂停。修改型号、顺序、币种或单价将创建新批次。",
+    batch_limit: "所有重试都计入请求上限。金额按试算规则控制，实际账单可能更高。暂停会等待当前型号完成，关闭网页不会暂停。修改型号、接口模式、顺序、币种或单价将创建新批次。",
     plan_title: "批量采集试算",
     plan_hint: "只在本机计算，不用密钥，不会启动采集。按优先顺序添加型号。单价可留空，统一使用同一币种。",
     plan_add: "＋ 添加型号", plan_requests: "请求预算（可选）", plan_budget: "金额预算（可选）",
@@ -114,6 +115,7 @@ const I18N = {
     lbl_base_url: "Relay API Base URL",
     lbl_api_key: "Relay API Key",
     lbl_protocol: "Protocol",
+    openai_auto: "OpenAI compatible (auto)", openai_api: "OpenAI API", auto_api: "Auto",
     lbl_claimed_model: "Relay model name",
     mode_ab_title: "Live reference A/B (recommended)",
     mode_ab_desc: "Send the same probes to both endpoints. Both may incur charges.",
@@ -156,7 +158,7 @@ const I18N = {
     batch_hint: "Review the plan before using locally configured provider keys. Download the plan and reload the same file after restarting to check progress.",
     batch_file: "Load a downloaded JSON plan", batch_review: "Review plan and progress",
     batch_start: "Start or resume (charges apply)", batch_pause: "Pause after this model",
-    batch_limit: "All retries count against the request limit. Actual charges may exceed the scenario budget. Closing this tab does not pause a batch. Changing models, order, currency or rates creates a new batch.",
+    batch_limit: "All retries count against the request limit. Actual charges may exceed the scenario budget. Closing this tab does not pause a batch. Changing models, API modes, order, currency or rates creates a new batch.",
     plan_title: "Plan a batch of enrollments",
     plan_hint: "Preview locally without keys or model calls. Add models in priority order. Rates are optional. Use one currency for all entries.",
     plan_add: "+ Add model", plan_requests: "Request budget (optional)", plan_budget: "Spending budget (optional)",
@@ -212,6 +214,26 @@ function switchTab(tabName) {
   if (tabName === "history") loadHistory();
 }
 
+function targetProtocol(selection) {
+  if (selection === "responses" || selection === "chat_completions") {
+    return {target_provider: "openai_compat", target_api_mode: selection};
+  }
+  return {target_provider: selection};
+}
+
+function syncOfficialModes() {
+  for (const [preset, id] of [["vOffPreset", "vOffApiMode"], ["ePreset", "eApiMode"]]) {
+    const enabled = document.getElementById(preset).value === "openai";
+    document.getElementById(id + "Field")?.classList.toggle("hidden", !enabled);
+    const mode = document.getElementById(id);
+    if (mode) mode.disabled = !enabled;
+  }
+}
+
+function officialMode(preset, id) {
+  return preset === "openai" ? document.getElementById(id)?.value || "auto" : "auto";
+}
+
 function renderProviderDropdowns() {
   const vSel = document.getElementById("vOffPreset");
   const eSel = document.getElementById("ePreset");
@@ -228,6 +250,7 @@ function renderProviderDropdowns() {
   eSel.innerHTML = opts;
   vSel.value = prevV;
   eSel.value = prevE;
+  syncOfficialModes();
   renderPlanRows();
 }
 
@@ -1274,12 +1297,16 @@ function renderPlanRows() {
   const depths = {quick: zh ? "快速" : "Quick", standard: zh ? "标准" : "Standard", deep: zh ? "深度" : "Deep"};
   const options = (values, current) => values.map(([key, text]) =>
     `<option value="${escapeHtml(key)}"${current === key ? " selected" : ""}>${escapeHtml(text)}</option>`).join("");
-  const providers = state.presets.map(p => [p.id, zh ? p.label_zh : p.label_en]);
+  const providers = state.presets.flatMap(p => p.id === "openai" ? [
+    ["openai", zh ? "OpenAI（自动）" : "OpenAI (auto)"],
+    ["openai/responses", "OpenAI Responses"],
+    ["openai/chat_completions", "OpenAI Chat Completions"]
+  ] : [[p.id, zh ? p.label_zh : p.label_en]]);
   document.getElementById("planAdd").disabled = plan.items.length >= 100;
   document.getElementById("planRows").innerHTML = plan.items.map((item, i) => `
     <div class="plan-row" data-plan-index="${i}">
       <label class="field">${zh ? "厂商" : "Provider"} ${i+1}
-        <select data-plan-field="provider" required>${options(providers, item.provider)}</select></label>
+        <select data-plan-field="provider" required>${options(providers, item.api_mode && item.api_mode !== "auto" ? item.provider + "/" + item.api_mode : item.provider)}</select></label>
       <label class="field">${zh ? "模型 ID" : "Model ID"}
         <input type="text" data-plan-field="model" value="${escapeHtml(item.model)}" maxlength="200" required /></label>
       <label class="field">${zh ? "深度" : "Depth"}
@@ -1300,6 +1327,7 @@ function planPayload() {
     request_budget: requests === "" ? null : Number(requests),
     models: plan.items.map(item => ({
       provider: item.provider, model: item.model.trim(), depth: item.depth,
+      ...(item.api_mode && item.api_mode !== "auto" ? {api_mode: item.api_mode} : {}),
       input_per_million: item.input_per_million || null,
       output_per_million: item.output_per_million || null,
     })),
@@ -1330,7 +1358,7 @@ function renderPlanResult() {
     <div class="table-wrap"><table>
       <thead><tr>${columns.map(c => `<th scope="col">${c}</th>`).join("")}</tr></thead>
       <tbody>${data.rows.map(r => `<tr>
-        <td>${escapeHtml(r.provider)} / ${escapeHtml(r.model)}</td>
+        <td>${escapeHtml(r.provider)}${r.api_mode && r.api_mode !== "auto" ? " (" + escapeHtml(r.api_mode) + ")" : ""} / ${escapeHtml(r.model)}</td>
         <td>${escapeHtml(r.depth)}</td>
         <td>${r.refresh ? (zh ? "更新已有" : "Refresh") : (zh ? "新建" : "New")}</td>
         <td>${r.probes}</td><td>${r.requests}</td><td>${price(r.scenario_cost)}</td>
@@ -1354,7 +1382,12 @@ function setupEnrollmentPlan() {
     const field = e.target.dataset.planField;
     if (field) {
       const index = e.target.closest("[data-plan-index]").dataset.planIndex;
-      plan.items[index][field] = e.target.value;
+      if (field === "provider") {
+        const [provider, mode = "auto"] = e.target.value.split("/");
+        Object.assign(plan.items[index], {provider, api_mode: mode});
+      } else {
+        plan.items[index][field] = e.target.value;
+      }
     }
     clearPlanResult();
   });
@@ -1453,7 +1486,7 @@ function renderBatch() {
       const status = i < data.completed ? (zh ? "已完成" : "Done") :
         i === data.completed && data.status === "running" ? (zh ? "采集中" : "Active") :
         r.refresh ? (zh ? "待更新" : "Will refresh") : (zh ? "待新建" : "New");
-      return `<tr><td>${escapeHtml(r.provider)} / ${escapeHtml(r.model)}</td>
+      return `<tr><td>${escapeHtml(r.provider)}${r.api_mode && r.api_mode !== "auto" ? " (" + escapeHtml(r.api_mode) + ")" : ""} / ${escapeHtml(r.model)}</td>
         <td>${escapeHtml(r.depth)}</td><td>${r.requests}</td><td>${escapeHtml(price(r.scenario_cost))}</td>
         <td>${status}</td></tr>`;
     }).join("")}</tbody></table>`;
@@ -1554,6 +1587,9 @@ function setupBatch() {
 
 // Event Wiring
 document.addEventListener("DOMContentLoaded", () => {
+  for (const id of ["vOffPreset", "ePreset"]) {
+    document.getElementById(id).addEventListener("change", syncOfficialModes);
+  }
   loadPresets();
   loadProfiles();
   loadHistory();
@@ -1665,9 +1701,10 @@ document.addEventListener("DOMContentLoaded", () => {
           target_base_url: targetUrl,
           target_api_key: document.getElementById("vApiKey").value,
           target_model: targetModel,
-          target_provider: document.getElementById("vProvider").value,
+          ...targetProtocol(document.getElementById("vProvider").value),
           mode,
           official_preset: offPreset,
+          official_api_mode: mode === "live_ab" ? officialMode(offPreset, "vOffApiMode") : "auto",
           official_api_key: document.getElementById("vOffKey").value,
           official_model: document.getElementById("vOffModel").value,
           depth: document.getElementById("vDepth").value,
@@ -1745,6 +1782,7 @@ document.addEventListener("DOMContentLoaded", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           preset_id: document.getElementById("ePreset").value,
+          api_mode: officialMode(document.getElementById("ePreset").value, "eApiMode"),
           model: document.getElementById("eModel").value,
           depth: document.getElementById("eDepth").value,
         }),
@@ -1798,7 +1836,7 @@ document.addEventListener("DOMContentLoaded", () => {
         body: JSON.stringify({
           target_base_url: document.getElementById("iBaseUrl").value,
           target_api_key: document.getElementById("iApiKey").value,
-          target_provider: document.getElementById("iProvider").value,
+          ...targetProtocol(document.getElementById("iProvider").value),
           target_model: targetModel,
           depth: identifyDepth.value,
           recheck_siblings: identifyDepth.value !== "quick" && recheck.checked,
