@@ -296,6 +296,29 @@
           </form>
         </div>
 
+        <div class="card" id="batchPanel">
+          <h2 class="card-title" data-i18n="batch_title">批量采集与续采</h2>
+          <p class="card-hint" data-i18n="batch_hint">先核对计划，确认后才会使用本机已配置的官方密钥。请下载并保留计划文件，重启后载入同一份计划即可查看进度。</p>
+          <div class="field-row align-end">
+            <div class="field">
+              <label for="batchFile" data-i18n="batch_file">载入已下载的计划 JSON</label>
+              <input type="file" id="batchFile" accept=".json,application/json" />
+            </div>
+            <button type="button" class="btn btn-secondary" id="batchReview" data-i18n="batch_review" disabled>核对试算计划与进度</button>
+          </div>
+          <div id="batchDetails" hidden>
+            <p id="batchStatus" role="status" aria-live="polite"></p>
+            <progress id="batchProgress" max="1" value="0" aria-label="Batch progress"></progress>
+            <div id="batchModels" class="table-wrap"></div>
+            <p class="card-hint" data-i18n="batch_limit">所有重试都计入请求上限。金额按试算规则控制，实际账单可能更高。暂停会等待当前型号完成，关闭网页不会暂停。修改型号、顺序、币种或单价将创建新批次。</p>
+            <div class="field-row">
+              <button type="button" class="btn btn-primary" id="batchStart" data-i18n="batch_start" disabled>开始或继续采集（会产生费用）</button>
+              <button type="button" class="btn btn-secondary" id="batchPause" data-i18n="batch_pause" disabled>当前型号完成后暂停</button>
+            </div>
+          </div>
+          <p id="batchError" role="alert" hidden></p>
+        </div>
+
         <div class="card">
           <h2 class="card-title" data-i18n="enroll_title">官Key安全托管与官方指纹采集</h2>
           <p class="card-hint" data-i18n="enroll_desc">主动保存的密钥存于本机 ~/.verityprobe/keys.json（权限 0600，明文）。采集时仅向对应厂商发送。</p>

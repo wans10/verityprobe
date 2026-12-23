@@ -18,6 +18,7 @@ from rich.table import Table
 
 from verityprobe.config import PROVIDER_PRESETS, get_provider_type, resolve_provider_key
 from verityprobe.engine import VerityProbeEngine
+from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
 from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
 from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
@@ -316,6 +317,55 @@ def preview_enrollment(
         "仅离线试算，未发起采集。输入按每个 UTF-8 字节一个 Token、输出按初始额度用满计算。"
         "不含封装、协商、额外推理和重试，实际费用可能更高，预算不限制真实扣费。"
     )
+
+
+@app.command("enroll-batch")
+def enroll_batch(
+    path: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True),
+    execute: bool = typer.Option(False, "--execute", help="确认向官方接口发送请求并承担费用，已有同型号指纹会更新"),
+    pause: bool = typer.Option(False, "--pause", help="让正在执行的计划在当前型号完成后暂停"),
+    as_json: bool = typer.Option(False, "--json", help="输出机器可读的进度"),
+) -> None:
+    """查看批量采集进度。默认只读，明确指定 --execute 后才开始或恢复。"""
+    if execute and pause:
+        raise typer.BadParameter("--execute 和 --pause 不能同时使用")
+    try:
+        batch = EnrollmentBatch(parse_plan(path.read_bytes()), FingerprintRegistry())
+        if pause:
+            data = batch.pause()
+        elif execute:
+            def progress(row: dict) -> None:
+                if not as_json:
+                    typer.echo(f"已保存 {row['completed']}/{row['total']} 项，已计 {row['requests']} 次请求。")
+            data = asyncio.run(batch.run(confirm=True, progress=progress))
+        else:
+            data = batch.status()
+    except (BatchError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from None
+    except OSError:
+        raise typer.BadParameter("无法读取计划或更新本地进度。请检查目录和磁盘空间。") from None
+    if as_json:
+        typer.echo(json.dumps(data, ensure_ascii=False))
+    else:
+        label = {
+            "ready": "尚未开始", "running": "采集中", "paused": "已暂停",
+            "interrupted": "上次中断，当前型号需要重采", "complete": "已完成",
+            "missing_key": "请先配置下一厂商的官方密钥", "request_limit": "请求余额不足",
+            "cost_limit": "试算金额余额不足", "unpriced": "缺少单价或输出额度",
+            "changed": "已采集的文件发生变化，请核对后再试", "failed": "采集失败，请核对权限、服务、样本质量及本地存储",
+        }[data["status"]]
+        if data["pause_requested"]:
+            label = "当前型号完成后将暂停"
+        typer.echo(f"{label}。已保存 {data['completed']}/{data['total']} 项，已计请求 {data['requests']}/{data['limit']}。")
+        if data["completed"] < data["total"]:
+            row = batch.plan.models[data["completed"]]
+            typer.echo(f"当前或下一项为 {row.provider} / {row.model} ({row.depth})。")
+        if data["cost"] is not None:
+            typer.echo(f"累计情景费用 {data['cost']} {data['currency']}。真实账单可能更高。")
+        if not execute and not pause:
+            typer.echo("本次只查看进度。--execute 会调用付费接口并更新同型号指纹。")
+    if execute and data["status"] not in ("complete", "paused"):
+        raise typer.Exit(1)
 
 
 @app.command()

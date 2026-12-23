@@ -87,6 +87,25 @@ def parse_plan(data: bytes) -> EnrollmentPlan:
         raise ValueError("Invalid enrollment plan") from None
 
 
+def enrollment_target(item: PlanItem) -> FingerprintProfile:
+    preset = PROVIDER_PRESETS[item.provider]
+    family = preset["family"]
+    return FingerprintProfile(
+        profile_id=enrollment_id(family, item.model, item.depth),
+        provider=preset["provider"],
+        family=family,
+        model_id=item.model,
+        display_name=item.model,
+        depth=item.depth,
+    )
+
+
+def scenario_price(item: PlanItem, input_bytes: int, output_limit: int) -> Decimal | None:
+    if item.input_per_million is None or item.output_per_million is None:
+        return None
+    return (input_bytes * item.input_per_million + output_limit * item.output_per_million) / MILLION
+
+
 def _usage(entry: PlanItem) -> dict:
     preset = PROVIDER_PRESETS[entry.provider]
     caps = initial_capabilities(
@@ -132,16 +151,8 @@ def plan_enrollment(plan: EnrollmentPlan, registry: FingerprintRegistry) -> dict
     unknown = requests = probes = prefix = 0
     seen = {}
     for i, item in enumerate(plan.models):
-        preset = PROVIDER_PRESETS[item.provider]
-        family = preset["family"]
-        profile = FingerprintProfile(
-            profile_id=enrollment_id(family, item.model, item.depth),
-            provider=preset["provider"],
-            family=family,
-            model_id=item.model,
-            display_name=item.model,
-            depth=item.depth,
-        )
+        profile = enrollment_target(item)
+        family = profile.family
         # Case-fold for plans that will be moved to a case-insensitive volume.
         slot = registry.destination(profile).name.casefold()
         if slot in seen:
@@ -154,12 +165,8 @@ def plan_enrollment(plan: EnrollmentPlan, registry: FingerprintRegistry) -> dict
         usage = _usage(item)
         requests += usage["requests"]
         probes += usage["probes"]
-        cost = None
-        if item.input_per_million is not None and item.output_per_million is not None:
-            cost = (
-                usage["input_bytes"] * item.input_per_million
-                + usage["output_limit"] * item.output_per_million
-            ) / MILLION
+        cost = scenario_price(item, usage["input_bytes"], usage["output_limit"])
+        if cost is not None:
             total += cost
         else:
             unknown += 1

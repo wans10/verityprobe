@@ -25,6 +25,7 @@ from verityprobe.config import (
     save_keys,
 )
 from verityprobe.engine import VerityProbeEngine
+from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
 from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.history import DEFAULT_HISTORY_FILE, HistoryStore
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
@@ -390,6 +391,47 @@ async def preview_enrollment(request: Request) -> dict[str, Any]:
         return plan_enrollment(plan, _get_registry())
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+_BATCH_TASKS: set[asyncio.Task] = set()
+
+
+def _batch_done(task: asyncio.Task) -> None:
+    _BATCH_TASKS.discard(task)
+    if not task.cancelled():
+        # The durable checkpoint exposes interrupted work without raw exception text.
+        task.exception()
+
+
+@app.post("/api/enrollment-batch/{action}")
+async def enrollment_batch(action: Literal["review", "start", "pause"], request: Request) -> dict:
+    """Keep paid execution separate from the preview and require a fresh review."""
+    try:
+        plan = parse_plan(await request.body())
+        batch = EnrollmentBatch(plan, _get_registry())
+        if action == "review":
+            return batch.review()
+        if action == "pause":
+            if request.headers.get("X-VerityProbe-Pause") != batch.id:
+                raise HTTPException(status_code=409, detail="请先核对当前采集计划。")
+            return batch.pause()
+        ticket = request.headers.get("X-VerityProbe-Confirm")
+        if not ticket or request.headers.get("X-VerityProbe-Execute") != "paid":
+            raise HTTPException(status_code=400, detail="未确认真实采集，未发起请求。")
+        task = asyncio.create_task(batch.run(confirm=True, ticket=ticket))
+        _BATCH_TASKS.add(task)
+        task.add_done_callback(_batch_done)
+        await asyncio.sleep(0)
+        if task.done():
+            _BATCH_TASKS.discard(task)
+            return task.result()
+        return batch.status()
+    except ValueError:
+        raise HTTPException(status_code=422, detail="计划无效或指纹文件冲突。") from None
+    except BatchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except OSError:
+        raise HTTPException(status_code=409, detail="无法读写采集进度，请检查本地存储。") from None
 
 
 @app.post("/api/jobs/enroll")

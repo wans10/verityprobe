@@ -72,6 +72,11 @@ const I18N = {
     m4_desc: "比较长文本计数、逻辑题和结构化输出得分。异常时更换时段或长度复测。",
     m5_title: "低频回答与计数波动",
     m5_desc: "检查低频回答与同题计数波动。该层复用短答样本，不能据此估算换模比例。",
+    batch_title: "批量采集与续采",
+    batch_hint: "先核对计划，确认后才会使用本机已配置的官方密钥。请下载并保留计划文件，重启后载入同一份计划即可查看进度。",
+    batch_file: "载入已下载的计划 JSON", batch_review: "核对试算计划与进度",
+    batch_start: "开始或继续采集（会产生费用）", batch_pause: "当前型号完成后暂停",
+    batch_limit: "所有重试都计入请求上限。金额按试算规则控制，实际账单可能更高。暂停会等待当前型号完成，关闭网页不会暂停。修改型号、顺序、币种或单价将创建新批次。",
     plan_title: "批量采集试算",
     plan_hint: "只在本机计算，不用密钥，不会启动采集。按优先顺序添加型号。单价可留空，统一使用同一币种。",
     plan_add: "＋ 添加型号", plan_requests: "请求预算（可选）", plan_budget: "金额预算（可选）",
@@ -146,6 +151,11 @@ const I18N = {
     m4_desc: "Check long-context counts, logic and structured outputs. Retest anomalies at other lengths and times.",
     m5_title: "Rare answers and token count changes",
     m5_desc: "Inspect rare answers and varying counts for identical prompts. These reuse the short answers and cannot estimate a routing fraction.",
+    batch_title: "Batch enrollment and resume",
+    batch_hint: "Review the plan before using locally configured provider keys. Download the plan and reload the same file after restarting to check progress.",
+    batch_file: "Load a downloaded JSON plan", batch_review: "Review plan and progress",
+    batch_start: "Start or resume (charges apply)", batch_pause: "Pause after this model",
+    batch_limit: "All retries count against the request limit. Actual charges may exceed the scenario budget. Closing this tab does not pause a batch. Changing models, order, currency or rates creates a new batch.",
     plan_title: "Plan a batch of enrollments",
     plan_hint: "Preview locally without keys or model calls. Add models in priority order. Rates are optional. Use one currency for all entries.",
     plan_add: "+ Add model", plan_requests: "Request budget (optional)", plan_budget: "Spending budget (optional)",
@@ -185,6 +195,7 @@ function applyLang() {
   renderProbeQuality();
   renderContrastProfiles();
   renderPlanResult();
+  renderBatch();
 }
 
 function switchTab(tabName) {
@@ -1112,6 +1123,11 @@ const plan = {items: [], revision: 0, result: null, download: null};
 
 function clearPlanResult() {
   plan.revision++;
+  if (batchView.info?.status !== "running" && !batchView.busy) {
+    batchView.info = batchView.body = null;
+    renderBatch();
+  }
+  document.getElementById("batchReview").disabled=true;
   plan.result = plan.download = null;
   document.getElementById("planResult").hidden = true;
   document.getElementById("planDownload").disabled = true;
@@ -1235,6 +1251,7 @@ function setupEnrollmentPlan() {
       renderPlanResult();
       plan.download = body;
       download.disabled = false;
+      batchButtons();
     } catch (err) {
       if (revision !== plan.revision) return;
       const box = document.getElementById("planResult");
@@ -1254,6 +1271,160 @@ function setupEnrollmentPlan() {
     link.click();
     URL.revokeObjectURL(link.href);
   });
+}
+
+// Live enrollment always uses a separately reviewed snapshot. Editing a preview
+// cannot change a running batch, and neither preview nor polling starts work.
+const batchView = {body: null, info: null, timer: null, revision: 0, busy: false};
+
+function batchButtons() {
+  const {info, busy} = batchView;
+  const running = info?.status === "running";
+  document.getElementById("batchFile").disabled = running || busy;
+  document.getElementById("batchReview").disabled = running || busy || !plan.download;
+  document.getElementById("batchPause").disabled = !running || busy || info?.pause_requested;
+  document.getElementById("batchStart").disabled = busy || !info || running ||
+    batchView.reviewedRevision !== plan.revision ||
+    !info.confirmation || ["changed", "complete"].includes(info.status) ||
+    info.requests + (info.rows[info.completed]?.requests || 0) > info.limit;
+}
+
+function renderBatch() {
+  const data = batchView.info;
+  document.getElementById("batchDetails").hidden = !data;
+  batchButtons();
+  if (!data) return;
+  const zh = state.lang === "zh";
+  const labels = {
+    ready: ["尚未开始", "Ready"], running: ["采集中", "Collecting"],
+    paused: ["已暂停", "Paused"], complete: ["全部完成", "Complete"],
+    interrupted: ["采集中断，当前型号需要重采", "Interrupted. The unfinished model will restart"],
+    missing_key: ["请先配置下一项的官方密钥", "Configure the next provider key"],
+    request_limit: ["上次因请求余额不足停止", "Stopped at the previous request limit"],
+    cost_limit: ["上次因试算余额不足停止", "Stopped at the previous scenario budget"],
+    unpriced: ["缺少单价或输出额度", "Missing rates or output limits"],
+    changed: ["本地指纹已变化，请核对", "A saved fingerprint changed. Review the file"],
+    failed: ["采集失败，请核对权限、服务、样本质量和本地存储", "Check provider access, sample quality and storage"],
+  };
+  const phase = data.pause_requested ? (zh ? "当前型号完成后将暂停" : "Pausing after this model")
+    : labels[data.status][zh ? 0 : 1];
+  const price = x => x == null ? (zh ? "未知" : "Unknown") : x + " " + data.currency;
+  const cap = data.budget == null ? "" : " / " + price(data.budget);
+  const summary = zh
+    ? `${phase}。已完成 ${data.completed}/${data.total} 项，已计请求 ${data.requests}/${data.limit}，累计试算 ${price(data.cost)}${cap}。`
+    : `${phase}. ${data.completed}/${data.total} complete, ${data.requests}/${data.limit} requests, scenario cost ${price(data.cost)}${cap}.`;
+  const next = data.rows[data.completed];
+  const short = next && data.status !== "running" && data.requests + next.requests > data.limit;
+  document.getElementById("batchStatus").textContent = summary + (short ?
+    (zh ? " 下一项请求余额不足。调整总请求预算后重新试算并核对。" : " Increase the total request budget and review again.") : "");
+  const bar = document.getElementById("batchProgress");
+  bar.max = data.total;
+  bar.value = data.completed;
+  const columns = zh ? ["型号","深度","预计请求","情景费用","进度"] :
+    ["Model","Depth","Planned requests","Scenario cost","Status"];
+  document.getElementById("batchModels").innerHTML = `<table><thead><tr>
+    ${columns.map(c=>`<th scope="col">${c}</th>`).join("")}</tr></thead><tbody>
+    ${data.rows.map((r,i)=>{
+      const status = i < data.completed ? (zh ? "已完成" : "Done") :
+        i === data.completed && data.status === "running" ? (zh ? "采集中" : "Active") :
+        r.refresh ? (zh ? "待更新" : "Will refresh") : (zh ? "待新建" : "New");
+      return `<tr><td>${escapeHtml(r.provider)} / ${escapeHtml(r.model)}</td>
+        <td>${escapeHtml(r.depth)}</td><td>${r.requests}</td><td>${escapeHtml(price(r.scenario_cost))}</td>
+        <td>${status}</td></tr>`;
+    }).join("")}</tbody></table>`;
+}
+
+async function syncBatch(action, body = batchView.body, load = false) {
+  if (!body || batchView.busy) return;
+  const rev = ++batchView.revision;
+  const planRevision = plan.revision;
+  const old = batchView.info;
+  const headers = {"Content-Type":"application/json"};
+  if (action === "start") {
+    if (!old?.confirmation || document.getElementById("batchStart").disabled) return;
+    const updates = old.rows.slice(old.completed).filter(r=>r.refresh).length;
+    const remaining = old.limit - old.requests;
+    const msg = state.lang === "zh"
+      ? `即将使用官方密钥采集，最多再发送 ${remaining} 次请求，涉及 ${updates} 份已有指纹更新。可能产生费用，试算金额不能限制真实扣费。确认继续？`
+      : `Use official keys for up to ${remaining} more requests, refreshing ${updates} existing files? Charges may exceed the estimate.`;
+    if (!confirm(msg)) return;
+    headers["X-VerityProbe-Execute"] = "paid";
+    headers["X-VerityProbe-Confirm"] = old.confirmation;
+  } else if (action === "pause") {
+    headers["X-VerityProbe-Pause"] = old.batch_id;
+  }
+  if (batchView.timer) clearTimeout(batchView.timer);
+  batchView.busy = true;
+  batchButtons();
+  const error = document.getElementById("batchError");
+  error.hidden = true;
+  try {
+    const fetchData = async op => {
+      const res = await fetch("/api/enrollment-batch/" + op, {method:"POST", headers:op==="review" ?
+        {"Content-Type":"application/json"} : headers, body});
+      const data = await res.json();
+      if (!res.ok) throw Error(data.detail || "Batch unavailable");
+      return data;
+    };
+    if (action !== "review") await fetchData(action);
+    const data = await fetchData("review");
+    if (rev !== batchView.revision) return;
+    if (action === "review" && planRevision !== plan.revision && old?.status !== "running") {
+      batchView.info = batchView.body = null;
+      return;
+    }
+    if (load) {
+      const saved = data.plan;
+      plan.items = saved.models.map(r=>({...r,input_per_million:r.input_per_million??"",
+        output_per_million:r.output_per_million??""}));
+      document.getElementById("planBudget").value=saved.budget??"";
+      document.getElementById("planRequests").value=saved.request_budget??"";
+      document.getElementById("planCurrency").value=saved.currency;
+      clearPlanResult();
+      renderPlanRows();
+      plan.download = JSON.stringify(saved,null,2);
+      document.getElementById("planDownload").disabled=false;
+    }
+    if (load || (action === "review" && old?.status !== "running")) {
+      batchView.reviewedRevision = plan.revision;
+    }
+    batchView.body = body;
+    batchView.info = data;
+    if (data.status === "running") batchView.timer = setTimeout(()=>syncBatch("review"),1200);
+    if (data.completed > (old?.completed || 0)) loadProfiles();
+  } catch (err) {
+    if (rev !== batchView.revision) return;
+    batchView.info = null;
+    error.hidden = false;
+    error.textContent = (state.lang === "zh" ? "操作未确认。请重新核对进度，后台任务可能仍在运行。" :
+      "Check progress again. A background batch may still be running. ") + err.message;
+  } finally {
+    batchView.busy = false;
+    renderBatch();
+  }
+}
+
+function setupBatch() {
+  document.getElementById("batchReview").addEventListener("click",()=>syncBatch("review",plan.download));
+  document.getElementById("batchStart").addEventListener("click",()=>syncBatch("start"));
+  document.getElementById("batchPause").addEventListener("click",()=>syncBatch("pause"));
+  document.getElementById("batchFile").addEventListener("change",async e=>{
+    const file=e.target.files[0];
+    if (!file) return;
+    e.target.value="";
+    try {
+      const content=await file.text();
+      if (!content.trim()) throw Error("Empty plan");
+      await syncBatch("review",content,true);
+    } catch {
+      batchView.info = null;
+      const error=document.getElementById("batchError");
+      error.hidden=false;
+      error.textContent=state.lang==="zh" ? "无法读取计划文件。" : "Cannot read the plan file.";
+      renderBatch();
+    }
+  });
+  batchButtons();
 }
 
 // Event Wiring
@@ -1434,6 +1605,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   setupEnrollmentPlan();
+  setupBatch();
 
   // Enroll form
   document.getElementById("enrollForm").addEventListener("submit", async (e) => {

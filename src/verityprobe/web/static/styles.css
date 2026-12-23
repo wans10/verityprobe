@@ -1133,3 +1133,10 @@ code {
 @media (max-width: 520px) {
   .plan-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+#batchDetails { margin-top: 16px; }
+#batchProgress { width: 100%; accent-color: var(--green); }
+#batchModels { max-height: 290px; margin: 12px 0; }
+#batchError { color: #fca5a5; }
+#batchFile { max-width: 100%; color: var(--text-muted); }
+#batchPanel .btn { white-space: normal; }

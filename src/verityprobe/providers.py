@@ -7,6 +7,7 @@ import hashlib
 import random
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -648,10 +649,23 @@ def output_limit(caps: EndpointCapabilities, probe_kind: str, max_tokens: int) -
         return max(max_tokens, caps.min_tokens_beh)
 
 
+class RequestStopped(RuntimeError):
+    """An explicit local stop must escape retry and provider error handling."""
+
+    def __init__(self, reason: Literal["request_limit", "cost_limit", "unpriced", "missing_key", "failed"]):
+        self.reason = reason
+        super().__init__(reason)
+
+
 class UnifiedLLMClient:
     """Async multi-provider LLM client with parameter auto-adaptation & capability caching."""
 
-    def __init__(self, mock_backend: MockLLMBackend | None = None, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(
+        self, mock_backend: MockLLMBackend | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        *, before_request: Callable[[httpx.Request], Awaitable[None]] | None = None,
+    ) -> None:
+        self._before_request = before_request
         self._mock = mock_backend or MockLLMBackend()
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
@@ -703,6 +717,8 @@ class UnifiedLLMClient:
         kwargs: dict[str, Any] = {"follow_redirects": False, "trust_env": True}
         if self._transport is not None:
             kwargs["transport"] = self._transport
+        if self._before_request is not None:
+            kwargs["event_hooks"] = {"request": [self._before_request]}
         return httpx.AsyncClient(**kwargs)
 
     async def __aenter__(self) -> UnifiedLLMClient:
@@ -853,6 +869,8 @@ class UnifiedLLMClient:
                 return None
             data = resp.json()
             return {str(item["id"]) for item in data.get("data", []) if "id" in item}
+        except RequestStopped:
+            raise
         except Exception:  # noqa: BLE001
             return None
 
@@ -963,6 +981,8 @@ class UnifiedLLMClient:
             try:
                 resp = await client.post(url, headers=headers, json=payload, timeout=timeout)
                 latency_ms = (time.perf_counter() - t0) * 1000.0
+            except RequestStopped:
+                raise
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
@@ -1096,6 +1116,8 @@ class UnifiedLLMClient:
             try:
                 resp = await client.post(url, headers=headers, json=payload, timeout=timeout)
                 latency_ms = (time.perf_counter() - t0) * 1000.0
+            except RequestStopped:
+                raise
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
@@ -1245,6 +1267,8 @@ class UnifiedLLMClient:
             try:
                 resp = await client.post(url, headers=headers, json=payload, timeout=timeout)
                 latency_ms = (time.perf_counter() - t0) * 1000.0
+            except RequestStopped:
+                raise
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
@@ -1340,6 +1364,8 @@ class UnifiedLLMClient:
             try:
                 resp = await client.post(url, headers=headers, json=payload, timeout=timeout)
                 latency_ms = (time.perf_counter() - t0) * 1000.0
+            except RequestStopped:
+                raise
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
