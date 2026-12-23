@@ -462,8 +462,14 @@ def compare_stylometry_profiles(
     shared = sorted(set(target.features) & set(reference.features))
     # Aggregates computed over different tasks cannot be aligned from saved
     # snippets. Keep support for two legacy, vector-only profiles.
-    target_ids = {pid for pid, text in target.sample_outputs.items() if text.strip()}
-    ref_ids = {pid for pid, text in reference.sample_outputs.items() if text.strip()}
+    def completed_tasks(style: StylometryProfile) -> set[str]:
+        if style.sample_outputs:
+            return {pid for pid, text in style.sample_outputs.items() if text.strip()}
+        # Public profiles keep task outcomes but discard all sample excerpts.
+        return {pid for pid,status in style.checks.items() if status in ("pass","fail","unknown")}
+
+    target_ids = completed_tasks(target)
+    ref_ids = completed_tasks(reference)
     has_tasks = bool(target.sample_outputs or reference.sample_outputs or target.checks or reference.checks)
     shared_tasks = len(target_ids & ref_ids)
     # A previous fingerprint may have only a vector. Missing metadata alone

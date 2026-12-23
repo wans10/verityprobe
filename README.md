@@ -162,6 +162,14 @@ Use the full archived `version` and `current` identifiers from the first command
 
 **Revision drift checks compare two samples only.** In 100 simulations per rate, the check flagged no cases at 5% or 10% random substitution and only seven at 25%. A quiet result cannot rule out routing changes. See [the replay and its limits](benchmarks/README.md#指纹版本偏移).
 
+### Share a reference safely
+
+Select **Public export** in the registry or run `verityprobe export-public PROFILE_ID --output-dir public-review`. The regular download may include answer excerpts and notes. Review the public copy locally before sharing. It retains model IDs, normalized short answers and task statistics. No command here uploads anything.
+
+Run `verityprobe audit-public public-review --json` to check the staged copy. The public library, CI and package checks also guard against conflicting labels, invalid counts, accidental duplicates and private fields. Follow the [review checklist](CONTRIBUTING.md). Automated checks cannot prove a provider served a particular model.
+
+In a [masked five-family replay](benchmarks/README.md#五家族盲测), one reference per family yielded 39 correct family calls across 248 queries and no model ID calls. With three per family, 33 of 43 ID calls matched and 10 were wrong. With all 62 labels present, all 86 ID calls matched. Removing the requested ID still yielded 18 wrong ID calls in 248 queries. The replay reuses public request labels and cannot estimate live relay accuracy.
+
 ### Which prompts distinguish models?
 
 Open the registry and expand **Probe quality**, or run `uv run verityprobe probe-quality`. Add `--json` for aggregate data. The analysis uses local fingerprints and makes no model calls or changes to scan panels.

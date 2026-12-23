@@ -32,6 +32,7 @@ from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, Verificat
 from verityprobe.probes.single_token import DEPTH_CONFIG
 from verityprobe.profile_health import profile_health
 from verityprobe.providers import UnifiedLLMClient
+from verityprobe.public_registry import SubmissionError, prepare_public, public_bytes
 from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import report_to_json, report_to_markdown
 from verityprobe.schedule import MAX_SPLIT_DELAY
@@ -283,6 +284,24 @@ def restore_profile(profile_id: str, req: RestoreRequest) -> dict:
     except OSError:
         raise HTTPException(status_code=409, detail="无法保存指纹版本，请检查本机存储。") from None
     return {"restored": req.version}
+
+
+@app.get("/api/profiles/{profile_id}/public")
+def public_profile(profile_id: str) -> PlainTextResponse:
+    profile = _get_registry().get_profile(profile_id)
+    if profile is None or profile.source != "user":
+        raise HTTPException(status_code=404, detail="请选择本机采集的真实指纹。")
+    try:
+        safe=prepare_public(profile)
+        content=public_bytes(safe)
+    except SubmissionError as exc:
+        raise HTTPException(status_code=422, detail=f"无法生成公开版（{exc}）。") from None
+    except ValueError:
+        raise HTTPException(status_code=422, detail="无法生成公开版。") from None
+    return PlainTextResponse(
+        content=content,media_type="application/json",
+        headers={"Content-Disposition":f'attachment; filename="{safe.profile_id}.json"'},
+    )
 
 
 @app.get("/api/profiles/{profile_id}/download")

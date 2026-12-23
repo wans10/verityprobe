@@ -22,6 +22,7 @@ from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
 from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
 from verityprobe.profile_health import profile_health
+from verityprobe.public_registry import SubmissionError, audit_public, prepare_public, public_bytes
 from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import (
     behavior_table,
@@ -487,6 +488,57 @@ def _health_text(health: dict) -> str:
     if health["review_due"]:
         label += " · 建议复核" if health["age_days"] is not None else " · 日期待核对"
     return label
+
+
+@app.command("audit-public")
+def check_public(
+    root: Path = typer.Argument(Path("fingerprints/official"),help="公开提交目录"),
+    as_json: bool = typer.Option(False,"--json",help="输出审核统计与错误代码"),
+) -> None:
+    """离线审核公开指纹，不会上传文件或验证采集来源。"""
+    try:
+        result, _ = audit_public(root)
+    except (OSError, SubmissionError):
+        raise typer.BadParameter("无法读取公开指纹目录。") from None
+    if as_json:
+        typer.echo(json.dumps(result,ensure_ascii=False,indent=2))
+    else:
+        typer.echo(f"检查 {result['files']} 份，通过 {result['accepted']} 份，拒绝 {result['rejected']} 份。")
+        for error in result["errors"]:
+            typer.echo(f"文件 #{error['file']}  {' / '.join(error['codes'])}")
+        for warning in result["warnings"]:
+            typer.echo(f"文件 #{warning['file']}  {warning['code']}")
+        typer.echo("文件按目录、文件名排序编号。仍需人工核对采集来源、型号和隐私。")
+    if result["rejected"]:
+        raise typer.Exit(1)
+
+
+@app.command("export-public")
+def export_public(
+    profile_id: str,
+    output_dir: Path = typer.Option(...,"--output-dir",help="公开版输出目录，已有文件不会被覆盖"),
+) -> None:
+    """从本机指纹生成供复核的公开版，不包含长答片段或备注。"""
+    profile=FingerprintRegistry().get_profile(profile_id)
+    if not profile or profile.source!="user":
+        raise typer.BadParameter("请选择本机采集的真实指纹。")
+    try:
+        safe=prepare_public(profile)
+        folder=output_dir/safe.family
+        if output_dir.is_symlink() or folder.is_symlink():
+            raise SubmissionError("unsafe_directory")
+        folder.mkdir(parents=True,exist_ok=True)
+        path=folder/(safe.profile_id+".json")
+        content=public_bytes(safe)
+        with path.open("xb") as f:
+            f.write(content)
+    except SubmissionError as exc:
+        raise typer.BadParameter(f"公开版检查未通过（{exc}）。") from None
+    except FileExistsError:
+        raise typer.BadParameter("文件已存在，请使用其他空目录。") from None
+    except (ValueError,OSError):
+        raise typer.BadParameter("无法导出，请检查指纹和保存目录。") from None
+    typer.echo(f"已生成 {path}。请核对短答词频与型号，尚未上传。")
 
 
 @app.command("fingerprint-versions")

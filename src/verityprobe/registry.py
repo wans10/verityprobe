@@ -23,7 +23,12 @@ from verityprobe.models import (
 from verityprobe.probes.single_token import get_probes_for_depth
 from verityprobe.profile_health import compare_revisions, profile_health
 
-_REPO_OFFICIAL_DIR = Path(__file__).resolve().parents[2] / "fingerprints" / "official"
+_PACKAGE_ROOT = Path(__file__).resolve().parent
+_PACKAGED_OFFICIAL = _PACKAGE_ROOT / "fingerprints" / "official"
+_REPO_OFFICIAL_DIR = (
+    _PACKAGE_ROOT.parents[1] / "fingerprints" / "official"
+    if _PACKAGE_ROOT.parent.name == "src" else _PACKAGED_OFFICIAL
+)
 _SAFE_SLUG = re.compile(r"[^a-zA-Z0-9._-]+")
 _LOCKS_GUARD = threading.Lock()
 _FILE_LOCKS: dict[Path, threading.Lock] = {}
@@ -91,6 +96,13 @@ class FingerprintRegistry:
         results: list[FingerprintProfile] = []
         if not root.is_dir():
             return results
+        if default_source=="official":
+            # Public data uses the same strict validator in CI and at runtime.
+            from verityprobe.public_registry import SubmissionError, audit_public
+            try:
+                return audit_public(root)[1]
+            except (OSError, SubmissionError):
+                return []
         for path in sorted(root.rglob("*.json")):
             if ".versions" in path.relative_to(root).parts:
                 continue
@@ -99,12 +111,6 @@ class FingerprintRegistry:
                 profile = FingerprintProfile.model_validate(data)
                 if profile.content_sha256 and profile.content_sha256 != _compute_profile_sha256(
                     profile
-                ):
-                    continue
-                if default_source == "official" and (
-                    not profile.content_sha256
-                    or profile.source == "demo"
-                    or profile.provider == "mock"
                 ):
                     continue
                 if profile.source != "demo" and profile.source != default_source:

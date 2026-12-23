@@ -57,7 +57,12 @@ Issues = "https://github.com/wans10/verityprobe/issues"
 verityprobe = "verityprobe.cli:app"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/verityprobe"]
+only-include = ["src/verityprobe", "fingerprints/official"]
+exclude = ["**/.versions/**", "**/.gitkeep"]
+
+[tool.hatch.build.targets.wheel.sources]
+"src" = ""
+"fingerprints/official" = "verityprobe/fingerprints/official"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

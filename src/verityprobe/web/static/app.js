@@ -498,7 +498,8 @@ async function loadProfiles() {
             <td>${p.has_tokenizer ? "✓" : "—"}</td>
             <td><span class="status-chip chip-pass">${escapeHtml(p.source)}</span></td>
             <td style="display:flex;gap:6px;">
-              <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/profiles/${encodeURIComponent(p.profile_id)}/download">导出 JSON</a>
+              <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/profiles/${encodeURIComponent(p.profile_id)}/download">${state.lang==="zh"?"完整 JSON":"Full JSON"}</a>
+              ${p.source==="user" ? `<button type="button" class="btn btn-secondary btn-sm" data-public-export="${escapeHtml(p.profile_id)}">${state.lang==="zh"?"导出公开版":"Public export"}</button>` : ""}
               ${p.source === "user" ? `<button class="btn btn-secondary btn-sm" data-versions="${escapeHtml(p.profile_id)}">${state.lang==="zh"?"版本":"Versions"}</button>` : ""}
               ${p.source === "user" ? `<button class="btn btn-danger btn-sm" data-del-profile="${escapeHtml(p.profile_id)}">删除</button>` : ""}
             </td>
@@ -509,6 +510,28 @@ async function loadProfiles() {
       </tbody>
     </table>
   `;
+  wrap.querySelectorAll("[data-public-export]").forEach(btn=>{
+    btn.addEventListener("click",async()=>{
+      const pid = btn.dataset.publicExport;
+      const zh = state.lang === "zh";
+      if (!confirm(zh ? "公开版仍包括模型 ID 和短答词频。下载后请核对隐私。此操作不会上传文件。" :
+        "The public copy retains the model ID and short-answer counts. Review it for privacy before sharing. This download does not upload anything.")) return;
+      btn.disabled=true;
+      try {
+        const res=await fetch(`/api/profiles/${encodeURIComponent(pid)}/public`);
+        if (!res.ok) throw Error((await res.json()).detail);
+        const link=document.createElement("a");
+        link.href=URL.createObjectURL(await res.blob());
+        link.download=pid+".json";
+        link.click();
+        URL.revokeObjectURL(link.href);
+      } catch(err) {
+        alert(err.message);
+      } finally {
+        btn.disabled=false;
+      }
+    });
+  });
   wrap.querySelectorAll("[data-versions]").forEach(btn=>{
     btn.addEventListener("click",()=>showVersions(btn.dataset.versions));
   });
