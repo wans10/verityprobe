@@ -1,9 +1,13 @@
-# Official Fingerprint Registry
+# Public reference library
 
-This directory stores **verified, real-API** fingerprint profiles submitted via Pull Request or enrolled directly with official provider API keys.
+`official/` is reserved for reviewed fingerprints collected directly from providers. The directory name describes the intended source. A checksum or an accepted file does not authenticate the deployment or contributor.
 
-- **No synthetic or fabricated fingerprints are ever stored in `official/`.**
-- Fingerprint JSON files contain **only** statistical token distributions, differential tokenizer deltas, stylometry metrics, and protocol metadata (plus a `content_sha256` checksum). They **never** contain API keys.
-- When you enroll a model locally via the Web UI or `verityprobe enroll`, it is saved to `~/.verityprobe/fingerprints/`. You can export it and submit it here as a PR to help the open-source community!
+Use **Public export** in the local registry or `verityprobe export-public PROFILE_ID --output-dir public-review`. The regular JSON download can contain private notes, output excerpts and serving metadata. Keep it and all local history files private.
 
-See [CONTRIBUTING.md](../CONTRIBUTING.md) for the full submission checklist.
+Before sharing, inspect every retained short answer and identifier. Only submit the public copy at `official/<family>/<profile_id>.json`. Follow the [contributor checklist](../CONTRIBUTING.md) to review provenance, privacy, alias ambiguity and independent replication. From the project root, run the following offline check.
+
+```bash
+uv run verityprobe audit-public fingerprints/official --json
+```
+
+The check accepts an empty directory with a blank `.gitkeep`. Zero accepted files means no public references are available. The CLI, GitHub CI and the runtime registry use the same file checks. Public entries remain separate from private user enrollments. Never submit simulation fixtures or public benchmark rows as direct references.

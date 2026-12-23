@@ -12,3 +12,9 @@ keys.json
 dist/
 build/
 .DS_Store
+
+# Local fingerprint revisions may contain excerpts of model replies.
+.versions/
+
+# Public export staging area. Review contents before copying selected files.
+/public-review/

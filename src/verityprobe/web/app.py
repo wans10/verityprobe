@@ -10,7 +10,7 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -25,11 +25,15 @@ from verityprobe.config import (
     save_keys,
 )
 from verityprobe.engine import VerityProbeEngine
+from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
+from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.history import DEFAULT_HISTORY_FILE, HistoryStore
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
 from verityprobe.probes.single_token import DEPTH_CONFIG
+from verityprobe.profile_health import profile_health
 from verityprobe.providers import UnifiedLLMClient
-from verityprobe.registry import FingerprintRegistry
+from verityprobe.public_registry import SubmissionError, prepare_public, public_bytes
+from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import report_to_json, report_to_markdown
 from verityprobe.schedule import MAX_SPLIT_DELAY
 from verityprobe.stats import probe_quality_report
@@ -249,10 +253,55 @@ async def list_profiles() -> dict[str, Any]:
                 "has_tokenizer": p.tokenizer.available,
                 "self_jsd_baseline": p.self_jsd_baseline,
                 "content_sha256": p.content_sha256[:12],
+                "health": profile_health(p),
             }
             for p in profiles
         ]
     }
+
+
+class RestoreRequest(BaseModel):
+    version: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expected_current: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@app.get("/api/profiles/{profile_id}/versions")
+def profile_versions(profile_id: str) -> dict:
+    try:
+        return _get_registry().versions(profile_id)
+    except EnrollmentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except OSError:
+        raise HTTPException(status_code=409, detail="无法读取指纹版本，请刷新后重试。") from None
+
+
+@app.post("/api/profiles/{profile_id}/restore")
+def restore_profile(profile_id: str, req: RestoreRequest) -> dict:
+    try:
+        _get_registry().restore(profile_id, req.version, expected_current=req.expected_current)
+    except EnrollmentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except OSError:
+        raise HTTPException(status_code=409, detail="无法保存指纹版本，请检查本机存储。") from None
+    return {"restored": req.version}
+
+
+@app.get("/api/profiles/{profile_id}/public")
+def public_profile(profile_id: str) -> PlainTextResponse:
+    profile = _get_registry().get_profile(profile_id)
+    if profile is None or profile.source != "user":
+        raise HTTPException(status_code=404, detail="请选择本机采集的真实指纹。")
+    try:
+        safe=prepare_public(profile)
+        content=public_bytes(safe)
+    except SubmissionError as exc:
+        raise HTTPException(status_code=422, detail=f"无法生成公开版（{exc}）。") from None
+    except ValueError:
+        raise HTTPException(status_code=422, detail="无法生成公开版。") from None
+    return PlainTextResponse(
+        content=content,media_type="application/json",
+        headers={"Content-Disposition":f'attachment; filename="{safe.profile_id}.json"'},
+    )
 
 
 @app.get("/api/profiles/{profile_id}/download")
@@ -269,7 +318,10 @@ async def download_profile(profile_id: str) -> PlainTextResponse:
 
 @app.delete("/api/profiles/{profile_id}")
 async def delete_profile(profile_id: str) -> dict[str, Any]:
-    ok = _get_registry().delete_profile(profile_id)
+    try:
+        ok = _get_registry().delete_profile(profile_id)
+    except (ValueError, OSError):
+        raise HTTPException(status_code=409, detail="删除未完成，请检查本地指纹及历史文件。") from None
     if not ok:
         raise HTTPException(status_code=404, detail="仅支持删除本机采集的指纹 / Profile not found in user store")
     return {"deleted": True, "profile_id": profile_id}
@@ -379,6 +431,57 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
 
     asyncio.create_task(_worker())
     return {"job_id": job_id}
+
+
+@app.post("/api/enrollment-plan")
+async def preview_enrollment(request: Request) -> dict[str, Any]:
+    """Preview only. Never resolve keys or enqueue a job, even for malformed input."""
+    try:
+        plan = parse_plan(await request.body())
+        return plan_enrollment(plan, _get_registry())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+_BATCH_TASKS: set[asyncio.Task] = set()
+
+
+def _batch_done(task: asyncio.Task) -> None:
+    _BATCH_TASKS.discard(task)
+    if not task.cancelled():
+        # The durable checkpoint exposes interrupted work without raw exception text.
+        task.exception()
+
+
+@app.post("/api/enrollment-batch/{action}")
+async def enrollment_batch(action: Literal["review", "start", "pause"], request: Request) -> dict:
+    """Keep paid execution separate from the preview and require a fresh review."""
+    try:
+        plan = parse_plan(await request.body())
+        batch = EnrollmentBatch(plan, _get_registry())
+        if action == "review":
+            return batch.review()
+        if action == "pause":
+            if request.headers.get("X-VerityProbe-Pause") != batch.id:
+                raise HTTPException(status_code=409, detail="请先核对当前采集计划。")
+            return batch.pause()
+        ticket = request.headers.get("X-VerityProbe-Confirm")
+        if not ticket or request.headers.get("X-VerityProbe-Execute") != "paid":
+            raise HTTPException(status_code=400, detail="未确认真实采集，未发起请求。")
+        task = asyncio.create_task(batch.run(confirm=True, ticket=ticket))
+        _BATCH_TASKS.add(task)
+        task.add_done_callback(_batch_done)
+        await asyncio.sleep(0)
+        if task.done():
+            _BATCH_TASKS.discard(task)
+            return task.result()
+        return batch.status()
+    except ValueError:
+        raise HTTPException(status_code=422, detail="计划无效或指纹文件冲突。") from None
+    except BatchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except OSError:
+        raise HTTPException(status_code=409, detail="无法读写采集进度，请检查本地存储。") from None
 
 
 @app.post("/api/jobs/enroll")

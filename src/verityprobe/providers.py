@@ -7,6 +7,7 @@ import hashlib
 import random
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -613,10 +614,58 @@ class EndpointCapabilities:
     rate_limit_hits: int = 0
 
 
+PREFLIGHT_PROMPT = "Reply with ONLY the integer 7."
+
+
+def initial_capabilities(endpoint: EndpointConfig) -> EndpointCapabilities:
+    """Initial settings before provider negotiation, also used in offline plans."""
+    caps = EndpointCapabilities()
+    if endpoint.provider in ("openai", "xai", "openai_compat") and _is_reasoning_model_name(endpoint.model):
+        caps.token_param = "max_completion_tokens"
+        lower = endpoint.model.lower()
+        if "gpt-6.2-sol" in lower:
+            caps.requires_reasoning = True
+            caps.supports_temperature = False
+            caps.reasoning_effort = "low"
+            caps.min_tokens_single = caps.min_tokens_tok = 256
+        elif "gpt-5" in lower or "gpt-6" in lower:
+            caps.reasoning_effort = "none"
+    if "claude-opus-5-5" in endpoint.model.lower().replace(".", "-"):
+        caps.supports_temperature = False
+        # Thinking is always on and consumes the same output budget as the answer.
+        caps.requires_reasoning = True
+        caps.min_tokens_single = caps.min_tokens_tok = 256
+    return caps
+
+
+def output_limit(caps: EndpointCapabilities, probe_kind: str, max_tokens: int) -> int:
+    if probe_kind == "single_token":
+        return max(max_tokens, caps.min_tokens_single)
+    elif probe_kind == "tokenizer":
+        return max(max_tokens, caps.min_tokens_tok)
+    elif probe_kind == "hard":
+        return max(max_tokens, caps.min_tokens_hard)
+    else:
+        return max(max_tokens, caps.min_tokens_beh)
+
+
+class RequestStopped(RuntimeError):
+    """An explicit local stop must escape retry and provider error handling."""
+
+    def __init__(self, reason: Literal["request_limit", "cost_limit", "unpriced", "missing_key", "failed"]):
+        self.reason = reason
+        super().__init__(reason)
+
+
 class UnifiedLLMClient:
     """Async multi-provider LLM client with parameter auto-adaptation & capability caching."""
 
-    def __init__(self, mock_backend: MockLLMBackend | None = None, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(
+        self, mock_backend: MockLLMBackend | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        *, before_request: Callable[[httpx.Request], Awaitable[None]] | None = None,
+    ) -> None:
+        self._before_request = before_request
         self._mock = mock_backend or MockLLMBackend()
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
@@ -660,22 +709,7 @@ class UnifiedLLMClient:
         caps = self._caps_cache.get(key)
         if caps is not None:
             return caps
-        caps = EndpointCapabilities()
-        if endpoint.provider in ("openai", "xai", "openai_compat") and _is_reasoning_model_name(endpoint.model):
-            caps.token_param = "max_completion_tokens"
-            lower = endpoint.model.lower()
-            if "gpt-6.2-sol" in lower:
-                caps.requires_reasoning = True
-                caps.supports_temperature = False
-                caps.reasoning_effort = "low"
-                caps.min_tokens_single = caps.min_tokens_tok = 256
-            elif "gpt-5" in lower or "gpt-6" in lower:
-                caps.reasoning_effort = "none"
-        if "claude-opus-5-5" in endpoint.model.lower().replace(".", "-"):
-            caps.supports_temperature = False
-            # Thinking is always on and consumes the same output budget as the answer.
-            caps.requires_reasoning = True
-            caps.min_tokens_single = caps.min_tokens_tok = 256
+        caps = initial_capabilities(endpoint)
         self._caps_cache[key] = caps
         return caps
 
@@ -683,6 +717,8 @@ class UnifiedLLMClient:
         kwargs: dict[str, Any] = {"follow_redirects": False, "trust_env": True}
         if self._transport is not None:
             kwargs["transport"] = self._transport
+        if self._before_request is not None:
+            kwargs["event_hooks"] = {"request": [self._before_request]}
         return httpx.AsyncClient(**kwargs)
 
     async def __aenter__(self) -> UnifiedLLMClient:
@@ -764,7 +800,7 @@ class UnifiedLLMClient:
 
         resp = await self.complete(
             endpoint,
-            "Reply with ONLY the integer 7.",
+            PREFLIGHT_PROMPT,
             max_tokens=16,
             temperature=1.0,
             probe_id="preflight",
@@ -833,6 +869,8 @@ class UnifiedLLMClient:
                 return None
             data = resp.json()
             return {str(item["id"]) for item in data.get("data", []) if "id" in item}
+        except RequestStopped:
+            raise
         except Exception:  # noqa: BLE001
             return None
 
@@ -877,14 +915,7 @@ class UnifiedLLMClient:
             )
 
         caps = self._get_caps(endpoint)
-        if probe_kind == "single_token":
-            effective_max = max(max_tokens, caps.min_tokens_single)
-        elif probe_kind == "tokenizer":
-            effective_max = max(max_tokens, caps.min_tokens_tok)
-        elif probe_kind == "hard":
-            effective_max = max(max_tokens, caps.min_tokens_hard)
-        else:
-            effective_max = max(max_tokens, caps.min_tokens_beh)
+        effective_max = output_limit(caps, probe_kind, max_tokens)
 
         if endpoint.provider == "anthropic":
             return await self._call_anthropic(
@@ -950,6 +981,8 @@ class UnifiedLLMClient:
             try:
                 resp = await client.post(url, headers=headers, json=payload, timeout=timeout)
                 latency_ms = (time.perf_counter() - t0) * 1000.0
+            except RequestStopped:
+                raise
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
@@ -1083,6 +1116,8 @@ class UnifiedLLMClient:
             try:
                 resp = await client.post(url, headers=headers, json=payload, timeout=timeout)
                 latency_ms = (time.perf_counter() - t0) * 1000.0
+            except RequestStopped:
+                raise
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
@@ -1232,6 +1267,8 @@ class UnifiedLLMClient:
             try:
                 resp = await client.post(url, headers=headers, json=payload, timeout=timeout)
                 latency_ms = (time.perf_counter() - t0) * 1000.0
+            except RequestStopped:
+                raise
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
@@ -1327,6 +1364,8 @@ class UnifiedLLMClient:
             try:
                 resp = await client.post(url, headers=headers, json=payload, timeout=timeout)
                 latency_ms = (time.perf_counter() - t0) * 1000.0
+            except RequestStopped:
+                raise
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 

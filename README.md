@@ -95,6 +95,40 @@ The pilot sets the confirmation cutoff before the fresh batch. An initial alert 
 
 A routing warning warrants a repeat with matched settings. Temperature changes, caching or system prompts can cause drift. The screen cannot identify a substitute or measure its routing share. Quick scans missed most partial replacements in the simulation. See the [offline experiments](benchmarks/README.md#混合路由筛查).
 
+### Preview an enrollment batch
+
+In the enrollment tab, add models in priority order, choose depths and optionally set budgets. Select **Preview only** for per-model requests, local refresh warnings and the number of consecutive entries covered from the start. The preview uses no keys, checks no account permissions and never starts an enrollment. Download the JSON plan for reuse on the command line.
+
+```bash
+uv run verityprobe plan-enrollment examples/enrollment-plan.json
+uv run verityprobe plan-enrollment verityprobe-plan.json --json
+```
+
+The first command uses [five placeholder model IDs](examples/enrollment-plan.json). The second reads a downloaded plan. Quick, standard and deep make 71, 203 and 504 probes per model. A successful enrollment also makes one preflight and one catalog request. Five standard entries therefore plan 1,025 requests. A 1,000-request budget covers the first four. Plans accept up to 100 entries. Keep keys out of the file. The planner flags duplicate destinations, conflicting IDs and corrupt existing files.
+
+**Use the price scenario for planning only.** Supply both `input_per_million` and `output_per_million` per model in one currency (`CNY` or `USD`). Missing rates leave the total unknown. Optional `request_budget` and `budget` compare requests and spending respectively. This scenario assumes one input token per UTF-8 prompt byte and full initial output limits, including preflight. Catalog requests contribute no tokens. Protocol overhead, additional reasoning, tiered pricing, negotiation and retries are excluded. Actual bills may be higher or lower. The preview cannot cap spending.
+
+### Run or resume a batch
+
+1. Use real model IDs available to your account, preview the plan and keep the downloaded JSON. The example IDs are placeholders. Configure provider keys separately. **Never put credentials in the plan.**
+2. Review the preview or load the downloaded file in **Batch enrollment and resume**. Check the pending updates and limits. Only a confirmed start or resume calls the providers. Models run in order, with one active batch per local data directory.
+3. A pause takes effect after the current model finishes. Closing the page leaves the worker running. Reload the same plan after a restart. Missing keys, failed enrollments, quality checks or insufficient budgets can stop the batch. Completed files are retained. An unfinished model restarts from its first request, with earlier charges still counted.
+4. To raise the cumulative limits, edit just the request or spending budget, preview again and keep the updated file. **Changing model IDs, providers, order, depth, currency or rates creates a different batch that can repeat charges and refresh files.**
+
+The first command only checks status. The second authorizes paid execution or resume. Run the third from another terminal to request a pause.
+
+```bash
+uv run verityprobe enroll-batch verityprobe-plan.json
+uv run verityprobe enroll-batch verityprobe-plan.json --execute
+uv run verityprobe enroll-batch verityprobe-plan.json --pause
+```
+
+**Request limits** count HTTP attempts before dispatch, including preflights, catalog queries, negotiation and retries. The default cap is the preview total, leaving no extra room for retries. A model starts only if its expected requests fit. Retries can exhaust the cap mid-model. A crash may count reserved requests that were never sent. In the five-family simulation, a 1,000-request cap stopped after four models and 820 attempts. Raising the cap to 1,025 completed the fifth. Running the same plan again added no calls.
+
+**Spending limits apply to the planning scenario only.** Each attempt, including retries, uses prompt bytes, requested output limits and supplied rates. Missing rates or unknown output limits stop a money-limited run. Real billing can differ due to metering, extra reasoning and protocol overhead. For a hard monetary cap, also use provider-side controls.
+
+Keep the plan, fingerprints and local checkpoints in `~/.verityprobe/batches/` together for recovery. Checkpoints contain progress and checksums, without keys, plan text or replies. Missing or modified completed fingerprints must be reviewed and restored. Deleting a checkpoint may repeat charges. Completed batches do not run again. Use individual enrollment below to refresh one model.
+
 ### Build a library
 
 Use direct provider keys for enrollment. Set each model variable to an ID available to your account. The Web UI can query the provider's catalog.
@@ -112,6 +146,29 @@ uv run verityprobe identify --base-url https://relay.example/v1 \
 ```
 
 To distinguish versions, enroll more than one ID from the same family. The default directory is `~/.verityprobe/fingerprints/`. Repeating the same family, ID and depth updates a file. Use a separate `--save-dir` for independent replication. Duplicate profiles for one ID do not add extra family votes.
+
+### Fingerprint quality and local versions
+
+The registry reports valid short answers against the full planned depth, including missing prompts. Six complete standard prompts give 60/180. Usable samples need six prompts with three valid replies each, at least 30 such replies covering 60% of the plan, diversity and a constrained prompt. Format, pack and stability checks also apply. Ineligible real profiles remain visible but are excluded from verification. Passing these checks cannot establish provenance or model identity.
+
+Choose **Versions** to see older local files, compare the latest change and restore a previous version. Each update or restore backs up the current file first. Archives never enter the candidate list. A reminder after 30 days or with an invalid date neither disables the reference nor launches enrollment.
+
+```bash
+uv run verityprobe fingerprint-versions "$PROFILE_ID" --json
+uv run verityprobe restore-fingerprint "$PROFILE_ID" --version "$VERSION" --current "$CURRENT"
+```
+
+Use the full archived `version` and `current` identifiers from the first command. The second command changes the active file. Review again if it has changed. Restoring a file tracked by a completed batch can block resume until reviewed. Private archives under `~/.verityprobe/fingerprints/.versions/` include sample excerpts. Keep them out of public contributions. Custom save directories hold their own archives. The UI and CLI manage the default local registry only. Deleting a local profile also deletes its archived versions.
+
+**Revision drift checks compare two samples only.** In 100 simulations per rate, the check flagged no cases at 5% or 10% random substitution and only seven at 25%. A quiet result cannot rule out routing changes. See [the replay and its limits](benchmarks/README.md#指纹版本偏移).
+
+### Share a reference safely
+
+Select **Public export** in the registry or run `verityprobe export-public PROFILE_ID --output-dir public-review`. The regular download may include answer excerpts and notes. Review the public copy locally before sharing. It retains model IDs, normalized short answers and task statistics. No command here uploads anything.
+
+Run `verityprobe audit-public public-review --json` to check the staged copy. The public library, CI and package checks also guard against conflicting labels, invalid counts, accidental duplicates and private fields. Follow the [review checklist](CONTRIBUTING.md). Automated checks cannot prove a provider served a particular model.
+
+In a [masked five-family replay](benchmarks/README.md#五家族盲测), one reference per family yielded 39 correct family calls across 248 queries and no model ID calls. With three per family, 33 of 43 ID calls matched and 10 were wrong. With all 62 labels present, all 86 ID calls matched. Removing the requested ID still yielded 18 wrong ID calls in 248 queries. The replay reuses public request labels and cannot estimate live relay accuracy.
 
 ### Which prompts distinguish models?
 

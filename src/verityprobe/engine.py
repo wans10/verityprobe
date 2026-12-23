@@ -48,8 +48,9 @@ from verityprobe.probes.tokenizer import (
     build_tokenizer_prompt,
     compute_local_tiktoken_profile,
 )
+from verityprobe.profile_health import profile_health
 from verityprobe.providers import MOCK_PERSONAS, MockLLMBackend, UnifiedLLMClient
-from verityprobe.registry import FingerprintRegistry
+from verityprobe.registry import FingerprintRegistry, enrollment_id
 from verityprobe.routing import (
     FOLLOWUP_LIMIT,
     FOLLOWUP_REPEATS,
@@ -114,10 +115,6 @@ def _canonical_template_key(text: str) -> str:
     if not raw_key:
         return ""
     return _RE_DYNAMIC_TEMPLATE.sub("<#>", raw_key)
-
-
-def _slug(value: str) -> str:
-    return "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in value).strip("_")
 
 
 def _sampling_differs(target: FingerprintProfile, reference: FingerprintProfile) -> bool:
@@ -544,7 +541,7 @@ class VerityProbeEngine:
         inferred_family = family or infer_family_from_model_name(endpoint.model)
         simulated = endpoint.provider == "mock" or endpoint.base_url.startswith("mock://")
         settings = self.client.sampling_settings(endpoint)
-        profile_id = f"{inferred_family}_{_slug(endpoint.model)}_{depth}"
+        profile_id = enrollment_id(inferred_family, endpoint.model, depth)
         if focused:
             profile_id += "_focused"
         profile = FingerprintProfile(
@@ -597,6 +594,14 @@ class VerityProbeEngine:
         notes: str = "",
     ) -> tuple[FingerprintProfile, Path]:
         """Collect an official reference fingerprint, calibrate split-half JSD, and save."""
+        family = family or infer_family_from_model_name(endpoint.model)
+        destination = FingerprintProfile(
+            profile_id=enrollment_id(family, endpoint.model, depth),
+            provider=endpoint.provider, family=family, depth=depth,
+            model_id=endpoint.model, display_name=display_name or endpoint.model,
+            source="demo" if endpoint.provider == "mock" or endpoint.base_url.startswith("mock://") else "user",
+        )
+        self.registry.check_destination(destination, save_dir)
         _emit(progress_cb, {"stage": "preflight", "done": 0, "total": 100, "message": f"正在预检官方模型 {endpoint.model}..."})
         pf = await self.client.preflight(endpoint)
         if not pf["ok"]:
@@ -614,7 +619,7 @@ class VerityProbeEngine:
         )
         quality = compare_single_token_profiles(profile.single_token, profile.single_token, n_permutations=1)
         if (
-            not quality["sufficient_data"]
+            not quality["sufficient_data"] or not profile_health(profile)["usable"]
             or _stats.get("within_scan", {}).get("suspect")
             or profile.protocol_dna.mixed_backend_suspect
             or profile.protocol_dna.constant_template_suspect
@@ -699,7 +704,7 @@ class VerityProbeEngine:
         if contrast_profile is not None:
             if depth not in ("standard", "deep"):
                 raise ContrastError("替代指纹需要标准或深度实时对照。")
-            candidates = self.registry.list_profiles()
+            candidates = self.registry.reference_profiles()
             contrast = select_contrast(
                 contrast_profile, candidates, target_endpoint, official_endpoint,
                 {probe.probe_id for probe in st_probes},
@@ -742,7 +747,7 @@ class VerityProbeEngine:
 
         # Keep the same preflight snapshot if a nomination was validated.
         if candidates is None:
-            candidates = self.registry.list_profiles()
+            candidates = self.registry.reference_profiles()
         # The two sides can progress at very different rates. Count actual
         # completed calls for a monotonic progress display.
         completed = 0
@@ -986,7 +991,7 @@ class VerityProbeEngine:
         ):
             raise ValueError("逐题复核仅适用于标准或深度溯源识别")
         candidates = select_references(
-            candidate_profiles if candidate_profiles is not None else self.registry.list_profiles(),
+            candidate_profiles if candidate_profiles is not None else self.registry.reference_profiles(),
             probe_pack_version=PROBE_PACK_VERSION,
             simulated=target_endpoint.provider == "mock" or target_endpoint.base_url.startswith("mock://"),
         )

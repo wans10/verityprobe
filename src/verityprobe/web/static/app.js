@@ -72,11 +72,22 @@ const I18N = {
     m4_desc: "比较长文本计数、逻辑题和结构化输出得分。异常时更换时段或长度复测。",
     m5_title: "低频回答与计数波动",
     m5_desc: "检查低频回答与同题计数波动。该层复用短答样本，不能据此估算换模比例。",
+    batch_title: "批量采集与续采",
+    batch_hint: "先核对计划，确认后才会使用本机已配置的官方密钥。请下载并保留计划文件，重启后载入同一份计划即可查看进度。",
+    batch_file: "载入已下载的计划 JSON", batch_review: "核对试算计划与进度",
+    batch_start: "开始或继续采集（会产生费用）", batch_pause: "当前型号完成后暂停",
+    batch_limit: "所有重试都计入请求上限。金额按试算规则控制，实际账单可能更高。暂停会等待当前型号完成，关闭网页不会暂停。修改型号、顺序、币种或单价将创建新批次。",
+    plan_title: "批量采集试算",
+    plan_hint: "只在本机计算，不用密钥，不会启动采集。按优先顺序添加型号。单价可留空，统一使用同一币种。",
+    plan_add: "＋ 添加型号", plan_requests: "请求预算（可选）", plan_budget: "金额预算（可选）",
+    plan_currency: "币种（不换算汇率）", plan_preview: "只试算，不采集", plan_download: "下载计划 JSON",
+    plan_note: "请求数包含每个型号各一次预检和列表查询。费用按输入每个 UTF-8 字节一个 Token、输出用满初始额度试算，不含封装、协商、额外推理和重试。实际费用可能更高，试算不会限制真实扣费。",
     enroll_title: "官Key安全托管与官方指纹采集",
     enroll_desc: "主动保存的密钥存于本机 ~/.verityprobe/keys.json（权限 0600，明文）。采集时仅向对应厂商发送。",
     enroll_action_title: "一键采集官方基准指纹",
     lbl_provider: "官方厂商",
     lbl_model_id: "官方模型 ID",
+    profile_quality_hint: "短答质量按该档位的计划次数计算。满 30 天提醒复核，不自动重采。历史版本只保存在本机，不参与识别。",
     reg_title: "本地与官方指纹库",
     reg_desc: "导出的指纹用于复核和共享。提交前请检查模型 ID、采集来源和输出片段。",
     recheck_hint: "实验性逐题复核（不增加请求。真实版本未入库时，可能更容易误认相近版本）",
@@ -141,11 +152,22 @@ const I18N = {
     m4_desc: "Check long-context counts, logic and structured outputs. Retest anomalies at other lengths and times.",
     m5_title: "Rare answers and token count changes",
     m5_desc: "Inspect rare answers and varying counts for identical prompts. These reuse the short answers and cannot estimate a routing fraction.",
+    batch_title: "Batch enrollment and resume",
+    batch_hint: "Review the plan before using locally configured provider keys. Download the plan and reload the same file after restarting to check progress.",
+    batch_file: "Load a downloaded JSON plan", batch_review: "Review plan and progress",
+    batch_start: "Start or resume (charges apply)", batch_pause: "Pause after this model",
+    batch_limit: "All retries count against the request limit. Actual charges may exceed the scenario budget. Closing this tab does not pause a batch. Changing models, order, currency or rates creates a new batch.",
+    plan_title: "Plan a batch of enrollments",
+    plan_hint: "Preview locally without keys or model calls. Add models in priority order. Rates are optional. Use one currency for all entries.",
+    plan_add: "+ Add model", plan_requests: "Request budget (optional)", plan_budget: "Spending budget (optional)",
+    plan_currency: "Currency (no conversion)", plan_preview: "Preview only", plan_download: "Download plan JSON",
+    plan_note: "Includes one preflight and one catalog request per model. Assumes one input token per UTF-8 byte and full initial output limits. Excludes protocol overhead, negotiation, extra reasoning and retries. Actual costs can be higher. This preview cannot limit spending.",
     enroll_title: "Official API Keys & Fingerprint Enrollment",
     enroll_desc: "Saved keys are stored in plaintext at ~/.verityprobe/keys.json with mode 0600. Enrollment sends them to the selected provider.",
     enroll_action_title: "Enroll an Official Reference Fingerprint",
     lbl_provider: "Official Provider",
     lbl_model_id: "Official Model ID",
+    profile_quality_hint: "Short-answer quality uses the planned sample size. Review reminders start after 30 days. No automatic requests. Local archives never enter rankings.",
     reg_title: "Local & Official Fingerprint Registry",
     reg_desc: "Review model IDs, provenance and output excerpts before sharing exported profiles.",
     recheck_hint: "Experimental prompt recheck (no extra requests, higher risk of a wrong ID if the actual revision is missing)",
@@ -174,6 +196,9 @@ function applyLang() {
   renderProviderCards();
   renderProbeQuality();
   renderContrastProfiles();
+  renderPlanResult();
+  renderBatch();
+  if (document.getElementById("tab-registry").classList.contains?.("active")) loadProfiles();
 }
 
 function switchTab(tabName) {
@@ -203,6 +228,7 @@ function renderProviderDropdowns() {
   eSel.innerHTML = opts;
   vSel.value = prevV;
   eSel.value = prevE;
+  renderPlanRows();
 }
 
 function renderProviderCards() {
@@ -336,7 +362,98 @@ function renderContrastProfiles() {
   select.value = !select.disabled && profiles.some(p => p.profile_id === previous) ? previous : "";
 }
 
+function versionDate(value) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "—";
+  return new Date(value).toLocaleString(state.lang === "zh" ? "zh-CN" : "en-US");
+}
+
+function healthText(data) {
+  if (!data) return "—";
+  const zh = state.lang === "zh";
+  const count = data.planned ? ` · ${data.valid}/${data.planned}` : "";
+  const date = data.age_days == null ? (zh ? " · 日期待核对" : " · Check date") :
+    data.review_due ? (zh ? ` · 已过 ${data.age_days} 天，建议复核` : ` · Review after ${data.age_days} days`) : "";
+  return (zh ? data.zh : data.en) + count + date;
+}
+
+function driftText(drift) {
+  const zh = state.lang === "zh";
+  if (!drift.available) {
+    const reasons = {
+      no_history: ["尚无历史版本。", "No earlier version."],
+      settings: ["采样设置不同或缺失，跳过比较。", "Sampling settings differ or are missing."],
+      invalid_archive: ["上一份历史文件异常，跳过比较。", "The last archive failed validation."],
+      different_profile: ["版本或题包不兼容。", "Incompatible versions or probe packs."],
+    };
+    return (reasons[drift.reason] || ["可比短答不足。", "Insufficient comparable answers."])[zh ? 0 : 1];
+  }
+  const verdict = drift.suspect ? (zh ? "短答明显偏移，请复测" : "Short answers shifted. Retest")
+    : (zh ? "未检出明显偏移" : "No substantial drift detected");
+  const detail = zh ? "只比较最近一次被替换的版本，不能据此确认厂商更换了模型。" :
+    "Only the last displaced version was compared. A shift cannot establish a provider model change.";
+  return `${verdict} · ${drift.paired_answers} ${zh ? "对" : "pairs"} · p=${drift.permutation_p} · ${detail}`;
+}
+
+let versionRequest = 0;
+async function showVersions(pid) {
+  const rev = ++versionRequest;
+  const box = document.getElementById("profileVersions");
+  const zh = state.lang === "zh";
+  const base = "/api/profiles/" + encodeURIComponent(pid);
+  box.hidden = false;
+  box.textContent = zh ? "正在读取本地版本…" : "Loading local versions…";
+  try {
+    const res = await fetch(base + "/versions");
+    const data = await res.json();
+    if (rev !== versionRequest) return;
+    if (!res.ok) throw Error(data.detail);
+    box.innerHTML = `<div class="card-header-row">
+      <strong>${escapeHtml(pid)} · ${zh ? "本地版本" : "Local versions"}</strong>
+      <button type="button" class="btn btn-ghost btn-sm" data-close-versions>${zh ? "关闭" : "Close"}</button>
+      </div>
+      <p>${zh ? "当前" : "Current"} · ${escapeHtml(versionDate(data.created_at))}
+        · ${escapeHtml(healthText(data.health))}</p>
+      <p class="${data.drift.suspect ? "chip-warn" : "card-hint"}">${escapeHtml(driftText(data.drift))}</p>
+      ${data.versions.map((entry,i) => `<div class="version-row">
+        <span>${entry.valid ? escapeHtml(versionDate(entry.created_at)) + " · " +
+           escapeHtml(healthText(entry.health)) : (zh ? "校验失败" : "Invalid file")}
+          · <code>${escapeHtml(entry.version.slice(0,12))}</code></span>
+        <button type="button" class="btn btn-secondary btn-sm" data-restore-index="${i}"
+          ${entry.restorable ? "" : "disabled"}>${zh ? "恢复此版" : "Restore"}</button>
+      </div>`).join("")}`;
+    box.querySelector("[data-close-versions]").addEventListener("click",()=>{box.hidden=true;versionRequest++;});
+    box.querySelectorAll("[data-restore-index]").forEach(button => {
+      button.addEventListener("click", async () => {
+        const entry = data.versions[Number(button.dataset.restoreIndex)];
+        if (!entry.restorable || rev !== versionRequest) return;
+        const when = versionDate(entry.created_at);
+        if (!confirm(zh ? `恢复 ${pid} 在 ${when} 采集的版本？会先备份当前版本。关联的批量任务可能需要复核。` :
+          `Restore ${pid} from ${when}? The current version will be backed up. Related batches may need review.`)) return;
+        button.disabled=true;
+        try {
+          const result = await fetch(base+"/restore", {
+            method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({version:entry.version,expected_current:data.current}),
+          });
+          if (!result.ok) throw Error((await result.json()).detail);
+          if (rev === versionRequest) {
+            await loadProfiles();
+            await showVersions(pid);
+          }
+        } catch(err) {
+          if (rev === versionRequest) box.textContent=err.message;
+        }
+      });
+    });
+    box.scrollIntoView({block:"nearest"});
+  } catch(err) {
+    if (rev === versionRequest) box.textContent = err.message;
+  }
+}
+
 async function loadProfiles() {
+  versionRequest++;
+  document.getElementById("profileVersions").hidden = true;
   const res = await fetch("/api/profiles");
   const data = await res.json();
   state.profiles = data.profiles || [];
@@ -362,6 +479,7 @@ async function loadProfiles() {
           <th>家族</th>
           <th>深度</th>
           <th>探针数</th>
+          <th>${state.lang === "zh" ? "短答质量" : "Short answers"}</th>
           <th>Tokenizer</th>
           <th>来源</th>
           <th>操作</th>
@@ -376,10 +494,13 @@ async function loadProfiles() {
             <td>${escapeHtml(p.family)}</td>
             <td>${escapeHtml(p.depth)}</td>
             <td>${escapeHtml(p.probe_count)}</td>
+            <td><span class="status-chip ${p.health?.usable && !p.health.review_due ? "chip-pass" : "chip-warn"}">${escapeHtml(healthText(p.health))}</span></td>
             <td>${p.has_tokenizer ? "✓" : "—"}</td>
             <td><span class="status-chip chip-pass">${escapeHtml(p.source)}</span></td>
             <td style="display:flex;gap:6px;">
-              <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/profiles/${encodeURIComponent(p.profile_id)}/download">导出 JSON</a>
+              <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/profiles/${encodeURIComponent(p.profile_id)}/download">${state.lang==="zh"?"完整 JSON":"Full JSON"}</a>
+              ${p.source==="user" ? `<button type="button" class="btn btn-secondary btn-sm" data-public-export="${escapeHtml(p.profile_id)}">${state.lang==="zh"?"导出公开版":"Public export"}</button>` : ""}
+              ${p.source === "user" ? `<button class="btn btn-secondary btn-sm" data-versions="${escapeHtml(p.profile_id)}">${state.lang==="zh"?"版本":"Versions"}</button>` : ""}
               ${p.source === "user" ? `<button class="btn btn-danger btn-sm" data-del-profile="${escapeHtml(p.profile_id)}">删除</button>` : ""}
             </td>
           </tr>
@@ -389,11 +510,38 @@ async function loadProfiles() {
       </tbody>
     </table>
   `;
+  wrap.querySelectorAll("[data-public-export]").forEach(btn=>{
+    btn.addEventListener("click",async()=>{
+      const pid = btn.dataset.publicExport;
+      const zh = state.lang === "zh";
+      if (!confirm(zh ? "公开版仍包括模型 ID 和短答词频。下载后请核对隐私。此操作不会上传文件。" :
+        "The public copy retains the model ID and short-answer counts. Review it for privacy before sharing. This download does not upload anything.")) return;
+      btn.disabled=true;
+      try {
+        const res=await fetch(`/api/profiles/${encodeURIComponent(pid)}/public`);
+        if (!res.ok) throw Error((await res.json()).detail);
+        const link=document.createElement("a");
+        link.href=URL.createObjectURL(await res.blob());
+        link.download=pid+".json";
+        link.click();
+        URL.revokeObjectURL(link.href);
+      } catch(err) {
+        alert(err.message);
+      } finally {
+        btn.disabled=false;
+      }
+    });
+  });
+  wrap.querySelectorAll("[data-versions]").forEach(btn=>{
+    btn.addEventListener("click",()=>showVersions(btn.dataset.versions));
+  });
   wrap.querySelectorAll("[data-del-profile]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const pid = btn.getAttribute("data-del-profile");
-      if (!confirm(`确定删除指纹 ${pid} 吗？`)) return;
-      await fetch(`/api/profiles/${encodeURIComponent(pid)}`, { method: "DELETE" });
+      if (!confirm(state.lang==="zh" ? `确定删除本地指纹 ${pid} 和全部历史版本吗？此操作不可撤销。` :
+        `Delete ${pid} and all its local versions permanently?`)) return;
+      const result=await fetch(`/api/profiles/${encodeURIComponent(pid)}`, { method: "DELETE" });
+      if (!result.ok) alert((await result.json()).detail);
       loadProfiles();
     });
   });
@@ -1095,6 +1243,315 @@ async function loadHistory() {
   }
 }
 
+// Keep the preview independent of the paid form and its credentials.
+const plan = {items: [], revision: 0, result: null, download: null};
+
+function clearPlanResult() {
+  plan.revision++;
+  if (batchView.info?.status !== "running" && !batchView.busy) {
+    batchView.info = batchView.body = null;
+    renderBatch();
+  }
+  document.getElementById("batchReview").disabled=true;
+  plan.result = plan.download = null;
+  document.getElementById("planResult").hidden = true;
+  document.getElementById("planDownload").disabled = true;
+  document.getElementById("planPreview").disabled = false;
+}
+
+function addPlanRow() {
+  if (plan.items.length >= 100) return;
+  plan.items.push({provider: "openai", model: "", depth: "standard",
+    input_per_million: "", output_per_million: ""});
+  clearPlanResult();
+  renderPlanRows();
+}
+
+function renderPlanRows() {
+  const zh = state.lang === "zh";
+  const rates = zh ? ["输入单价 / 百万 Token", "输出单价 / 百万 Token"] :
+    ["Input per million tokens", "Output per million tokens"];
+  const depths = {quick: zh ? "快速" : "Quick", standard: zh ? "标准" : "Standard", deep: zh ? "深度" : "Deep"};
+  const options = (values, current) => values.map(([key, text]) =>
+    `<option value="${escapeHtml(key)}"${current === key ? " selected" : ""}>${escapeHtml(text)}</option>`).join("");
+  const providers = state.presets.map(p => [p.id, zh ? p.label_zh : p.label_en]);
+  document.getElementById("planAdd").disabled = plan.items.length >= 100;
+  document.getElementById("planRows").innerHTML = plan.items.map((item, i) => `
+    <div class="plan-row" data-plan-index="${i}">
+      <label class="field">${zh ? "厂商" : "Provider"} ${i+1}
+        <select data-plan-field="provider" required>${options(providers, item.provider)}</select></label>
+      <label class="field">${zh ? "模型 ID" : "Model ID"}
+        <input type="text" data-plan-field="model" value="${escapeHtml(item.model)}" maxlength="200" required /></label>
+      <label class="field">${zh ? "深度" : "Depth"}
+        <select data-plan-field="depth">${options(Object.entries(depths), item.depth)}</select></label>
+      ${["input_per_million", "output_per_million"].map((key, j) => `
+        <label class="field">${rates[j]}
+          <input type="number" min="0" max="1000000000" step="0.00000001" inputmode="decimal"
+            data-plan-field="${key}" value="${escapeHtml(item[key])}" /></label>`).join("")}
+      <button type="button" class="btn btn-ghost" data-remove-row="${i}" ${plan.items.length === 1 ? "disabled" : ""}>${zh ? "移除" : "Remove"}</button>
+    </div>`).join("");
+}
+
+function planPayload() {
+  const requests = document.getElementById("planRequests").value;
+  return {
+    currency: document.getElementById("planCurrency").value,
+    budget: document.getElementById("planBudget").value || null,
+    request_budget: requests === "" ? null : Number(requests),
+    models: plan.items.map(item => ({
+      provider: item.provider, model: item.model.trim(), depth: item.depth,
+      input_per_million: item.input_per_million || null,
+      output_per_million: item.output_per_million || null,
+    })),
+  };
+}
+
+function renderPlanResult() {
+  const data = plan.result;
+  if (!data) return;
+  const box = document.getElementById("planResult");
+  const zh = state.lang === "zh";
+  const price = n => n == null ? (zh ? "未知" : "Unknown") : escapeHtml(n + " " + data.currency);
+  const heading = zh
+    ? `${data.rows.length} 项 · ${data.families} 个家族 · ${data.probes} 次探针 · 共 ${data.requests} 次请求`
+    : `${data.rows.length} entries · ${data.families} families · ${data.probes} probes · ${data.requests} total requests`;
+  const status = zh ? {over: "超出预算", unknown: "缺少单价，无法判断总费用", within: "符合所填预算"} :
+    {over: "Over budget", unknown: "Missing rates, total cost unknown", within: "Within specified budget"};
+  const label = status[data.budget_status];
+  const verdict = !label ? "" : zh
+    ? `${label}，按当前顺序可覆盖前 ${data.covered_prefix} 项。`
+    : `${label}. The first ${data.covered_prefix} entries fit in order.`;
+  const columns = zh ? ["型号", "深度", "本地指纹", "探针", "请求", "情景费用"] :
+    ["Model", "Depth", "Local file", "Probes", "Requests", "Scenario cost"];
+  box.hidden = false;
+  box.innerHTML = `<strong>${escapeHtml(heading)}</strong>
+    <p>${zh ? "情景总费用" : "Total scenario cost"} ${price(data.scenario_cost)}</p>
+    ${label ? `<p class="alert ${data.budget_status === "within" ? "alert-ok" : "alert-warn"}">${escapeHtml(verdict)}</p>` : ""}
+    <div class="table-wrap"><table>
+      <thead><tr>${columns.map(c => `<th scope="col">${c}</th>`).join("")}</tr></thead>
+      <tbody>${data.rows.map(r => `<tr>
+        <td>${escapeHtml(r.provider)} / ${escapeHtml(r.model)}</td>
+        <td>${escapeHtml(r.depth)}</td>
+        <td>${r.refresh ? (zh ? "更新已有" : "Refresh") : (zh ? "新建" : "New")}</td>
+        <td>${r.probes}</td><td>${r.requests}</td><td>${price(r.scenario_cost)}</td>
+      </tr>`).join("")}</tbody></table></div>`;
+}
+
+function setupEnrollmentPlan() {
+  const form = document.getElementById("planForm");
+  const rows = document.getElementById("planRows");
+  const download = document.getElementById("planDownload");
+  addPlanRow();
+  document.getElementById("planAdd").addEventListener("click", addPlanRow);
+  rows.addEventListener("click", e => {
+    const idx = e.target.dataset.removeRow;
+    if (idx === undefined || plan.items.length === 1) return;
+    plan.items.splice(Number(idx), 1);
+    clearPlanResult();
+    renderPlanRows();
+  });
+  form.addEventListener("input", e => {
+    const field = e.target.dataset.planField;
+    if (field) {
+      const index = e.target.closest("[data-plan-index]").dataset.planIndex;
+      plan.items[index][field] = e.target.value;
+    }
+    clearPlanResult();
+  });
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    clearPlanResult();
+    const revision = plan.revision;
+    const body = JSON.stringify(planPayload(), null, 2);
+    const button = document.getElementById("planPreview");
+    button.disabled = true;
+    try {
+      const res = await fetch("/api/enrollment-plan", {
+        method: "POST", headers: {"Content-Type":"application/json"}, body,
+      });
+      const data = await res.json();
+      if (revision !== plan.revision) return;
+      if (!res.ok) throw new Error(data.detail);
+      plan.result = data;
+      renderPlanResult();
+      plan.download = body;
+      download.disabled = false;
+      batchButtons();
+    } catch (err) {
+      if (revision !== plan.revision) return;
+      const box = document.getElementById("planResult");
+      box.hidden = false;
+      box.textContent = (state.lang === "zh" ?
+        "试算失败。请检查重复型号、指纹文件冲突及输入和输出单价是否成对填写。" :
+        "Preview failed. Check duplicate models, conflicting files and pairs of rates. ") + err.message;
+    } finally {
+      if (revision === plan.revision) button.disabled = false;
+    }
+  });
+  download.addEventListener("click", () => {
+    if (!plan.download) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([plan.download], {type: "application/json"}));
+    link.download = "verityprobe-plan.json";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  });
+}
+
+// Live enrollment always uses a separately reviewed snapshot. Editing a preview
+// cannot change a running batch, and neither preview nor polling starts work.
+const batchView = {body: null, info: null, timer: null, revision: 0, busy: false};
+
+function batchButtons() {
+  const {info, busy} = batchView;
+  const running = info?.status === "running";
+  document.getElementById("batchFile").disabled = running || busy;
+  document.getElementById("batchReview").disabled = running || busy || !plan.download;
+  document.getElementById("batchPause").disabled = !running || busy || info?.pause_requested;
+  document.getElementById("batchStart").disabled = busy || !info || running ||
+    batchView.reviewedRevision !== plan.revision ||
+    !info.confirmation || ["changed", "complete"].includes(info.status) ||
+    info.requests + (info.rows[info.completed]?.requests || 0) > info.limit;
+}
+
+function renderBatch() {
+  const data = batchView.info;
+  document.getElementById("batchDetails").hidden = !data;
+  batchButtons();
+  if (!data) return;
+  const zh = state.lang === "zh";
+  const labels = {
+    ready: ["尚未开始", "Ready"], running: ["采集中", "Collecting"],
+    paused: ["已暂停", "Paused"], complete: ["全部完成", "Complete"],
+    interrupted: ["采集中断，当前型号需要重采", "Interrupted. The unfinished model will restart"],
+    missing_key: ["请先配置下一项的官方密钥", "Configure the next provider key"],
+    request_limit: ["上次因请求余额不足停止", "Stopped at the previous request limit"],
+    cost_limit: ["上次因试算余额不足停止", "Stopped at the previous scenario budget"],
+    unpriced: ["缺少单价或输出额度", "Missing rates or output limits"],
+    changed: ["本地指纹已变化，请核对", "A saved fingerprint changed. Review the file"],
+    failed: ["采集失败，请核对权限、服务、样本质量和本地存储", "Check provider access, sample quality and storage"],
+  };
+  const phase = data.pause_requested ? (zh ? "当前型号完成后将暂停" : "Pausing after this model")
+    : labels[data.status][zh ? 0 : 1];
+  const price = x => x == null ? (zh ? "未知" : "Unknown") : x + " " + data.currency;
+  const cap = data.budget == null ? "" : " / " + price(data.budget);
+  const summary = zh
+    ? `${phase}。已完成 ${data.completed}/${data.total} 项，已计请求 ${data.requests}/${data.limit}，累计试算 ${price(data.cost)}${cap}。`
+    : `${phase}. ${data.completed}/${data.total} complete, ${data.requests}/${data.limit} requests, scenario cost ${price(data.cost)}${cap}.`;
+  const next = data.rows[data.completed];
+  const short = next && data.status !== "running" && data.requests + next.requests > data.limit;
+  document.getElementById("batchStatus").textContent = summary + (short ?
+    (zh ? " 下一项请求余额不足。调整总请求预算后重新试算并核对。" : " Increase the total request budget and review again.") : "");
+  const bar = document.getElementById("batchProgress");
+  bar.max = data.total;
+  bar.value = data.completed;
+  const columns = zh ? ["型号","深度","预计请求","情景费用","进度"] :
+    ["Model","Depth","Planned requests","Scenario cost","Status"];
+  document.getElementById("batchModels").innerHTML = `<table><thead><tr>
+    ${columns.map(c=>`<th scope="col">${c}</th>`).join("")}</tr></thead><tbody>
+    ${data.rows.map((r,i)=>{
+      const status = i < data.completed ? (zh ? "已完成" : "Done") :
+        i === data.completed && data.status === "running" ? (zh ? "采集中" : "Active") :
+        r.refresh ? (zh ? "待更新" : "Will refresh") : (zh ? "待新建" : "New");
+      return `<tr><td>${escapeHtml(r.provider)} / ${escapeHtml(r.model)}</td>
+        <td>${escapeHtml(r.depth)}</td><td>${r.requests}</td><td>${escapeHtml(price(r.scenario_cost))}</td>
+        <td>${status}</td></tr>`;
+    }).join("")}</tbody></table>`;
+}
+
+async function syncBatch(action, body = batchView.body, load = false) {
+  if (!body || batchView.busy) return;
+  const rev = ++batchView.revision;
+  const planRevision = plan.revision;
+  const old = batchView.info;
+  const headers = {"Content-Type":"application/json"};
+  if (action === "start") {
+    if (!old?.confirmation || document.getElementById("batchStart").disabled) return;
+    const updates = old.rows.slice(old.completed).filter(r=>r.refresh).length;
+    const remaining = old.limit - old.requests;
+    const msg = state.lang === "zh"
+      ? `即将使用官方密钥采集，最多再发送 ${remaining} 次请求，涉及 ${updates} 份已有指纹更新。可能产生费用，试算金额不能限制真实扣费。确认继续？`
+      : `Use official keys for up to ${remaining} more requests, refreshing ${updates} existing files? Charges may exceed the estimate.`;
+    if (!confirm(msg)) return;
+    headers["X-VerityProbe-Execute"] = "paid";
+    headers["X-VerityProbe-Confirm"] = old.confirmation;
+  } else if (action === "pause") {
+    headers["X-VerityProbe-Pause"] = old.batch_id;
+  }
+  if (batchView.timer) clearTimeout(batchView.timer);
+  batchView.busy = true;
+  batchButtons();
+  const error = document.getElementById("batchError");
+  error.hidden = true;
+  try {
+    const fetchData = async op => {
+      const res = await fetch("/api/enrollment-batch/" + op, {method:"POST", headers:op==="review" ?
+        {"Content-Type":"application/json"} : headers, body});
+      const data = await res.json();
+      if (!res.ok) throw Error(data.detail || "Batch unavailable");
+      return data;
+    };
+    if (action !== "review") await fetchData(action);
+    const data = await fetchData("review");
+    if (rev !== batchView.revision) return;
+    if (action === "review" && planRevision !== plan.revision && old?.status !== "running") {
+      batchView.info = batchView.body = null;
+      return;
+    }
+    if (load) {
+      const saved = data.plan;
+      plan.items = saved.models.map(r=>({...r,input_per_million:r.input_per_million??"",
+        output_per_million:r.output_per_million??""}));
+      document.getElementById("planBudget").value=saved.budget??"";
+      document.getElementById("planRequests").value=saved.request_budget??"";
+      document.getElementById("planCurrency").value=saved.currency;
+      clearPlanResult();
+      renderPlanRows();
+      plan.download = JSON.stringify(saved,null,2);
+      document.getElementById("planDownload").disabled=false;
+    }
+    if (load || (action === "review" && old?.status !== "running")) {
+      batchView.reviewedRevision = plan.revision;
+    }
+    batchView.body = body;
+    batchView.info = data;
+    if (data.status === "running") batchView.timer = setTimeout(()=>syncBatch("review"),1200);
+    if (data.completed > (old?.completed || 0)) loadProfiles();
+  } catch (err) {
+    if (rev !== batchView.revision) return;
+    batchView.info = null;
+    error.hidden = false;
+    error.textContent = (state.lang === "zh" ? "操作未确认。请重新核对进度，后台任务可能仍在运行。" :
+      "Check progress again. A background batch may still be running. ") + err.message;
+  } finally {
+    batchView.busy = false;
+    renderBatch();
+  }
+}
+
+function setupBatch() {
+  document.getElementById("batchReview").addEventListener("click",()=>syncBatch("review",plan.download));
+  document.getElementById("batchStart").addEventListener("click",()=>syncBatch("start"));
+  document.getElementById("batchPause").addEventListener("click",()=>syncBatch("pause"));
+  document.getElementById("batchFile").addEventListener("change",async e=>{
+    const file=e.target.files[0];
+    if (!file) return;
+    e.target.value="";
+    try {
+      const content=await file.text();
+      if (!content.trim()) throw Error("Empty plan");
+      await syncBatch("review",content,true);
+    } catch {
+      batchView.info = null;
+      const error=document.getElementById("batchError");
+      error.hidden=false;
+      error.textContent=state.lang==="zh" ? "无法读取计划文件。" : "Cannot read the plan file.";
+      renderBatch();
+    }
+  });
+  batchButtons();
+}
+
 // Event Wiring
 document.addEventListener("DOMContentLoaded", () => {
   loadPresets();
@@ -1271,6 +1728,9 @@ document.addEventListener("DOMContentLoaded", () => {
       resultBox.classList.remove("hidden");
     }
   });
+
+  setupEnrollmentPlan();
+  setupBatch();
 
   // Enroll form
   document.getElementById("enrollForm").addEventListener("submit", async (e) => {

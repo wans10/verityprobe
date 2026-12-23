@@ -18,8 +18,12 @@ from rich.table import Table
 
 from verityprobe.config import PROVIDER_PRESETS, get_provider_type, resolve_provider_key
 from verityprobe.engine import VerityProbeEngine
+from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
+from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
-from verityprobe.registry import FingerprintRegistry
+from verityprobe.profile_health import profile_health
+from verityprobe.public_registry import SubmissionError, audit_public, prepare_public, public_bytes
+from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import (
     behavior_table,
     model_ranking_note,
@@ -282,6 +286,90 @@ def verify(
     _save_report_if_requested(report, json_out, md_out)
 
 
+@app.command("plan-enrollment")
+def preview_enrollment(
+    path: Path = typer.Argument(..., exists=True, file_okay=True, dir_okay=False, readable=True),
+    as_json: bool = typer.Option(False, "--json", help="输出机器可读的试算结果"),
+) -> None:
+    """离线核对批量采集计划和预算，不使用密钥或发送请求。"""
+    try:
+        data = plan_enrollment(parse_plan(path.read_bytes()), FingerprintRegistry())
+    except ValueError as exc:
+        raise typer.BadParameter(f"无法试算，请检查计划文件中的模型、单价及文件冲突。{exc}") from exc
+    if as_json:
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+    table = Table("厂商", "模型", "深度", "指纹", "探针", "请求", "情景费用 " + data["currency"])
+    for row in data["rows"]:
+        table.add_row(
+            row["provider"], row["model"], row["depth"], "更新" if row["refresh"] else "新建",
+            str(row["probes"]), str(row["requests"]), row["scenario_cost"] or "未知",
+        )
+    console.print(table)
+    price = data["scenario_cost"]
+    price_text = f"{price} {data['currency']}" if price is not None else "未知（缺少单价）"
+    console.print(
+        f"共 {len(data['rows'])} 项，{data['families']} 个家族，{data['probes']} 次探针，"
+        f"含预检和模型列表共 {data['requests']} 次请求。情景费用 {price_text}。"
+    )
+    if data["budget_status"] != "not_set":
+        label = {"over": "超出预算", "unknown": "费用未知", "within": "符合所填预算"}[data["budget_status"]]
+        console.print(f"{label}，按清单顺序可覆盖前 {data['covered_prefix']} 项。")
+    console.print(
+        "仅离线试算，未发起采集。输入按每个 UTF-8 字节一个 Token、输出按初始额度用满计算。"
+        "不含封装、协商、额外推理和重试，实际费用可能更高，预算不限制真实扣费。"
+    )
+
+
+@app.command("enroll-batch")
+def enroll_batch(
+    path: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True),
+    execute: bool = typer.Option(False, "--execute", help="确认向官方接口发送请求并承担费用，已有同型号指纹会更新"),
+    pause: bool = typer.Option(False, "--pause", help="让正在执行的计划在当前型号完成后暂停"),
+    as_json: bool = typer.Option(False, "--json", help="输出机器可读的进度"),
+) -> None:
+    """查看批量采集进度。默认只读，明确指定 --execute 后才开始或恢复。"""
+    if execute and pause:
+        raise typer.BadParameter("--execute 和 --pause 不能同时使用")
+    try:
+        batch = EnrollmentBatch(parse_plan(path.read_bytes()), FingerprintRegistry())
+        if pause:
+            data = batch.pause()
+        elif execute:
+            def progress(row: dict) -> None:
+                if not as_json:
+                    typer.echo(f"已保存 {row['completed']}/{row['total']} 项，已计 {row['requests']} 次请求。")
+            data = asyncio.run(batch.run(confirm=True, progress=progress))
+        else:
+            data = batch.status()
+    except (BatchError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from None
+    except OSError:
+        raise typer.BadParameter("无法读取计划或更新本地进度。请检查目录和磁盘空间。") from None
+    if as_json:
+        typer.echo(json.dumps(data, ensure_ascii=False))
+    else:
+        label = {
+            "ready": "尚未开始", "running": "采集中", "paused": "已暂停",
+            "interrupted": "上次中断，当前型号需要重采", "complete": "已完成",
+            "missing_key": "请先配置下一厂商的官方密钥", "request_limit": "请求余额不足",
+            "cost_limit": "试算金额余额不足", "unpriced": "缺少单价或输出额度",
+            "changed": "已采集的文件发生变化，请核对后再试", "failed": "采集失败，请核对权限、服务、样本质量及本地存储",
+        }[data["status"]]
+        if data["pause_requested"]:
+            label = "当前型号完成后将暂停"
+        typer.echo(f"{label}。已保存 {data['completed']}/{data['total']} 项，已计请求 {data['requests']}/{data['limit']}。")
+        if data["completed"] < data["total"]:
+            row = batch.plan.models[data["completed"]]
+            typer.echo(f"当前或下一项为 {row.provider} / {row.model} ({row.depth})。")
+        if data["cost"] is not None:
+            typer.echo(f"累计情景费用 {data['cost']} {data['currency']}。真实账单可能更高。")
+        if not execute and not pause:
+            typer.echo("本次只查看进度。--execute 会调用付费接口并更新同型号指纹。")
+    if execute and data["status"] not in ("complete", "paused"):
+        raise typer.Exit(1)
+
+
 @app.command()
 def enroll(
     provider: str = typer.Option(..., "--provider", help="官方提供商: openai | anthropic | gemini | xai | deepseek | qwen | kimi | glm | doubao"),
@@ -326,7 +414,10 @@ def enroll(
             console.print(f"[green]采集完成![/] 指纹 ID: `{profile.profile_id}` | Self-JSD 基线: {profile.self_jsd_baseline}")
             return path
 
-    out_path = asyncio.run(_run())
+    try:
+        out_path = asyncio.run(_run())
+    except EnrollmentConflict as exc:
+        raise typer.BadParameter(str(exc), param_hint="--model") from exc
     console.print(f"已保存至: {out_path}")
 
 
@@ -390,6 +481,109 @@ def probe_quality(
     console.print("差值越大，这道题越有助于区分库内家族。仅供分析，不能当作检出率，不改变扫描题组。")
 
 
+def _health_text(health: dict) -> str:
+    label = health["zh"]
+    if health["planned"] is not None:
+        label += f" {health['valid']}/{health['planned']}"
+    if health["review_due"]:
+        label += " · 建议复核" if health["age_days"] is not None else " · 日期待核对"
+    return label
+
+
+@app.command("audit-public")
+def check_public(
+    root: Path = typer.Argument(Path("fingerprints/official"),help="公开提交目录"),
+    as_json: bool = typer.Option(False,"--json",help="输出审核统计与错误代码"),
+) -> None:
+    """离线审核公开指纹，不会上传文件或验证采集来源。"""
+    try:
+        result, _ = audit_public(root)
+    except (OSError, SubmissionError):
+        raise typer.BadParameter("无法读取公开指纹目录。") from None
+    if as_json:
+        typer.echo(json.dumps(result,ensure_ascii=False,indent=2))
+    else:
+        typer.echo(f"检查 {result['files']} 份，通过 {result['accepted']} 份，拒绝 {result['rejected']} 份。")
+        for error in result["errors"]:
+            typer.echo(f"文件 #{error['file']}  {' / '.join(error['codes'])}")
+        for warning in result["warnings"]:
+            typer.echo(f"文件 #{warning['file']}  {warning['code']}")
+        typer.echo("文件按目录、文件名排序编号。仍需人工核对采集来源、型号和隐私。")
+    if result["rejected"]:
+        raise typer.Exit(1)
+
+
+@app.command("export-public")
+def export_public(
+    profile_id: str,
+    output_dir: Path = typer.Option(...,"--output-dir",help="公开版输出目录，已有文件不会被覆盖"),
+) -> None:
+    """从本机指纹生成供复核的公开版，不包含长答片段或备注。"""
+    profile=FingerprintRegistry().get_profile(profile_id)
+    if not profile or profile.source!="user":
+        raise typer.BadParameter("请选择本机采集的真实指纹。")
+    try:
+        safe=prepare_public(profile)
+        folder=output_dir/safe.family
+        if output_dir.is_symlink() or folder.is_symlink():
+            raise SubmissionError("unsafe_directory")
+        folder.mkdir(parents=True,exist_ok=True)
+        path=folder/(safe.profile_id+".json")
+        content=public_bytes(safe)
+        with path.open("xb") as f:
+            f.write(content)
+    except SubmissionError as exc:
+        raise typer.BadParameter(f"公开版检查未通过（{exc}）。") from None
+    except FileExistsError:
+        raise typer.BadParameter("文件已存在，请使用其他空目录。") from None
+    except (ValueError,OSError):
+        raise typer.BadParameter("无法导出，请检查指纹和保存目录。") from None
+    typer.echo(f"已生成 {path}。请核对短答词频与型号，尚未上传。")
+
+
+@app.command("fingerprint-versions")
+def fingerprint_versions(
+    profile_id: str,
+    as_json: bool = typer.Option(False, "--json", help="仅输出版本和统计，不含回答"),
+) -> None:
+    """查看本机指纹的历史、短答质量和最近一次更新前后的变化。"""
+    try:
+        data = FingerprintRegistry().versions(profile_id)
+    except (EnrollmentConflict, OSError):
+        raise typer.BadParameter("无法读取本地指纹版本，请核对指纹 ID 和文件状态。") from None
+    if as_json:
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+    typer.echo(f"当前版本 {data['current']}  {data['created_at']}  {_health_text(data['health'])}")
+    drift = data["drift"]
+    if drift["available"]:
+        verdict = "短答明显偏移，请复测" if drift["suspect"] else "未检出明显偏移"
+        typer.echo(f"与上次保存的旧版比较，{verdict}（{drift['paired_answers']} 对，p={drift['permutation_p']}）。")
+    elif data["versions"]:
+        typer.echo("与上一次版本缺少可比证据，请核对样本、采样设置和文件状态。")
+    else:
+        typer.echo("暂无历史版本。")
+    for v in data["versions"]:
+        detail = f"{v['created_at']}  {_health_text(v['health'])}" if v["valid"] else "文件异常"
+        typer.echo(f"{v['version']}  {detail}" + ("" if v["restorable"] else " · 不可恢复"))
+
+
+@app.command("restore-fingerprint")
+def restore_fingerprint(
+    profile_id: str,
+    version: str = typer.Option(..., "--version", help="要恢复的完整历史版本编号"),
+    current: str = typer.Option(..., "--current", help="查看时的完整当前版本编号"),
+) -> None:
+    """恢复指定本地版本，先备份当前文件。不会发送模型请求。"""
+    try:
+        FingerprintRegistry().restore(profile_id, version, expected_current=current)
+    except EnrollmentConflict as exc:
+        raise typer.BadParameter(str(exc)) from None
+    except OSError:
+        raise typer.BadParameter("无法恢复版本，请检查本地存储。") from None
+    typer.echo("已恢复指定版本，原版本保留在本地历史中。")
+
+
 @app.command("list")
 def list_profiles(
     as_json: bool = typer.Option(False, "--json", help="以 JSON 格式输出"),
@@ -410,6 +604,7 @@ def list_profiles(
     table.add_column("深度")
     table.add_column("来源")
     table.add_column("探针数", justify="right")
+    table.add_column("短答质量")
     for p in profiles:
-        table.add_row(p.profile_id, p.family, p.model_id, p.depth, p.source, str(len(p.single_token)))
+        table.add_row(p.profile_id, p.family, p.model_id, p.depth, p.source, str(len(p.single_token)), _health_text(profile_health(p)))
     console.print(table)

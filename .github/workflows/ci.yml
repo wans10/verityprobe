@@ -16,6 +16,8 @@ jobs:
         run: uv sync --extra dev
       - name: Lint
         run: uv run ruff check src tests benchmarks
+      - name: Audit public fingerprint submissions
+        run: uv run verityprobe audit-public fingerprints/official --json
       - name: Run tests
         run: uv run pytest -v
       - name: Build sdist and wheel
@@ -35,10 +37,16 @@ jobs:
               "verityprobe/web/static/index.html",
               "verityprobe/web/static/styles.css",
           }
+          official = {
+              "verityprobe/" + p.as_posix(): p.read_bytes()
+              for p in Path("fingerprints/official").glob("*/*.json")
+          }
           for whl in (*Path("dist-ci").glob("*.whl"), *Path("dist-from-sdist/out").glob("*.whl")):
               with zipfile.ZipFile(whl) as zf:
                   names = zf.namelist()
                   assert len(names) == len(set(names)), f"Duplicate entries in {whl}"
+                  bundled = {n: zf.read(n) for n in names if n.startswith("verityprobe/fingerprints/")}
+                  assert bundled == official, "Packaged reference files differ from reviewed data"
                   missing = required - set(names)
                   assert not missing, f"Missing static assets in {whl}: {missing}"
           print("Wheel verification passed for direct and sdist builds.")

@@ -268,6 +268,58 @@
       <!-- ==================== TAB 2: ENROLL ==================== -->
       <section id="tab-enroll" class="tab-panel">
         <div class="card">
+          <h2 class="card-title" data-i18n="plan_title">批量采集试算</h2>
+          <p class="card-hint" data-i18n="plan_hint">只在本机计算，不用密钥，不会启动采集。按优先顺序添加型号。单价可留空，统一使用同一币种。</p>
+          <form id="planForm" class="form-stack" autocomplete="off">
+            <div id="planRows" class="form-stack"></div>
+            <button class="btn btn-secondary btn-sm" type="button" id="planAdd" data-i18n="plan_add">＋ 添加型号</button>
+            <div class="field-row">
+              <div class="field">
+                <label for="planRequests" data-i18n="plan_requests">请求预算（可选）</label>
+                <input id="planRequests" type="number" min="0" max="1000000000" step="1" inputmode="numeric" />
+              </div>
+              <div class="field">
+                <label for="planBudget" data-i18n="plan_budget">金额预算（可选）</label>
+                <input id="planBudget" type="number" min="0" max="1000000000" step="0.00000001" inputmode="decimal" />
+              </div>
+              <div class="field">
+                <label for="planCurrency" data-i18n="plan_currency">币种（不换算汇率）</label>
+                <select id="planCurrency"><option value="CNY">CNY</option><option value="USD">USD</option></select>
+              </div>
+            </div>
+            <div class="field-row">
+              <button type="submit" class="btn btn-secondary" id="planPreview" data-i18n="plan_preview">只试算，不采集</button>
+              <button type="button" class="btn btn-ghost" id="planDownload" disabled data-i18n="plan_download">下载计划 JSON</button>
+            </div>
+            <div id="planResult" role="status" aria-live="polite" hidden></div>
+            <small class="plan-note" data-i18n="plan_note">请求数包含每个型号各一次预检和列表查询。费用按输入每个 UTF-8 字节一个 Token、输出用满初始额度试算，不含封装、协商、额外推理和重试。实际费用可能更高，试算不会限制真实扣费。</small>
+          </form>
+        </div>
+
+        <div class="card" id="batchPanel">
+          <h2 class="card-title" data-i18n="batch_title">批量采集与续采</h2>
+          <p class="card-hint" data-i18n="batch_hint">先核对计划，确认后才会使用本机已配置的官方密钥。请下载并保留计划文件，重启后载入同一份计划即可查看进度。</p>
+          <div class="field-row align-end">
+            <div class="field">
+              <label for="batchFile" data-i18n="batch_file">载入已下载的计划 JSON</label>
+              <input type="file" id="batchFile" accept=".json,application/json" />
+            </div>
+            <button type="button" class="btn btn-secondary" id="batchReview" data-i18n="batch_review" disabled>核对试算计划与进度</button>
+          </div>
+          <div id="batchDetails" hidden>
+            <p id="batchStatus" role="status" aria-live="polite"></p>
+            <progress id="batchProgress" max="1" value="0" aria-label="Batch progress"></progress>
+            <div id="batchModels" class="table-wrap"></div>
+            <p class="card-hint" data-i18n="batch_limit">所有重试都计入请求上限。金额按试算规则控制，实际账单可能更高。暂停会等待当前型号完成，关闭网页不会暂停。修改型号、顺序、币种或单价将创建新批次。</p>
+            <div class="field-row">
+              <button type="button" class="btn btn-primary" id="batchStart" data-i18n="batch_start" disabled>开始或继续采集（会产生费用）</button>
+              <button type="button" class="btn btn-secondary" id="batchPause" data-i18n="batch_pause" disabled>当前型号完成后暂停</button>
+            </div>
+          </div>
+          <p id="batchError" role="alert" hidden></p>
+        </div>
+
+        <div class="card">
           <h2 class="card-title" data-i18n="enroll_title">官Key安全托管与官方指纹采集</h2>
           <p class="card-hint" data-i18n="enroll_desc">主动保存的密钥存于本机 ~/.verityprobe/keys.json（权限 0600，明文）。采集时仅向对应厂商发送。</p>
           <div id="providerCards" class="provider-grid"></div>
@@ -324,6 +376,8 @@
             <button id="refreshProfilesBtn" class="btn btn-ghost btn-sm" type="button">刷新列表</button>
           </div>
           <div id="profilesTableWrap" class="table-wrap"></div>
+          <p class="card-hint" data-i18n="profile_quality_hint">短答质量按该档位的计划次数计算。满 30 天提醒复核，不自动重采。历史版本只保存在本机，不参与识别。</p>
+          <div id="profileVersions" aria-live="polite" hidden></div>
           <details id="probeQuality" class="probe-quality" hidden>
             <summary id="probeQualitySummary"></summary>
             <div id="probeQualityContent"></div>

@@ -1099,3 +1099,63 @@ code {
   border-radius: 5px;
   font-size: 0.82em;
 }
+
+/* Batch planning is separate from the form that sends live probes. */
+.plan-row {
+  display: grid;
+  grid-template-columns: 1.25fr 1.55fr .85fr 1fr 1fr auto;
+  gap: 10px;
+  align-items: end;
+}
+.plan-row .field,
+.plan-row input,
+.plan-row select { min-width: 0; width: 100%; }
+#planForm input[type="number"] {
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 10px 12px;
+  font-size: .92rem;
+}
+#planAdd { align-self: flex-start; }
+#planResult {
+  background: var(--bg-elev);
+  border-radius: var(--radius-sm);
+  padding: 16px;
+}
+#planResult .alert-warn { color: #fcd34d; background: var(--yellow-bg); }
+.plan-note { color: var(--text-muted); }
+@media (max-width: 960px) {
+  .plan-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .plan-row + .plan-row { border-top: 1px solid var(--border); padding-top: 12px; }
+}
+@media (max-width: 520px) {
+  .plan-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+#batchDetails { margin-top: 16px; }
+#batchProgress { width: 100%; accent-color: var(--green); }
+#batchModels { max-height: 290px; margin: 12px 0; }
+#batchError { color: #fca5a5; }
+#batchFile { max-width: 100%; color: var(--text-muted); }
+#batchPanel .btn { white-space: normal; }
+
+#profileVersions {
+  background: var(--bg-elev);
+  border-radius: var(--radius-sm);
+  padding: 16px;
+  max-height: 430px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.version-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  font-size: .87rem;
+}
