@@ -1477,6 +1477,7 @@ def sampling_settings_differ(left: dict[str, Any], right: dict[str, Any]) -> boo
 
 
 # Empirical abstention threshold, not an identity probability.
+MIN_ID_PAIRS = 100
 ID_MARGIN = 0.30
 ID_RECHECK_MARGIN = 0.20
 FAMILY_OVERLAP = 0.50
@@ -1918,7 +1919,7 @@ def assess_identification(
     result.model_margin = round(top.composite_similarity - sibling.composite_similarity, 4)
     if (
         top.composite_similarity < 0.88
-        or any(m.compatible for m in valid[1:]) or top.paired_answers < 100
+        or any(m.compatible for m in valid[1:]) or top.paired_answers < MIN_ID_PAIRS
         or top.permutation_p is None
         or not math.isfinite(top.permutation_p)
         or not (0.05 <= top.permutation_p <= 1.0)

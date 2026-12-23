@@ -170,6 +170,14 @@ Run `verityprobe audit-public public-review --json` to check the staged copy. Th
 
 In a [masked five-family replay](benchmarks/README.md#五家族盲测), one reference per family yielded 39 correct family calls across 248 queries and no model ID calls. With three per family, 33 of 43 ID calls matched and 10 were wrong. With all 62 labels present, all 86 ID calls matched. Removing the requested ID still yielded 18 wrong ID calls in 248 queries. The replay reuses public request labels and cannot estimate live relay accuracy.
 
+### Which models get confused?
+
+Select **Check library** in the registry or run `uv run verityprobe audit-library`. Add `--json` for per-model results. The check hides each ID and then its entire family to show which labels may be mistaken for one another. It runs locally without an API key and leaves fingerprints and identification rules unchanged.
+
+Two comparable families must remain after hiding references. An ID comparison also needs another version in the leading family and at least 100 paired replies. A dash means the comparison was unavailable. Check version aliases, sampling settings and collection dates first.
+
+Across 744 public replays with the requested ID removed, the check reproduced 43 of 58 wrong IDs, missed 15 and flagged 15 more that did not recur. With the entire family removed it reproduced only 2 of 9 wrong family calls. The replays reuse public labels and responses. A clean check cannot rule out misidentification. See the [results and rejected missing-answer rule](benchmarks/library_audit.md).
+
 ### Which prompts distinguish models?
 
 Open the registry and expand **Probe quality**, or run `uv run verityprobe probe-quality`. Add `--json` for aggregate data. The analysis uses local fingerprints and makes no model calls or changes to scan panels.
