@@ -613,6 +613,41 @@ class EndpointCapabilities:
     rate_limit_hits: int = 0
 
 
+PREFLIGHT_PROMPT = "Reply with ONLY the integer 7."
+
+
+def initial_capabilities(endpoint: EndpointConfig) -> EndpointCapabilities:
+    """Initial settings before provider negotiation, also used in offline plans."""
+    caps = EndpointCapabilities()
+    if endpoint.provider in ("openai", "xai", "openai_compat") and _is_reasoning_model_name(endpoint.model):
+        caps.token_param = "max_completion_tokens"
+        lower = endpoint.model.lower()
+        if "gpt-6.2-sol" in lower:
+            caps.requires_reasoning = True
+            caps.supports_temperature = False
+            caps.reasoning_effort = "low"
+            caps.min_tokens_single = caps.min_tokens_tok = 256
+        elif "gpt-5" in lower or "gpt-6" in lower:
+            caps.reasoning_effort = "none"
+    if "claude-opus-5-5" in endpoint.model.lower().replace(".", "-"):
+        caps.supports_temperature = False
+        # Thinking is always on and consumes the same output budget as the answer.
+        caps.requires_reasoning = True
+        caps.min_tokens_single = caps.min_tokens_tok = 256
+    return caps
+
+
+def output_limit(caps: EndpointCapabilities, probe_kind: str, max_tokens: int) -> int:
+    if probe_kind == "single_token":
+        return max(max_tokens, caps.min_tokens_single)
+    elif probe_kind == "tokenizer":
+        return max(max_tokens, caps.min_tokens_tok)
+    elif probe_kind == "hard":
+        return max(max_tokens, caps.min_tokens_hard)
+    else:
+        return max(max_tokens, caps.min_tokens_beh)
+
+
 class UnifiedLLMClient:
     """Async multi-provider LLM client with parameter auto-adaptation & capability caching."""
 
@@ -660,22 +695,7 @@ class UnifiedLLMClient:
         caps = self._caps_cache.get(key)
         if caps is not None:
             return caps
-        caps = EndpointCapabilities()
-        if endpoint.provider in ("openai", "xai", "openai_compat") and _is_reasoning_model_name(endpoint.model):
-            caps.token_param = "max_completion_tokens"
-            lower = endpoint.model.lower()
-            if "gpt-6.2-sol" in lower:
-                caps.requires_reasoning = True
-                caps.supports_temperature = False
-                caps.reasoning_effort = "low"
-                caps.min_tokens_single = caps.min_tokens_tok = 256
-            elif "gpt-5" in lower or "gpt-6" in lower:
-                caps.reasoning_effort = "none"
-        if "claude-opus-5-5" in endpoint.model.lower().replace(".", "-"):
-            caps.supports_temperature = False
-            # Thinking is always on and consumes the same output budget as the answer.
-            caps.requires_reasoning = True
-            caps.min_tokens_single = caps.min_tokens_tok = 256
+        caps = initial_capabilities(endpoint)
         self._caps_cache[key] = caps
         return caps
 
@@ -764,7 +784,7 @@ class UnifiedLLMClient:
 
         resp = await self.complete(
             endpoint,
-            "Reply with ONLY the integer 7.",
+            PREFLIGHT_PROMPT,
             max_tokens=16,
             temperature=1.0,
             probe_id="preflight",
@@ -877,14 +897,7 @@ class UnifiedLLMClient:
             )
 
         caps = self._get_caps(endpoint)
-        if probe_kind == "single_token":
-            effective_max = max(max_tokens, caps.min_tokens_single)
-        elif probe_kind == "tokenizer":
-            effective_max = max(max_tokens, caps.min_tokens_tok)
-        elif probe_kind == "hard":
-            effective_max = max(max_tokens, caps.min_tokens_hard)
-        else:
-            effective_max = max(max_tokens, caps.min_tokens_beh)
+        effective_max = output_limit(caps, probe_kind, max_tokens)
 
         if endpoint.provider == "anthropic":
             return await self._call_anthropic(

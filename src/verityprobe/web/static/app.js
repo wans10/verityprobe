@@ -72,6 +72,11 @@ const I18N = {
     m4_desc: "比较长文本计数、逻辑题和结构化输出得分。异常时更换时段或长度复测。",
     m5_title: "低频回答与计数波动",
     m5_desc: "检查低频回答与同题计数波动。该层复用短答样本，不能据此估算换模比例。",
+    plan_title: "批量采集试算",
+    plan_hint: "只在本机计算，不用密钥，不会启动采集。按优先顺序添加型号。单价可留空，统一使用同一币种。",
+    plan_add: "＋ 添加型号", plan_requests: "请求预算（可选）", plan_budget: "金额预算（可选）",
+    plan_currency: "币种（不换算汇率）", plan_preview: "只试算，不采集", plan_download: "下载计划 JSON",
+    plan_note: "请求数包含每个型号各一次预检和列表查询。费用按输入每个 UTF-8 字节一个 Token、输出用满初始额度试算，不含封装、协商、额外推理和重试。实际费用可能更高，试算不会限制真实扣费。",
     enroll_title: "官Key安全托管与官方指纹采集",
     enroll_desc: "主动保存的密钥存于本机 ~/.verityprobe/keys.json（权限 0600，明文）。采集时仅向对应厂商发送。",
     enroll_action_title: "一键采集官方基准指纹",
@@ -141,6 +146,11 @@ const I18N = {
     m4_desc: "Check long-context counts, logic and structured outputs. Retest anomalies at other lengths and times.",
     m5_title: "Rare answers and token count changes",
     m5_desc: "Inspect rare answers and varying counts for identical prompts. These reuse the short answers and cannot estimate a routing fraction.",
+    plan_title: "Plan a batch of enrollments",
+    plan_hint: "Preview locally without keys or model calls. Add models in priority order. Rates are optional. Use one currency for all entries.",
+    plan_add: "+ Add model", plan_requests: "Request budget (optional)", plan_budget: "Spending budget (optional)",
+    plan_currency: "Currency (no conversion)", plan_preview: "Preview only", plan_download: "Download plan JSON",
+    plan_note: "Includes one preflight and one catalog request per model. Assumes one input token per UTF-8 byte and full initial output limits. Excludes protocol overhead, negotiation, extra reasoning and retries. Actual costs can be higher. This preview cannot limit spending.",
     enroll_title: "Official API Keys & Fingerprint Enrollment",
     enroll_desc: "Saved keys are stored in plaintext at ~/.verityprobe/keys.json with mode 0600. Enrollment sends them to the selected provider.",
     enroll_action_title: "Enroll an Official Reference Fingerprint",
@@ -174,6 +184,7 @@ function applyLang() {
   renderProviderCards();
   renderProbeQuality();
   renderContrastProfiles();
+  renderPlanResult();
 }
 
 function switchTab(tabName) {
@@ -203,6 +214,7 @@ function renderProviderDropdowns() {
   eSel.innerHTML = opts;
   vSel.value = prevV;
   eSel.value = prevE;
+  renderPlanRows();
 }
 
 function renderProviderCards() {
@@ -1095,6 +1107,155 @@ async function loadHistory() {
   }
 }
 
+// Keep the preview independent of the paid form and its credentials.
+const plan = {items: [], revision: 0, result: null, download: null};
+
+function clearPlanResult() {
+  plan.revision++;
+  plan.result = plan.download = null;
+  document.getElementById("planResult").hidden = true;
+  document.getElementById("planDownload").disabled = true;
+  document.getElementById("planPreview").disabled = false;
+}
+
+function addPlanRow() {
+  if (plan.items.length >= 100) return;
+  plan.items.push({provider: "openai", model: "", depth: "standard",
+    input_per_million: "", output_per_million: ""});
+  clearPlanResult();
+  renderPlanRows();
+}
+
+function renderPlanRows() {
+  const zh = state.lang === "zh";
+  const rates = zh ? ["输入单价 / 百万 Token", "输出单价 / 百万 Token"] :
+    ["Input per million tokens", "Output per million tokens"];
+  const depths = {quick: zh ? "快速" : "Quick", standard: zh ? "标准" : "Standard", deep: zh ? "深度" : "Deep"};
+  const options = (values, current) => values.map(([key, text]) =>
+    `<option value="${escapeHtml(key)}"${current === key ? " selected" : ""}>${escapeHtml(text)}</option>`).join("");
+  const providers = state.presets.map(p => [p.id, zh ? p.label_zh : p.label_en]);
+  document.getElementById("planAdd").disabled = plan.items.length >= 100;
+  document.getElementById("planRows").innerHTML = plan.items.map((item, i) => `
+    <div class="plan-row" data-plan-index="${i}">
+      <label class="field">${zh ? "厂商" : "Provider"} ${i+1}
+        <select data-plan-field="provider" required>${options(providers, item.provider)}</select></label>
+      <label class="field">${zh ? "模型 ID" : "Model ID"}
+        <input type="text" data-plan-field="model" value="${escapeHtml(item.model)}" maxlength="200" required /></label>
+      <label class="field">${zh ? "深度" : "Depth"}
+        <select data-plan-field="depth">${options(Object.entries(depths), item.depth)}</select></label>
+      ${["input_per_million", "output_per_million"].map((key, j) => `
+        <label class="field">${rates[j]}
+          <input type="number" min="0" max="1000000000" step="0.00000001" inputmode="decimal"
+            data-plan-field="${key}" value="${escapeHtml(item[key])}" /></label>`).join("")}
+      <button type="button" class="btn btn-ghost" data-remove-row="${i}" ${plan.items.length === 1 ? "disabled" : ""}>${zh ? "移除" : "Remove"}</button>
+    </div>`).join("");
+}
+
+function planPayload() {
+  const requests = document.getElementById("planRequests").value;
+  return {
+    currency: document.getElementById("planCurrency").value,
+    budget: document.getElementById("planBudget").value || null,
+    request_budget: requests === "" ? null : Number(requests),
+    models: plan.items.map(item => ({
+      provider: item.provider, model: item.model.trim(), depth: item.depth,
+      input_per_million: item.input_per_million || null,
+      output_per_million: item.output_per_million || null,
+    })),
+  };
+}
+
+function renderPlanResult() {
+  const data = plan.result;
+  if (!data) return;
+  const box = document.getElementById("planResult");
+  const zh = state.lang === "zh";
+  const price = n => n == null ? (zh ? "未知" : "Unknown") : escapeHtml(n + " " + data.currency);
+  const heading = zh
+    ? `${data.rows.length} 项 · ${data.families} 个家族 · ${data.probes} 次探针 · 共 ${data.requests} 次请求`
+    : `${data.rows.length} entries · ${data.families} families · ${data.probes} probes · ${data.requests} total requests`;
+  const status = zh ? {over: "超出预算", unknown: "缺少单价，无法判断总费用", within: "符合所填预算"} :
+    {over: "Over budget", unknown: "Missing rates, total cost unknown", within: "Within specified budget"};
+  const label = status[data.budget_status];
+  const verdict = !label ? "" : zh
+    ? `${label}，按当前顺序可覆盖前 ${data.covered_prefix} 项。`
+    : `${label}. The first ${data.covered_prefix} entries fit in order.`;
+  const columns = zh ? ["型号", "深度", "本地指纹", "探针", "请求", "情景费用"] :
+    ["Model", "Depth", "Local file", "Probes", "Requests", "Scenario cost"];
+  box.hidden = false;
+  box.innerHTML = `<strong>${escapeHtml(heading)}</strong>
+    <p>${zh ? "情景总费用" : "Total scenario cost"} ${price(data.scenario_cost)}</p>
+    ${label ? `<p class="alert ${data.budget_status === "within" ? "alert-ok" : "alert-warn"}">${escapeHtml(verdict)}</p>` : ""}
+    <div class="table-wrap"><table>
+      <thead><tr>${columns.map(c => `<th scope="col">${c}</th>`).join("")}</tr></thead>
+      <tbody>${data.rows.map(r => `<tr>
+        <td>${escapeHtml(r.provider)} / ${escapeHtml(r.model)}</td>
+        <td>${escapeHtml(r.depth)}</td>
+        <td>${r.refresh ? (zh ? "更新已有" : "Refresh") : (zh ? "新建" : "New")}</td>
+        <td>${r.probes}</td><td>${r.requests}</td><td>${price(r.scenario_cost)}</td>
+      </tr>`).join("")}</tbody></table></div>`;
+}
+
+function setupEnrollmentPlan() {
+  const form = document.getElementById("planForm");
+  const rows = document.getElementById("planRows");
+  const download = document.getElementById("planDownload");
+  addPlanRow();
+  document.getElementById("planAdd").addEventListener("click", addPlanRow);
+  rows.addEventListener("click", e => {
+    const idx = e.target.dataset.removeRow;
+    if (idx === undefined || plan.items.length === 1) return;
+    plan.items.splice(Number(idx), 1);
+    clearPlanResult();
+    renderPlanRows();
+  });
+  form.addEventListener("input", e => {
+    const field = e.target.dataset.planField;
+    if (field) {
+      const index = e.target.closest("[data-plan-index]").dataset.planIndex;
+      plan.items[index][field] = e.target.value;
+    }
+    clearPlanResult();
+  });
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    clearPlanResult();
+    const revision = plan.revision;
+    const body = JSON.stringify(planPayload(), null, 2);
+    const button = document.getElementById("planPreview");
+    button.disabled = true;
+    try {
+      const res = await fetch("/api/enrollment-plan", {
+        method: "POST", headers: {"Content-Type":"application/json"}, body,
+      });
+      const data = await res.json();
+      if (revision !== plan.revision) return;
+      if (!res.ok) throw new Error(data.detail);
+      plan.result = data;
+      renderPlanResult();
+      plan.download = body;
+      download.disabled = false;
+    } catch (err) {
+      if (revision !== plan.revision) return;
+      const box = document.getElementById("planResult");
+      box.hidden = false;
+      box.textContent = (state.lang === "zh" ?
+        "试算失败。请检查重复型号、指纹文件冲突及输入和输出单价是否成对填写。" :
+        "Preview failed. Check duplicate models, conflicting files and pairs of rates. ") + err.message;
+    } finally {
+      if (revision === plan.revision) button.disabled = false;
+    }
+  });
+  download.addEventListener("click", () => {
+    if (!plan.download) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([plan.download], {type: "application/json"}));
+    link.download = "verityprobe-plan.json";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  });
+}
+
 // Event Wiring
 document.addEventListener("DOMContentLoaded", () => {
   loadPresets();
@@ -1271,6 +1432,8 @@ document.addEventListener("DOMContentLoaded", () => {
       resultBox.classList.remove("hidden");
     }
   });
+
+  setupEnrollmentPlan();
 
   // Enroll form
   document.getElementById("enrollForm").addEventListener("submit", async (e) => {

@@ -10,7 +10,7 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -25,6 +25,7 @@ from verityprobe.config import (
     save_keys,
 )
 from verityprobe.engine import VerityProbeEngine
+from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.history import DEFAULT_HISTORY_FILE, HistoryStore
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
 from verityprobe.probes.single_token import DEPTH_CONFIG
@@ -379,6 +380,16 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
 
     asyncio.create_task(_worker())
     return {"job_id": job_id}
+
+
+@app.post("/api/enrollment-plan")
+async def preview_enrollment(request: Request) -> dict[str, Any]:
+    """Preview only. Never resolve keys or enqueue a job, even for malformed input."""
+    try:
+        plan = parse_plan(await request.body())
+        return plan_enrollment(plan, _get_registry())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
 @app.post("/api/jobs/enroll")

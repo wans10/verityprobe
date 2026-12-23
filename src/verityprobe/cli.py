@@ -18,8 +18,9 @@ from rich.table import Table
 
 from verityprobe.config import PROVIDER_PRESETS, get_provider_type, resolve_provider_key
 from verityprobe.engine import VerityProbeEngine
+from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
-from verityprobe.registry import FingerprintRegistry
+from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import (
     behavior_table,
     model_ranking_note,
@@ -282,6 +283,41 @@ def verify(
     _save_report_if_requested(report, json_out, md_out)
 
 
+@app.command("plan-enrollment")
+def preview_enrollment(
+    path: Path = typer.Argument(..., exists=True, file_okay=True, dir_okay=False, readable=True),
+    as_json: bool = typer.Option(False, "--json", help="输出机器可读的试算结果"),
+) -> None:
+    """离线核对批量采集计划和预算，不使用密钥或发送请求。"""
+    try:
+        data = plan_enrollment(parse_plan(path.read_bytes()), FingerprintRegistry())
+    except ValueError as exc:
+        raise typer.BadParameter(f"无法试算，请检查计划文件中的模型、单价及文件冲突。{exc}") from exc
+    if as_json:
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+    table = Table("厂商", "模型", "深度", "指纹", "探针", "请求", "情景费用 " + data["currency"])
+    for row in data["rows"]:
+        table.add_row(
+            row["provider"], row["model"], row["depth"], "更新" if row["refresh"] else "新建",
+            str(row["probes"]), str(row["requests"]), row["scenario_cost"] or "未知",
+        )
+    console.print(table)
+    price = data["scenario_cost"]
+    price_text = f"{price} {data['currency']}" if price is not None else "未知（缺少单价）"
+    console.print(
+        f"共 {len(data['rows'])} 项，{data['families']} 个家族，{data['probes']} 次探针，"
+        f"含预检和模型列表共 {data['requests']} 次请求。情景费用 {price_text}。"
+    )
+    if data["budget_status"] != "not_set":
+        label = {"over": "超出预算", "unknown": "费用未知", "within": "符合所填预算"}[data["budget_status"]]
+        console.print(f"{label}，按清单顺序可覆盖前 {data['covered_prefix']} 项。")
+    console.print(
+        "仅离线试算，未发起采集。输入按每个 UTF-8 字节一个 Token、输出按初始额度用满计算。"
+        "不含封装、协商、额外推理和重试，实际费用可能更高，预算不限制真实扣费。"
+    )
+
+
 @app.command()
 def enroll(
     provider: str = typer.Option(..., "--provider", help="官方提供商: openai | anthropic | gemini | xai | deepseek | qwen | kimi | glm | doubao"),
@@ -326,7 +362,10 @@ def enroll(
             console.print(f"[green]采集完成![/] 指纹 ID: `{profile.profile_id}` | Self-JSD 基线: {profile.self_jsd_baseline}")
             return path
 
-    out_path = asyncio.run(_run())
+    try:
+        out_path = asyncio.run(_run())
+    except EnrollmentConflict as exc:
+        raise typer.BadParameter(str(exc), param_hint="--model") from exc
     console.print(f"已保存至: {out_path}")
 
 

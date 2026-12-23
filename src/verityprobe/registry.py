@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -12,12 +13,22 @@ import threading
 from pathlib import Path
 
 from verityprobe.config import USER_FINGERPRINTS_DIR, find_secret_value
-from verityprobe.models import FingerprintProfile
+from verityprobe.models import FingerprintProfile, ScanDepth
 
 _REPO_OFFICIAL_DIR = Path(__file__).resolve().parents[2] / "fingerprints" / "official"
 _SAFE_SLUG = re.compile(r"[^a-zA-Z0-9._-]+")
 _LOCKS_GUARD = threading.Lock()
 _FILE_LOCKS: dict[Path, threading.Lock] = {}
+
+
+class EnrollmentConflict(ValueError):
+    """The requested destination cannot safely be updated."""
+
+
+def enrollment_id(family: str, model: str, depth: ScanDepth) -> str:
+    """Keep existing IDs, including the historical treatment of separators."""
+    slug = "".join(c if c.isalnum() or c in "-_." else "_" for c in model).strip("_")
+    return f"{family}_{slug}_{depth}"
 
 
 def _get_file_lock(path: Path) -> threading.Lock:
@@ -114,17 +125,48 @@ class FingerprintRegistry:
             return sorted(exact, key=lambda x: x.created_at, reverse=True)[0]
         return None
 
+    def destination(
+        self, profile: FingerprintProfile, save_dir: Path | None = None
+    ) -> Path:
+        root = save_dir if save_dir is not None else self.user_dir
+        family = _SAFE_SLUG.sub("_", profile.family).strip("_") or "unknown"
+        name = _SAFE_SLUG.sub("_", profile.profile_id).strip("_") or "profile"
+        return root / family / f"{name}.json"
+
+    def check_destination(
+        self, profile: FingerprintProfile, save_dir: Path | None = None
+    ) -> bool:
+        """Return True for a refresh, False for a new file. Never replace a different ID."""
+        path = self.destination(profile, save_dir)
+        if len(path.name.encode()) > 255 or path.is_symlink():
+            raise EnrollmentConflict("指纹保存路径无效，请检查模型名称和保存目录。")
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            raise EnrollmentConflict("指纹文件无法读取，请检查保存目录。") from None
+        try:
+            old = FingerprintProfile.model_validate_json(raw)
+        except ValueError:
+            raise EnrollmentConflict("已有指纹文件无法解析，已保留原文件。") from None
+        if old.content_sha256 and old.content_sha256 != _compute_profile_sha256(old):
+            raise EnrollmentConflict("已有指纹校验失败，已保留原文件。")
+        fields = ("profile_id", "family", "model_id", "depth")
+        old_demo = old.provider == "mock" or old.source == "demo"
+        new_demo = profile.provider == "mock" or profile.source == "demo"
+        if old_demo != new_demo or any(getattr(old, k) != getattr(profile, k) for k in fields):
+            raise EnrollmentConflict("不同模型或指纹映射到同一文件，已停止写入。请使用独立保存目录。")
+        return True
+
     def save_profile(
         self,
         profile: FingerprintProfile,
         save_dir: Path | None = None,
     ) -> Path:
-        base_dir = save_dir if save_dir is not None else self.user_dir
-        family_slug = _SAFE_SLUG.sub("_", profile.family).strip("_") or "unknown"
-        id_slug = _SAFE_SLUG.sub("_", profile.profile_id).strip("_") or "profile"
-        out_dir = base_dir / family_slug
+        out_path = self.destination(profile, save_dir)
+        out_dir = out_path.parent
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / f"{id_slug}.json"
 
         profile.content_sha256 = _compute_profile_sha256(profile)
         raw = json.dumps(profile.model_dump(), indent=2, ensure_ascii=False)
@@ -138,18 +180,39 @@ class FingerprintRegistry:
                     mode="w",
                     encoding="utf-8",
                     dir=out_dir,
-                    prefix=f".{id_slug}.",
+                    prefix=".enroll-",
                     suffix=".tmp",
                     delete=False,
                 ) as fh:
                     tmp_path = Path(fh.name)
                     fh.write(raw)
-                os.replace(tmp_path, out_path)
-            except Exception:
+                # A second process can finish after the preflight check.
+                # Atomically publish a new file without clobbering a winner.
+                try:
+                    os.link(tmp_path, out_path)
+                except FileExistsError:
+                    if not self.check_destination(profile, save_dir):
+                        raise EnrollmentConflict("指纹目录在保存期间发生变化，请重试。") from None
+                    os.replace(tmp_path, out_path)
+                except OSError as exc:
+                    if exc.errno not in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM):
+                        raise
+                    # Some removable filesystems do not support hard links.
+                    # Serialize their check and replace with an exclusive directory.
+                    guard = out_dir / (".enroll-" + hashlib.sha256(out_path.name.casefold().encode()).hexdigest())
+                    try:
+                        guard.mkdir()
+                    except FileExistsError:
+                        raise EnrollmentConflict("该指纹正在保存，请稍后重试。") from None
+                    try:
+                        self.check_destination(profile, save_dir)
+                        os.replace(tmp_path, out_path)
+                    finally:
+                        guard.rmdir()
+            finally:
                 if tmp_path is not None:
                     with contextlib.suppress(OSError):
                         tmp_path.unlink(missing_ok=True)
-                raise
         return out_path
 
     def delete_profile(self, profile_id: str) -> bool:

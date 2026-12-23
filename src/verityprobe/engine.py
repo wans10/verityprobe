@@ -49,7 +49,7 @@ from verityprobe.probes.tokenizer import (
     compute_local_tiktoken_profile,
 )
 from verityprobe.providers import MOCK_PERSONAS, MockLLMBackend, UnifiedLLMClient
-from verityprobe.registry import FingerprintRegistry
+from verityprobe.registry import FingerprintRegistry, enrollment_id
 from verityprobe.routing import (
     FOLLOWUP_LIMIT,
     FOLLOWUP_REPEATS,
@@ -114,10 +114,6 @@ def _canonical_template_key(text: str) -> str:
     if not raw_key:
         return ""
     return _RE_DYNAMIC_TEMPLATE.sub("<#>", raw_key)
-
-
-def _slug(value: str) -> str:
-    return "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in value).strip("_")
 
 
 def _sampling_differs(target: FingerprintProfile, reference: FingerprintProfile) -> bool:
@@ -544,7 +540,7 @@ class VerityProbeEngine:
         inferred_family = family or infer_family_from_model_name(endpoint.model)
         simulated = endpoint.provider == "mock" or endpoint.base_url.startswith("mock://")
         settings = self.client.sampling_settings(endpoint)
-        profile_id = f"{inferred_family}_{_slug(endpoint.model)}_{depth}"
+        profile_id = enrollment_id(inferred_family, endpoint.model, depth)
         if focused:
             profile_id += "_focused"
         profile = FingerprintProfile(
@@ -597,6 +593,14 @@ class VerityProbeEngine:
         notes: str = "",
     ) -> tuple[FingerprintProfile, Path]:
         """Collect an official reference fingerprint, calibrate split-half JSD, and save."""
+        family = family or infer_family_from_model_name(endpoint.model)
+        destination = FingerprintProfile(
+            profile_id=enrollment_id(family, endpoint.model, depth),
+            provider=endpoint.provider, family=family, depth=depth,
+            model_id=endpoint.model, display_name=display_name or endpoint.model,
+            source="demo" if endpoint.provider == "mock" or endpoint.base_url.startswith("mock://") else "user",
+        )
+        self.registry.check_destination(destination, save_dir)
         _emit(progress_cb, {"stage": "preflight", "done": 0, "total": 100, "message": f"正在预检官方模型 {endpoint.model}..."})
         pf = await self.client.preflight(endpoint)
         if not pf["ok"]:

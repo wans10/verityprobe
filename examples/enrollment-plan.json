@@ -1,0 +1,11 @@
+{
+  "currency": "CNY",
+  "request_budget": 1000,
+  "models": [
+    {"provider": "deepseek", "model": "example-deepseek", "depth": "standard"},
+    {"provider": "qwen", "model": "example-qwen", "depth": "standard"},
+    {"provider": "kimi", "model": "example-kimi", "depth": "standard"},
+    {"provider": "glm", "model": "example-glm", "depth": "standard"},
+    {"provider": "doubao", "model": "example-doubao", "depth": "standard"}
+  ]
+}

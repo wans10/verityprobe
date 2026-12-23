@@ -95,6 +95,19 @@ The pilot sets the confirmation cutoff before the fresh batch. An initial alert 
 
 A routing warning warrants a repeat with matched settings. Temperature changes, caching or system prompts can cause drift. The screen cannot identify a substitute or measure its routing share. Quick scans missed most partial replacements in the simulation. See the [offline experiments](benchmarks/README.md#混合路由筛查).
 
+### Preview an enrollment batch
+
+In the enrollment tab, add models in priority order, choose depths and optionally set budgets. Select **Preview only** for per-model requests, local refresh warnings and the number of consecutive entries covered from the start. The preview uses no keys, checks no account permissions and never starts an enrollment. Download the JSON plan for reuse on the command line.
+
+```bash
+uv run verityprobe plan-enrollment examples/enrollment-plan.json
+uv run verityprobe plan-enrollment verityprobe-plan.json --json
+```
+
+The first command uses [five placeholder model IDs](examples/enrollment-plan.json). The second reads a downloaded plan. Quick, standard and deep make 71, 203 and 504 probes per model. A successful enrollment also makes one preflight and one catalog request. Five standard entries therefore plan 1,025 requests. A 1,000-request budget covers the first four. Plans accept up to 100 entries. Keep keys out of the file. The planner flags duplicate destinations, conflicting IDs and corrupt existing files.
+
+**Use the price scenario for planning only.** Supply both `input_per_million` and `output_per_million` per model in one currency (`CNY` or `USD`). Missing rates leave the total unknown. Optional `request_budget` and `budget` compare requests and spending respectively. This scenario assumes one input token per UTF-8 prompt byte and full initial output limits, including preflight. Catalog requests contribute no tokens. Protocol overhead, additional reasoning, tiered pricing, negotiation and retries are excluded. Actual bills may be higher or lower. The preview cannot cap spending.
+
 ### Build a library
 
 Use direct provider keys for enrollment. Set each model variable to an ID available to your account. The Web UI can query the provider's catalog.
