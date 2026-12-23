@@ -860,6 +860,26 @@ def _history_pool_summary(pool: dict[str, Any]) -> tuple[str, str]:
     )
 
 
+def _contrast_summary(info: dict[str, Any]) -> tuple[str, str]:
+    if info["applied"]:
+        n, active = info["shared_probes"], info["informative_probes"]
+        return (
+            f" 首轮已使用预选替代指纹，{n} 道可比题中有 {active} 道提供了区分信息。"
+            "报警也不能确认替代型号或分流比例。",
+            f" The preselected alternative contributed to {active} of {n} comparable prompts "
+            "in the initial screen. An alert cannot identify the substitute or routing share.",
+        )
+    reason = info.get("reason")
+    zh, en = {
+        "sampling_mismatch": ("采样设置缺失或不一致", "Missing or incompatible decoding settings"),
+        "unstable_reference": ("官方对照不稳定", "Unstable reference"),
+        "insufficient_variation": ("回答变化不足", "Insufficient answer variation"),
+        "insufficient_coverage": ("可比题目不足", "Too few comparable prompts"),
+        "insufficient_markers": ("可区分的回答不足", "Too few distinctive answers"),
+    }.get(reason, ("可用短答不足", "Insufficient usable answers"))
+    return f" {zh}，未使用预选替代指纹。", f" {en}. The preselected alternative was skipped."
+
+
 def fuse_verification_verdict(
     st_cmp: dict[str, Any],
     tok_cmp: dict[str, Any],
@@ -1059,6 +1079,18 @@ def fuse_verification_verdict(
                 details={k: v for k, v in st_cmp.items() if k != "per_probe"},
             )
         )
+
+    if contrast := routing.get("contrast"):
+        # Distinguish a computed direction from one admitted to the verdict.
+        info = {**contrast, "applied": bool(routing_used and contrast.get("available"))}
+        if unstable_ref:
+            info["reason"] = "unstable_reference"
+        elif sampling_mismatch:
+            info["reason"] = "sampling_mismatch"
+        layers[0].details["routing"] = {**routing, "contrast": info}
+        zh, en = _contrast_summary(info)
+        layers[0].summary_zh += zh
+        layers[0].summary_en += en
 
     if panel := st_cmp.get("panel"):
         size = len(panel["probe_ids"])

@@ -43,6 +43,10 @@ const I18N = {
     lbl_off_model: "对照模型 ID（可选）",
     lbl_off_key: "官方 API Key（若已保存可留空）",
     lbl_depth: "检测深度",
+    contrast_label: "预选替代指纹（实验性）",
+    contrast_off: "关闭",
+    contrast_hint: "仅在事先怀疑某个型号时，选择独立采集的其他家族指纹。选错可能漏报。报警不能确认替代型号。",
+    contrast_empty: "关闭 · 还没有相应深度的指纹",
     split_label: "首轮短答分时采样",
     split_off: "关闭 · 连续采样",
     split_30: "分两批 · 间隔 30 秒",
@@ -108,6 +112,10 @@ const I18N = {
     lbl_off_model: "Reference ID (optional)",
     lbl_off_key: "Official API Key (Optional if saved)",
     lbl_depth: "Scan Depth",
+    contrast_label: "Preselect an alternative fingerprint (experimental)",
+    contrast_off: "Off",
+    contrast_hint: "Only if you already suspect a particular model, select an independent enrollment from another family. A wrong choice can miss drift. Alerts cannot identify a substitute.",
+    contrast_empty: "Off · No enrollment at this depth",
     split_label: "Space out the initial short answers",
     split_off: "Off · Continuous sampling",
     split_30: "Two batches · 30 seconds apart",
@@ -165,6 +173,7 @@ function applyLang() {
   renderProviderDropdowns();
   renderProviderCards();
   renderProbeQuality();
+  renderContrastProfiles();
 }
 
 function switchTab(tabName) {
@@ -311,10 +320,27 @@ function renderProbeQuality() {
     <p class="card-hint">${escapeHtml(note)}</p>`;
 }
 
+function renderContrastProfiles() {
+  const select = document.getElementById("vContrast");
+  const depth = document.getElementById("vDepth").value;
+  const previous = select.value;
+  const labels = I18N[state.lang];
+  const profiles = state.profiles.filter(p =>
+    p.profile_id && p.family !== "unknown" && p.provider !== "mock" && p.source !== "demo" &&
+    (p.depth === "deep" || (depth === "standard" && p.depth === "standard"))
+  );
+  select.disabled = depth === "quick" || !profiles.length;
+  document.getElementById("vContrastOption").classList.toggle("hidden", depth === "quick");
+  select.innerHTML = `<option value="">${profiles.length ? labels.contrast_off : labels.contrast_empty}</option>` +
+    profiles.map(p => `<option value="${escapeHtml(p.profile_id)}">${escapeHtml(p.model_id)} · ${escapeHtml(p.depth)} · ${escapeHtml(p.profile_id)}</option>`).join("");
+  select.value = !select.disabled && profiles.some(p => p.profile_id === previous) ? previous : "";
+}
+
 async function loadProfiles() {
   const res = await fetch("/api/profiles");
   const data = await res.json();
   state.profiles = data.profiles || [];
+  renderContrastProfiles();
   state.probeQuality = data.probe_quality || null;
   renderProbeQuality();
   document.getElementById("enrolledModels").innerHTML = [...new Set(state.profiles.map(p => p.model_id))]
@@ -958,7 +984,10 @@ function samplingLabel(item) {
   const zh = state.lang === "zh";
   const focus = item.focused ? (zh ? " · 集中采样" : " · Focused") : "";
   const delay = Number(item.split_delay);
-  return delay > 0 ? focus + (zh ? ` · 分时 ${delay} 秒` : ` · Spaced ${delay}s`) : focus;
+  const spaced = delay > 0 ? (zh ? ` · 分时 ${delay} 秒` : ` · Spaced ${delay}s`) : "";
+  const contrast = item.contrast_applied === true ? (zh ? " · 预选指纹" : " · Preselected")
+    : item.contrast_applied === false ? (zh ? " · 预选指纹未使用" : " · Preselection skipped") : "";
+  return focus + spaced + contrast;
 }
 
 function historyModeLabel(item) {
@@ -1113,8 +1142,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const focused = document.getElementById("vFocus");
   const burst = document.getElementById("vBurst");
   const split = document.getElementById("vSplitDelay");
+  const contrast = document.getElementById("vContrast");
   const pool = document.getElementById("vPool");
   const syncDepthOptions = () => {
+    renderContrastProfiles();
     focused.disabled = depth.value !== "standard";
     if (focused.disabled) focused.checked = false;
     document.getElementById("vFocusOption").classList.toggle("hidden", focused.disabled);
@@ -1184,6 +1215,7 @@ document.addEventListener("DOMContentLoaded", () => {
           official_model: document.getElementById("vOffModel").value,
           depth: document.getElementById("vDepth").value,
           focused: mode === "live_ab" && !focused.disabled && focused.checked,
+          contrast_profile: mode === "live_ab" && !contrast.disabled && depth.value !== "quick" && contrast.value ? contrast.value : null,
           check_bursts: mode === "live_ab" && !burst.disabled && burst.checked,
           split_delay: mode === "live_ab" && !split.disabled ? Number(split.value) : 0,
           pool_history: mode === "live_ab" && enrollment.checked && !pool.disabled && pool.checked,

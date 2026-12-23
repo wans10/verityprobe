@@ -28,6 +28,7 @@ from verityprobe.report import (
     short_answer_evidence,
     similarity_text,
 )
+from verityprobe.routing import ContrastError
 from verityprobe.schedule import MAX_SPLIT_DELAY
 from verityprobe.stats import probe_quality_report
 
@@ -200,6 +201,9 @@ def verify(
     focused: bool = typer.Option(
         False, "--focused", help="实验性集中采样，仅标准实时对照。每端 12 题各 15 次，题型减少，探针总数不变"
     ),
+    contrast_profile: str | None = typer.Option(
+        None, "--contrast-profile", help="实验性筛查，事先指定一份其他家族的本地指纹 ID。仅标准或深度实时对照，选错可能漏报。",
+    ),
     split_delay: int = typer.Option(
         0, "--split-delay", min=0, max=MAX_SPLIT_DELAY,
         help="分时采样的间隔秒数，0 表示关闭。标准或深度实时对照首轮短答分两批，不增加探针。",
@@ -217,6 +221,8 @@ def verify(
     """鉴定某个中转站接口的模型真伪。"""
     if focused and (not official_provider or depth != "standard"):
         raise typer.BadParameter("--focused 仅适用于标准档实时对照")
+    if contrast_profile is not None and (not official_provider or depth == "quick" or not contrast_profile.strip()):
+        raise typer.BadParameter("--contrast-profile 需要指纹 ID 和标准或深度实时对照")
     if split_delay and (not official_provider or depth == "quick"):
         raise typer.BadParameter("--split-delay 需要标准或深度实时对照")
     if check_bursts and (not official_provider or depth == "quick"):
@@ -264,11 +270,14 @@ def verify(
                 return await engine.verify_live_ab(
                     target_ep, off_ep, depth=depth, progress_cb=cb, adaptive=adaptive,
                     use_enrollment=use_enrollment, pool_history=pool_history, check_bursts=check_bursts,
-                    focused=focused, split_delay=split_delay,
+                    focused=focused, split_delay=split_delay, contrast_profile=contrast_profile,
                 )
             return await engine.verify_against_registry(target_ep, claimed_model=official_model or model, depth=depth, progress_cb=cb)
 
-    report = asyncio.run(_run())
+    try:
+        report = asyncio.run(_run())
+    except ContrastError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--contrast-profile") from exc
     _render_report(report)
     _save_report_if_requested(report, json_out, md_out)
 

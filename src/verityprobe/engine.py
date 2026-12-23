@@ -54,12 +54,15 @@ from verityprobe.routing import (
     FOLLOWUP_LIMIT,
     FOLLOWUP_REPEATS,
     Answers,
+    ContrastError,
     confirm_routing,
     family_counts,
     followup_probes,
     historical_answers,
     pooled_history_check,
+    recorded_decoding,
     routing_test,
+    select_contrast,
     within_scan_drift,
 )
 from verityprobe.schedule import MAX_SPLIT_DELAY, SplitSchedule, reference_guard, window_quality
@@ -152,19 +155,33 @@ def _compare_layers(
     candidates: list[FingerprintProfile],
     *,
     history: Answers | None = None,
+    contrast: FingerprintProfile | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Apply the same measurements and sample requirements in every verification mode."""
     short = compare_single_token_profiles(target.single_token, reference.single_token)
     if target.protocol_dna.constant_template_suspect or reference.protocol_dna.constant_template_suspect:
         short.update(sufficient_data=False, template_suspect=True)
-    if (
-        short["sufficient_data"] and not _sampling_differs(target, reference)
-        and not reference.protocol_dna.mixed_backend_suspect
-    ):
+    mismatch = _sampling_differs(target, reference)
+    compatible = contrast is not None and all(
+        recorded_decoding(side.sampling_settings) and not _sampling_differs(side, contrast)
+        for side in (target, reference)
+    )
+    if short["sufficient_data"] and not mismatch and not reference.protocol_dna.mixed_backend_suspect:
         short["routing"] = routing_test(
             target.single_token, reference.single_token, family_counts(reference, candidates),
             supplemental=True, history=history or None,
+            contrast=contrast.single_token if contrast is not None and compatible else None,
         )
+    if contrast is not None:
+        route = short.setdefault("routing", {"available": False})
+        if "contrast" not in route:
+            reason = "insufficient_data"
+            if reference.protocol_dna.mixed_backend_suspect:
+                reason = "unstable_reference"
+            elif mismatch or not compatible:
+                reason = "sampling_mismatch"
+            route["contrast"] = {"available": False, "reason": reason}
+        route["contrast"]["profile_id"] = contrast.profile_id
     tokenizer = compare_tokenizer_profiles(target.tokenizer, reference.tokenizer)
     style = compare_stylometry_profiles(target.stylometry, reference.stylometry)
     hard = compare_hard_probe_profiles(target.hard_probes, reference.hard_probes)
@@ -664,6 +681,7 @@ class VerityProbeEngine:
         check_bursts: bool = False,
         split_delay: int = 0,
         focused: bool = False,
+        contrast_profile: str | None = None,
         progress_cb: ProgressCallback | None = None,
     ) -> VerificationReport:
         """Compare a relay to the explicitly selected, independently called reference."""
@@ -677,6 +695,15 @@ class VerityProbeEngine:
             raise ValueError("Burst screening requires standard or deep live A/B")
         t0 = time.perf_counter()
         st_probes, trials = get_probes_for_depth(depth, focused=focused)
+        candidates = contrast = None
+        if contrast_profile is not None:
+            if depth not in ("standard", "deep"):
+                raise ContrastError("替代指纹需要标准或深度实时对照。")
+            candidates = self.registry.list_profiles()
+            contrast = select_contrast(
+                contrast_profile, candidates, target_endpoint, official_endpoint,
+                {probe.probe_id for probe in st_probes},
+            )
         hard_probes = get_hard_probes_for_depth(depth)
         per_side_calls = len(st_probes) * trials + 1 + len(TOKENIZER_PAYLOADS) + len(BEHAVIORAL_PROBES) + len(hard_probes)
         # Reserve the optional batch up front so progress never goes backwards.
@@ -713,8 +740,9 @@ class VerityProbeEngine:
                 duration_s=time.perf_counter() - t0,
             )
 
-        # Take one independent snapshot before collecting either batch.
-        candidates = self.registry.list_profiles()
+        # Keep the same preflight snapshot if a nomination was validated.
+        if candidates is None:
+            candidates = self.registry.list_profiles()
         # The two sides can progress at very different rates. Count actual
         # completed calls for a monotonic progress display.
         completed = 0
@@ -749,7 +777,7 @@ class VerityProbeEngine:
         )
         history = historical_answers(official_fp, candidates) if use_enrollment or pool_history else {}
         st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(
-            target_fp, official_fp, candidates, history=history
+            target_fp, official_fp, candidates, history=history, contrast=contrast
         )
         if focused:
             st_cmp["panel"] = {

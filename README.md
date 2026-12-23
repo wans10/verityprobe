@@ -59,6 +59,10 @@ These totals exclude preflight, model listing, retries and parameter negotiation
 
 Live A/B and exact-ID registry checks test whether the relay produces more unusual short answers, even when `usage` is missing. Compatible enrollments from other families provide additional directions to test. Standard and deep scans also compare the first and second halves of a scan. These checks reuse the original responses.
 
+**If you already suspect a particular substitute**, select an alternative fingerprint in standard or deep live A/B, or add `--contrast-profile PROFILE_ID` to `verify`. Find the ID with `verityprobe list`. The experiment defaults to off. Use a trusted, independent enrollment from a different family. Initial probe counts stay fixed. If you separately enable adaptive retesting, the number of follow-up calls can change.
+
+In a public short-answer replay with a multi-family library, alerts at 10% independent routing rose from 555/3,456 to 605/3,456 when the exact substitute was preselected. With a wrong family they fell to 551/3,456. False alarms on clean controls rose from 2/368 to 3/368 or 4/368. **Even a correct choice misses most low-rate cases. Alerts cannot identify the substitute.** See [methods and counterexamples](benchmarks/contrast.md).
+
 **If substitution may occur during specific periods**, select spaced sampling in a standard or deep live A/B scan, or pass `--split-delay 60` to `verify`. This option is off by default. Both sides finish their first short-answer batch, wait together, then resume without extra initial probes. The 60-second gap is an example. Spacing produced no additional alerts on independently routed requests in our replay. Insufficient responses in either window or a shifting reference can make the result inconclusive. See [assumptions, false alarms and counterexamples](benchmarks/spaced_sampling.md).
 
 **Standard and deep scans automatically check directional drift and rare answers together** when there is enough data. A joint warning can appear even when neither check flagged on its own. It reuses the same answers and only recommends retesting. Quick scans skip it.

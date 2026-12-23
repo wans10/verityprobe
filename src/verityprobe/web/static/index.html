@@ -133,6 +133,13 @@
                   </select>
                   <span id="vSplitHint" class="card-hint" data-i18n="split_hint">适合排查不同时段的变化。两端一起等待，不增加首轮探针。关闭页面不会取消任务。</span>
                 </div>
+                <div class="field" id="vContrastOption">
+                  <label for="vContrast" data-i18n="contrast_label">预选替代指纹（实验性）</label>
+                  <select id="vContrast" aria-describedby="vContrastHint" autocomplete="off">
+                    <option value="" selected data-i18n="contrast_off">关闭</option>
+                  </select>
+                  <span id="vContrastHint" class="card-hint" data-i18n="contrast_hint">仅在事先怀疑某个型号时，选择独立采集的其他家族指纹。选错可能漏报。报警不能确认替代型号。</span>
+                </div>
                 <label class="card-hint" id="vFocusOption">
                   <input id="vFocus" type="checkbox" />
                   <span data-i18n="focus_hint">实验性集中采样（每端 12 题各 15 次，探针总数不变，无需历史指纹，可能漏掉其他题型的差异）</span>

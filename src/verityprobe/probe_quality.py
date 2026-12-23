@@ -68,22 +68,31 @@ def _score(key: str, by_family: Mapping[str, list[dict[str, int]]]) -> ProbeQual
     )
 
 
-def usable_row(key: str, row: SingleTokenDistribution) -> bool:
+def consistent_row(key: str, row: SingleTokenDistribution) -> bool:
+    """Check count integrity separately from coverage and sampling depth."""
     if (
-        row.probe_id != key
+        not isinstance(row, SingleTokenDistribution)
+        or row.probe_id != key
+        or not isinstance(key, str)
         or not key.strip()
+        or not isinstance(row.counts, dict)
         or type(row.total_trials) is not int
         or type(row.error_count) is not int
         or row.error_count < 0
-        or any(not k.strip() or type(v) is not int or v <= 0 for k, v in row.counts.items())
+        or any(
+            not isinstance(k, str) or not k.strip() or type(v) is not int or v <= 0
+            for k, v in row.counts.items()
+        )
     ):
         return False
+    return sum(row.counts.values()) + row.error_count <= row.total_trials
+
+
+def usable_row(key: str, row: SingleTokenDistribution) -> bool:
+    if not consistent_row(key, row):
+        return False
     n = sum(row.counts.values())
-    return (
-        n > CONTEXT_SIZE
-        and n + row.error_count <= row.total_trials
-        and 5 * n >= 4 * row.total_trials
-    )
+    return n > CONTEXT_SIZE and 5 * n >= 4 * row.total_trials
 
 
 def measure_probes(

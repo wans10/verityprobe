@@ -8,7 +8,14 @@ from typing import Any
 
 import numpy as np
 
-from verityprobe.models import FingerprintProfile, SingleTokenDistribution
+from verityprobe.config import infer_family_from_model_name
+from verityprobe.models import (
+    PROBE_PACK_VERSION,
+    EndpointConfig,
+    FingerprintProfile,
+    SingleTokenDistribution,
+)
+from verityprobe.probe_quality import consistent_row, usable_row
 from verityprobe.probes.single_token import CONSTRAINED_PROBES, PROBE_BY_ID
 from verityprobe.stats import (
     compare_single_token_profiles,
@@ -25,6 +32,68 @@ _TIE_TOLERANCE = 1e-10
 RETEST_LIMIT = 0.10
 FOLLOWUP_REPEATS = 10
 FOLLOWUP_LIMIT = 10
+
+
+class ContrastError(ValueError):
+    """Invalid preselected enrollment. Stop before sending any requests."""
+
+
+def recorded_decoding(settings: dict[str, Any]) -> bool:
+    return (
+        settings.get("api_mode") in ("mock", "chat_completions", "responses", "messages", "generateContent")
+        and type(settings.get("supports_temperature")) is bool
+        and "reasoning_effort" in settings
+        and settings["reasoning_effort"] in (None, "none", "minimal", "low", "medium", "high", "xhigh")
+    )
+
+
+def select_contrast(
+    profile_id: str,
+    snapshot: list[FingerprintProfile],
+    target: EndpointConfig,
+    official: EndpointConfig,
+    prompts: set[str],
+) -> FingerprintProfile:
+    """Validate the single user nomination independently of all live replies."""
+    matches = [p for p in snapshot if p.profile_id == profile_id]
+    if not isinstance(profile_id, str) or not profile_id.strip() or len(matches) != 1:
+        raise ContrastError("请从本地指纹库选择一份有效的替代指纹。")
+    p = matches[0]
+    simulated = p.provider == "mock" or p.source == "demo"
+    if any(
+        simulated != (ep.provider == "mock" or ep.base_url.startswith("mock://"))
+        for ep in (target, official)
+    ):
+        raise ContrastError("替代指纹和两端必须同为实测或同为模拟。")
+    model = p.model_id.strip().casefold()
+    family = infer_family_from_model_name(official.model)
+    if (
+        not model or family == "unknown" or p.family in ("unknown", family)
+        or model in {ep.model.strip().casefold() for ep in (target, official)}
+    ):
+        raise ContrastError("替代指纹须来自与官方对照不同的已知家族，且不能与两端模型同名。")
+    if (
+        p.probe_pack_version != PROBE_PACK_VERSION or p.schema_version != "1.0"
+        or p.protocol_dna.constant_template_suspect or p.protocol_dna.mixed_backend_suspect
+        or not recorded_decoding(p.sampling_settings)
+        or simulated != (p.sampling_settings["api_mode"] == "mock")
+    ):
+        raise ContrastError("替代指纹版本、采样记录或稳定性不符合要求，请重新采集。")
+    if any(
+        item.model_id.strip().casefold() == model and item.family != p.family
+        and item.probe_pack_version == p.probe_pack_version and item.schema_version == p.schema_version
+        and simulated == (item.provider == "mock" or item.source == "demo")
+        for item in snapshot
+    ):
+        raise ContrastError("同一替代模型被标记为不同家族，请先核对指纹库。")
+    # The same enrollment may also enter the ordinary family and ranking
+    # paths. Reject corrupt counts there even if other rows cover enough prompts.
+    if not all(consistent_row(k, row) for k, row in p.single_token.items()):
+        raise ContrastError("替代指纹包含无效计数，请重新采集。")
+    usable = sum(usable_row(k, p.single_token[k]) for k in prompts & p.single_token.keys())
+    if usable < max(10, 0.8 * len(prompts)):
+        raise ContrastError("替代指纹有效题目不足，请使用覆盖本次题组的标准或深度指纹。")
+    return p
 
 
 def family_counts(
@@ -226,6 +295,7 @@ def routing_test(
     pilot_reference: Answers | None = None,
     supplemental: bool = False,
     history: Answers | None = None,
+    contrast: Answers | None = None,
 ) -> dict[str, Any]:
     """One-sided conditional randomization test, after the common quality gate.
 
@@ -242,7 +312,15 @@ def routing_test(
     directions on every shuffle. Ties are conservative even for point masses.
     When both comparisons exist, use their paired ranks to calibrate a
     joint warning within their combined first-pass cutoff.
+    A preselected alternative adds ordinary and rarity-weighted directions
+    to that same maximum on every draw, with no extra rejection threshold.
     """
+    if contrast is not None:
+        if not supplemental or exploratory or n_permutations < 999 or pilot_reference is not None:
+            raise ValueError("Contrast requires a first-pass joint screen")
+        live = {id(d.counts) for data in (target, reference) for d in data.values()}
+        if any(id(getattr(d, "counts", None)) in live for d in contrast.values()):
+            raise ValueError("Contrast and live answers must come from separate batches")
     if history and not supplemental:
         raise ValueError("History requires the supplemental comparison")
     if pilot_reference is not None and supplemental:
@@ -284,6 +362,15 @@ def routing_test(
         }
         if len(dense) >= 10:
             extra = np.zeros_like(scores) if history else np.zeros((n_permutations + 1, 1))
+    contrast_scores = None
+    informative = 0
+    if contrast is not None:
+        contrast = {
+            k: contrast[k] for k in sorted(dense & contrast.keys())
+            if usable_row(k, contrast[k])
+        }
+        if len(contrast) >= max(10, 0.8 * len(reference)):
+            contrast_scores = np.zeros((n_permutations + 1, 2))
     used = 0
     for pid in shared:
         t, r = target[pid].counts, reference[pid].counts
@@ -315,6 +402,17 @@ def routing_test(
         draws = rng.multivariate_hypergeometric(pool, n_target, size=n_permutations)
         centered = np.vstack((observed, draws)) - n_target * freq
         scores += centered @ weights
+        if contrast_scores is not None and pid in contrast:
+            counts = contrast[pid].counts
+            q = np.array([counts.get(k, 0) for k in keys], dtype=float) / sum(counts.values())
+            # Freeze the weights using only independent data and pooled counts.
+            # In particular never select tokens by their observed side.
+            lift = np.log1p(q / freq)
+            marker = lift / freq
+            if np.ptp(marker) > 1e-10:
+                contrast_scores[:, 0] += centered @ marker
+                contrast_scores[:, 1] += centered @ (-np.log(freq) + 2 * lift)
+                informative += 1
         if extra is not None and pid in dense:
             if history:
                 prior = history.get(pid)
@@ -329,8 +427,27 @@ def routing_test(
             used += 1
 
     primary = _direction_maxima(scores)
+    # A nomination cannot activate an otherwise unavailable routing test
+    # (which would also change the JSD cutoffs). Keep the original fallback.
+    metadata = {}
+    if contrast is not None:
+        info = {
+            "available": False,
+            "shared_probes": len(contrast),
+            "informative_probes": informative,
+        }
+        metadata["contrast"] = info
+        if primary is None:
+            info["reason"] = "insufficient_variation"
+        elif contrast_scores is None:
+            info["reason"] = "insufficient_coverage"
+        elif informative < 3 or (direction := _direction_maxima(contrast_scores)) is None:
+            info["reason"] = "insufficient_markers"
+        else:
+            primary = np.maximum(primary, direction)
+            info["available"] = True
     if len(shared) < 6 or primary is None:
-        return {"available": False, "reason": "insufficient_variation"}
+        return {"available": False, "reason": "insufficient_variation", **metadata}
     p = _upper_tail(primary)
     result = {
         "available": True,
@@ -342,6 +459,7 @@ def routing_test(
         "threshold": ROUTING_ALPHA,
         "suspect": p <= ROUTING_ALPHA,
     }
+    result.update(metadata)
     if pilot_reference is not None:
         result["pilot_weighted_probes"] = weighted
     if extra is not None and used >= 6:

@@ -140,6 +140,7 @@ class VerifyJobRequest(BaseModel):
     check_bursts: bool = Field(default=False, strict=True)
     split_delay: int = Field(default=0, strict=True, ge=0, le=MAX_SPLIT_DELAY)
     focused: bool = Field(default=False, strict=True)
+    contrast_profile: str | None = Field(default=None, strict=True, min_length=1)
 
 
 class EnrollJobRequest(BaseModel):
@@ -301,6 +302,10 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
 
     if req.focused and (req.mode != "live_ab" or req.depth != "standard"):
         raise HTTPException(status_code=400, detail="集中采样仅适用于标准档实时对照")
+    if req.contrast_profile is not None and (
+        req.mode != "live_ab" or req.depth == "quick" or not req.contrast_profile.strip()
+    ):
+        raise HTTPException(status_code=400, detail="请在标准或深度实时对照中选择一份替代指纹")
     if req.split_delay and (req.mode != "live_ab" or req.depth == "quick"):
         raise HTTPException(status_code=400, detail="分时采样需要标准或深度实时对照")
     if req.check_bursts and (req.mode != "live_ab" or req.depth == "quick"):
@@ -346,6 +351,7 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                         check_bursts=req.check_bursts,
                         focused=req.focused,
                         split_delay=req.split_delay,
+                        contrast_profile=req.contrast_profile,
                         progress_cb=lambda evt: _push_progress(job_id, evt),
                     )
                 else:
