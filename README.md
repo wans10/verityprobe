@@ -147,6 +147,21 @@ uv run verityprobe identify --base-url https://relay.example/v1 \
 
 To distinguish versions, enroll more than one ID from the same family. The default directory is `~/.verityprobe/fingerprints/`. Repeating the same family, ID and depth updates a file. Use a separate `--save-dir` for independent replication. Duplicate profiles for one ID do not add extra family votes.
 
+### Fingerprint quality and local versions
+
+The registry reports valid short answers against the full planned depth, including missing prompts. Six complete standard prompts give 60/180. Usable samples need six prompts with three valid replies each, at least 30 such replies covering 60% of the plan, diversity and a constrained prompt. Format, pack and stability checks also apply. Ineligible real profiles remain visible but are excluded from verification. Passing these checks cannot establish provenance or model identity.
+
+Choose **Versions** to see older local files, compare the latest change and restore a previous version. Each update or restore backs up the current file first. Archives never enter the candidate list. A reminder after 30 days or with an invalid date neither disables the reference nor launches enrollment.
+
+```bash
+uv run verityprobe fingerprint-versions "$PROFILE_ID" --json
+uv run verityprobe restore-fingerprint "$PROFILE_ID" --version "$VERSION" --current "$CURRENT"
+```
+
+Use the full archived `version` and `current` identifiers from the first command. The second command changes the active file. Review again if it has changed. Restoring a file tracked by a completed batch can block resume until reviewed. Private archives under `~/.verityprobe/fingerprints/.versions/` include sample excerpts. Keep them out of public contributions. Custom save directories hold their own archives. The UI and CLI manage the default local registry only. Deleting a local profile also deletes its archived versions.
+
+**Revision drift checks compare two samples only.** In 100 simulations per rate, the check flagged no cases at 5% or 10% random substitution and only seven at 25%. A quiet result cannot rule out routing changes. See [the replay and its limits](benchmarks/README.md#指纹版本偏移).
+
 ### Which prompts distinguish models?
 
 Open the registry and expand **Probe quality**, or run `uv run verityprobe probe-quality`. Add `--json` for aggregate data. The analysis uses local fingerprints and makes no model calls or changes to scan panels.

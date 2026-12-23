@@ -21,6 +21,7 @@ from verityprobe.engine import VerityProbeEngine
 from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
 from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
+from verityprobe.profile_health import profile_health
 from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import (
     behavior_table,
@@ -479,6 +480,58 @@ def probe_quality(
     console.print("差值越大，这道题越有助于区分库内家族。仅供分析，不能当作检出率，不改变扫描题组。")
 
 
+def _health_text(health: dict) -> str:
+    label = health["zh"]
+    if health["planned"] is not None:
+        label += f" {health['valid']}/{health['planned']}"
+    if health["review_due"]:
+        label += " · 建议复核" if health["age_days"] is not None else " · 日期待核对"
+    return label
+
+
+@app.command("fingerprint-versions")
+def fingerprint_versions(
+    profile_id: str,
+    as_json: bool = typer.Option(False, "--json", help="仅输出版本和统计，不含回答"),
+) -> None:
+    """查看本机指纹的历史、短答质量和最近一次更新前后的变化。"""
+    try:
+        data = FingerprintRegistry().versions(profile_id)
+    except (EnrollmentConflict, OSError):
+        raise typer.BadParameter("无法读取本地指纹版本，请核对指纹 ID 和文件状态。") from None
+    if as_json:
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+    typer.echo(f"当前版本 {data['current']}  {data['created_at']}  {_health_text(data['health'])}")
+    drift = data["drift"]
+    if drift["available"]:
+        verdict = "短答明显偏移，请复测" if drift["suspect"] else "未检出明显偏移"
+        typer.echo(f"与上次保存的旧版比较，{verdict}（{drift['paired_answers']} 对，p={drift['permutation_p']}）。")
+    elif data["versions"]:
+        typer.echo("与上一次版本缺少可比证据，请核对样本、采样设置和文件状态。")
+    else:
+        typer.echo("暂无历史版本。")
+    for v in data["versions"]:
+        detail = f"{v['created_at']}  {_health_text(v['health'])}" if v["valid"] else "文件异常"
+        typer.echo(f"{v['version']}  {detail}" + ("" if v["restorable"] else " · 不可恢复"))
+
+
+@app.command("restore-fingerprint")
+def restore_fingerprint(
+    profile_id: str,
+    version: str = typer.Option(..., "--version", help="要恢复的完整历史版本编号"),
+    current: str = typer.Option(..., "--current", help="查看时的完整当前版本编号"),
+) -> None:
+    """恢复指定本地版本，先备份当前文件。不会发送模型请求。"""
+    try:
+        FingerprintRegistry().restore(profile_id, version, expected_current=current)
+    except EnrollmentConflict as exc:
+        raise typer.BadParameter(str(exc)) from None
+    except OSError:
+        raise typer.BadParameter("无法恢复版本，请检查本地存储。") from None
+    typer.echo("已恢复指定版本，原版本保留在本地历史中。")
+
+
 @app.command("list")
 def list_profiles(
     as_json: bool = typer.Option(False, "--json", help="以 JSON 格式输出"),
@@ -499,6 +552,7 @@ def list_profiles(
     table.add_column("深度")
     table.add_column("来源")
     table.add_column("探针数", justify="right")
+    table.add_column("短答质量")
     for p in profiles:
-        table.add_row(p.profile_id, p.family, p.model_id, p.depth, p.source, str(len(p.single_token)))
+        table.add_row(p.profile_id, p.family, p.model_id, p.depth, p.source, str(len(p.single_token)), _health_text(profile_health(p)))
     console.print(table)

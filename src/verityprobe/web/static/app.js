@@ -87,6 +87,7 @@ const I18N = {
     enroll_action_title: "一键采集官方基准指纹",
     lbl_provider: "官方厂商",
     lbl_model_id: "官方模型 ID",
+    profile_quality_hint: "短答质量按该档位的计划次数计算。满 30 天提醒复核，不自动重采。历史版本只保存在本机，不参与识别。",
     reg_title: "本地与官方指纹库",
     reg_desc: "导出的指纹用于复核和共享。提交前请检查模型 ID、采集来源和输出片段。",
     recheck_hint: "实验性逐题复核（不增加请求。真实版本未入库时，可能更容易误认相近版本）",
@@ -166,6 +167,7 @@ const I18N = {
     enroll_action_title: "Enroll an Official Reference Fingerprint",
     lbl_provider: "Official Provider",
     lbl_model_id: "Official Model ID",
+    profile_quality_hint: "Short-answer quality uses the planned sample size. Review reminders start after 30 days. No automatic requests. Local archives never enter rankings.",
     reg_title: "Local & Official Fingerprint Registry",
     reg_desc: "Review model IDs, provenance and output excerpts before sharing exported profiles.",
     recheck_hint: "Experimental prompt recheck (no extra requests, higher risk of a wrong ID if the actual revision is missing)",
@@ -196,6 +198,7 @@ function applyLang() {
   renderContrastProfiles();
   renderPlanResult();
   renderBatch();
+  if (document.getElementById("tab-registry").classList.contains?.("active")) loadProfiles();
 }
 
 function switchTab(tabName) {
@@ -359,7 +362,98 @@ function renderContrastProfiles() {
   select.value = !select.disabled && profiles.some(p => p.profile_id === previous) ? previous : "";
 }
 
+function versionDate(value) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "—";
+  return new Date(value).toLocaleString(state.lang === "zh" ? "zh-CN" : "en-US");
+}
+
+function healthText(data) {
+  if (!data) return "—";
+  const zh = state.lang === "zh";
+  const count = data.planned ? ` · ${data.valid}/${data.planned}` : "";
+  const date = data.age_days == null ? (zh ? " · 日期待核对" : " · Check date") :
+    data.review_due ? (zh ? ` · 已过 ${data.age_days} 天，建议复核` : ` · Review after ${data.age_days} days`) : "";
+  return (zh ? data.zh : data.en) + count + date;
+}
+
+function driftText(drift) {
+  const zh = state.lang === "zh";
+  if (!drift.available) {
+    const reasons = {
+      no_history: ["尚无历史版本。", "No earlier version."],
+      settings: ["采样设置不同或缺失，跳过比较。", "Sampling settings differ or are missing."],
+      invalid_archive: ["上一份历史文件异常，跳过比较。", "The last archive failed validation."],
+      different_profile: ["版本或题包不兼容。", "Incompatible versions or probe packs."],
+    };
+    return (reasons[drift.reason] || ["可比短答不足。", "Insufficient comparable answers."])[zh ? 0 : 1];
+  }
+  const verdict = drift.suspect ? (zh ? "短答明显偏移，请复测" : "Short answers shifted. Retest")
+    : (zh ? "未检出明显偏移" : "No substantial drift detected");
+  const detail = zh ? "只比较最近一次被替换的版本，不能据此确认厂商更换了模型。" :
+    "Only the last displaced version was compared. A shift cannot establish a provider model change.";
+  return `${verdict} · ${drift.paired_answers} ${zh ? "对" : "pairs"} · p=${drift.permutation_p} · ${detail}`;
+}
+
+let versionRequest = 0;
+async function showVersions(pid) {
+  const rev = ++versionRequest;
+  const box = document.getElementById("profileVersions");
+  const zh = state.lang === "zh";
+  const base = "/api/profiles/" + encodeURIComponent(pid);
+  box.hidden = false;
+  box.textContent = zh ? "正在读取本地版本…" : "Loading local versions…";
+  try {
+    const res = await fetch(base + "/versions");
+    const data = await res.json();
+    if (rev !== versionRequest) return;
+    if (!res.ok) throw Error(data.detail);
+    box.innerHTML = `<div class="card-header-row">
+      <strong>${escapeHtml(pid)} · ${zh ? "本地版本" : "Local versions"}</strong>
+      <button type="button" class="btn btn-ghost btn-sm" data-close-versions>${zh ? "关闭" : "Close"}</button>
+      </div>
+      <p>${zh ? "当前" : "Current"} · ${escapeHtml(versionDate(data.created_at))}
+        · ${escapeHtml(healthText(data.health))}</p>
+      <p class="${data.drift.suspect ? "chip-warn" : "card-hint"}">${escapeHtml(driftText(data.drift))}</p>
+      ${data.versions.map((entry,i) => `<div class="version-row">
+        <span>${entry.valid ? escapeHtml(versionDate(entry.created_at)) + " · " +
+           escapeHtml(healthText(entry.health)) : (zh ? "校验失败" : "Invalid file")}
+          · <code>${escapeHtml(entry.version.slice(0,12))}</code></span>
+        <button type="button" class="btn btn-secondary btn-sm" data-restore-index="${i}"
+          ${entry.restorable ? "" : "disabled"}>${zh ? "恢复此版" : "Restore"}</button>
+      </div>`).join("")}`;
+    box.querySelector("[data-close-versions]").addEventListener("click",()=>{box.hidden=true;versionRequest++;});
+    box.querySelectorAll("[data-restore-index]").forEach(button => {
+      button.addEventListener("click", async () => {
+        const entry = data.versions[Number(button.dataset.restoreIndex)];
+        if (!entry.restorable || rev !== versionRequest) return;
+        const when = versionDate(entry.created_at);
+        if (!confirm(zh ? `恢复 ${pid} 在 ${when} 采集的版本？会先备份当前版本。关联的批量任务可能需要复核。` :
+          `Restore ${pid} from ${when}? The current version will be backed up. Related batches may need review.`)) return;
+        button.disabled=true;
+        try {
+          const result = await fetch(base+"/restore", {
+            method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({version:entry.version,expected_current:data.current}),
+          });
+          if (!result.ok) throw Error((await result.json()).detail);
+          if (rev === versionRequest) {
+            await loadProfiles();
+            await showVersions(pid);
+          }
+        } catch(err) {
+          if (rev === versionRequest) box.textContent=err.message;
+        }
+      });
+    });
+    box.scrollIntoView({block:"nearest"});
+  } catch(err) {
+    if (rev === versionRequest) box.textContent = err.message;
+  }
+}
+
 async function loadProfiles() {
+  versionRequest++;
+  document.getElementById("profileVersions").hidden = true;
   const res = await fetch("/api/profiles");
   const data = await res.json();
   state.profiles = data.profiles || [];
@@ -385,6 +479,7 @@ async function loadProfiles() {
           <th>家族</th>
           <th>深度</th>
           <th>探针数</th>
+          <th>${state.lang === "zh" ? "短答质量" : "Short answers"}</th>
           <th>Tokenizer</th>
           <th>来源</th>
           <th>操作</th>
@@ -399,10 +494,12 @@ async function loadProfiles() {
             <td>${escapeHtml(p.family)}</td>
             <td>${escapeHtml(p.depth)}</td>
             <td>${escapeHtml(p.probe_count)}</td>
+            <td><span class="status-chip ${p.health?.usable && !p.health.review_due ? "chip-pass" : "chip-warn"}">${escapeHtml(healthText(p.health))}</span></td>
             <td>${p.has_tokenizer ? "✓" : "—"}</td>
             <td><span class="status-chip chip-pass">${escapeHtml(p.source)}</span></td>
             <td style="display:flex;gap:6px;">
               <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/profiles/${encodeURIComponent(p.profile_id)}/download">导出 JSON</a>
+              ${p.source === "user" ? `<button class="btn btn-secondary btn-sm" data-versions="${escapeHtml(p.profile_id)}">${state.lang==="zh"?"版本":"Versions"}</button>` : ""}
               ${p.source === "user" ? `<button class="btn btn-danger btn-sm" data-del-profile="${escapeHtml(p.profile_id)}">删除</button>` : ""}
             </td>
           </tr>
@@ -412,11 +509,16 @@ async function loadProfiles() {
       </tbody>
     </table>
   `;
+  wrap.querySelectorAll("[data-versions]").forEach(btn=>{
+    btn.addEventListener("click",()=>showVersions(btn.dataset.versions));
+  });
   wrap.querySelectorAll("[data-del-profile]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const pid = btn.getAttribute("data-del-profile");
-      if (!confirm(`确定删除指纹 ${pid} 吗？`)) return;
-      await fetch(`/api/profiles/${encodeURIComponent(pid)}`, { method: "DELETE" });
+      if (!confirm(state.lang==="zh" ? `确定删除本地指纹 ${pid} 和全部历史版本吗？此操作不可撤销。` :
+        `Delete ${pid} and all its local versions permanently?`)) return;
+      const result=await fetch(`/api/profiles/${encodeURIComponent(pid)}`, { method: "DELETE" });
+      if (!result.ok) alert((await result.json()).detail);
       loadProfiles();
     });
   });

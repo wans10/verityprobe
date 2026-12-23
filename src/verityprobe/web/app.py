@@ -30,8 +30,9 @@ from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.history import DEFAULT_HISTORY_FILE, HistoryStore
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
 from verityprobe.probes.single_token import DEPTH_CONFIG
+from verityprobe.profile_health import profile_health
 from verityprobe.providers import UnifiedLLMClient
-from verityprobe.registry import FingerprintRegistry
+from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import report_to_json, report_to_markdown
 from verityprobe.schedule import MAX_SPLIT_DELAY
 from verityprobe.stats import probe_quality_report
@@ -251,10 +252,37 @@ async def list_profiles() -> dict[str, Any]:
                 "has_tokenizer": p.tokenizer.available,
                 "self_jsd_baseline": p.self_jsd_baseline,
                 "content_sha256": p.content_sha256[:12],
+                "health": profile_health(p),
             }
             for p in profiles
         ]
     }
+
+
+class RestoreRequest(BaseModel):
+    version: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expected_current: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@app.get("/api/profiles/{profile_id}/versions")
+def profile_versions(profile_id: str) -> dict:
+    try:
+        return _get_registry().versions(profile_id)
+    except EnrollmentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except OSError:
+        raise HTTPException(status_code=409, detail="无法读取指纹版本，请刷新后重试。") from None
+
+
+@app.post("/api/profiles/{profile_id}/restore")
+def restore_profile(profile_id: str, req: RestoreRequest) -> dict:
+    try:
+        _get_registry().restore(profile_id, req.version, expected_current=req.expected_current)
+    except EnrollmentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except OSError:
+        raise HTTPException(status_code=409, detail="无法保存指纹版本，请检查本机存储。") from None
+    return {"restored": req.version}
 
 
 @app.get("/api/profiles/{profile_id}/download")
@@ -271,7 +299,10 @@ async def download_profile(profile_id: str) -> PlainTextResponse:
 
 @app.delete("/api/profiles/{profile_id}")
 async def delete_profile(profile_id: str) -> dict[str, Any]:
-    ok = _get_registry().delete_profile(profile_id)
+    try:
+        ok = _get_registry().delete_profile(profile_id)
+    except (ValueError, OSError):
+        raise HTTPException(status_code=409, detail="删除未完成，请检查本地指纹及历史文件。") from None
     if not ok:
         raise HTTPException(status_code=404, detail="仅支持删除本机采集的指纹 / Profile not found in user store")
     return {"deleted": True, "profile_id": profile_id}

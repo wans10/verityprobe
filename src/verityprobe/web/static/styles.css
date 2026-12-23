@@ -1140,3 +1140,22 @@ code {
 #batchError { color: #fca5a5; }
 #batchFile { max-width: 100%; color: var(--text-muted); }
 #batchPanel .btn { white-space: normal; }
+
+#profileVersions {
+  background: var(--bg-elev);
+  border-radius: var(--radius-sm);
+  padding: 16px;
+  max-height: 430px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.version-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  font-size: .87rem;
+}

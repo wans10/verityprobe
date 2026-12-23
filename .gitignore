@@ -12,3 +12,6 @@ keys.json
 dist/
 build/
 .DS_Store
+
+# Local fingerprint revisions may contain excerpts of model replies.
+.versions/

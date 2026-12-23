@@ -24,3 +24,5 @@ uv sync --extra dev
 uv run ruff check src tests
 uv run pytest -v
 ```
+
+Only submit the reviewed active JSON file. Local `.versions/` directories contain prior samples and are private. Check the declared depth, coverage, collection date and sampling settings before submission.
