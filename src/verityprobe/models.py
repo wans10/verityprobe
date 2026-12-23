@@ -35,9 +35,31 @@ Verdict = Literal[
 ScanDepth = Literal["quick", "standard", "deep"]
 SimilarityStatus = Literal[
     "measured", "no_reference", "preflight_failed", "sampling_mismatch",
-    "unstable_reference", "service_template", "insufficient_data", "unavailable",
+    "unstable_reference", "service_template", "insufficient_data", "insufficient_tasks",
+    "insufficient_windows", "unavailable",
 ]
 PROBE_PACK_VERSION = "1.0"
+
+
+# Shared by saved reports and the CLI, web and Markdown summaries.
+FOLLOWUP_FAILURES: dict[str, tuple[SimilarityStatus, str, str]] = {
+    "sampling_mismatch": ("sampling_mismatch", "采样或推理设置发生变化", "Sampling or reasoning settings changed"),
+    "service_template": ("service_template", "检测到重复服务模板", "Repeated service templates detected"),
+    "reference_drift": ("unstable_reference", "基准短答分布不稳定", "Reference answers shifted"),
+    "reference_counts": ("unstable_reference", "基准计数不稳定", "Reference token counts varied"),
+    "target_drift": ("unavailable", "中转端短答分布不稳定", "Relay answers shifted"),
+    "target_counts": ("unavailable", "中转端计数不稳定", "Relay token counts varied"),
+    "insufficient_variation": ("insufficient_data", "复测回答缺少可比较的变化", "Too little variation in fresh answers"),
+    "insufficient_data": ("insufficient_data", "有效短答不足", "Too few usable short answers"),
+}
+
+
+def followup_failure(details: dict[str, Any]) -> tuple[SimilarityStatus, str, str]:
+    # Old reports used a catch-all reason. Do not invent a specific cause.
+    return FOLLOWUP_FAILURES.get(
+        details.get("reason"),
+        ("insufficient_data", "复测证据不足", "Inconclusive follow-up"),
+    )
 
 
 def utc_now_iso() -> str:
@@ -126,7 +148,12 @@ class TokenizerProfile(BaseModel):
     available: bool = False
 
 
+OutputExclusion = Literal["truncated", "empty", "error", "service"]
+BehaviorCheck = Literal["pass", "fail", "unknown"] | OutputExclusion
+
+
 class StylometryProfile(BaseModel):
+    checks: dict[str, BehaviorCheck] = Field(default_factory=dict)
     features: dict[str, float] = Field(default_factory=dict)
     sample_outputs: dict[str, str] = Field(default_factory=dict)
 
@@ -145,6 +172,8 @@ class HardProbeResult(BaseModel):
 
 
 class HardProbeProfile(BaseModel):
+    scoring_version: int = 1  # v1 fingerprints did not record a scoring version.
+    excluded: dict[str, OutputExclusion] = Field(default_factory=dict)
     results: dict[str, HardProbeResult] = Field(default_factory=dict)
     avg_score: float = 0.0
     long_context_prompt_tokens: int | None = None
@@ -216,6 +245,16 @@ class IdentificationMatch(BaseModel):
     shared_probes: int = 0
     paired_answers: int = 0
     permutation_p: float | None = None
+    answer_overlap: float | None = None
+    # Optional for rankings saved before the open-set checks.
+    valid_rate_gap: float | None = None
+    valid_rate_z: float | None = None
+    trimmed_l2_squared: float | None = None
+    conflicting_model_id: bool = False
+    # Prompt IDs and paired counts only. Legacy rankings have no such map.
+    paired_by_probe: dict[str, int] | None = Field(default=None, repr=False)
+    # Same four-decimal distances as the comparison report. No answer strings.
+    jsd_by_probe: dict[str, float] | None = Field(default=None, repr=False)
     sufficient_data: bool = False
     compatible: bool = False
     sampling_mismatch: bool = False
@@ -234,6 +273,7 @@ class IdentificationDecision(BaseModel):
     compared_models: int = 0
     family_margin: float | None = None
     model_margin: float | None = None
+    recheck_siblings: bool = False
 
 
 class VerificationReport(BaseModel):
@@ -284,15 +324,23 @@ class VerificationReport(BaseModel):
             if self.closest_models[0].sampling_mismatch:
                 return "sampling_mismatch"
         elif self.verdict == "INCONCLUSIVE":
-            if self.reference_info.get("unstable_counts"):
+            if self.reference_info.get("unstable_counts") or self.reference_info.get("unstable_answers"):
                 return "unstable_reference"
             short = next((layer for layer in self.layers if layer.name == "single_token"), None)
             if short and short.details.get("template_suspect"):
                 return "service_template"
+            if short:
+                fresh = short.details.get("routing", {}).get("followup", {})
+                if fresh.get("available") is False:
+                    return followup_failure(fresh)[0]
             if short and not short.available:
                 return "insufficient_data"
             if self.reference_info.get("sampling_mismatch"):
                 return "sampling_mismatch"
+            if short and short.details.get("split", {}).get("sufficient_data") is False:
+                return "insufficient_windows"
+            if any(layer.details.get("insufficient_tasks") for layer in self.layers):
+                return "insufficient_tasks"
             return "unavailable"
         return "measured" if self.composite_similarity is not None else "unavailable"
 

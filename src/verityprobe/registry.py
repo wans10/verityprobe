@@ -35,6 +35,13 @@ def _compute_profile_sha256(profile: FingerprintProfile) -> str:
     # Older v1.0 fingerprints predate capture of negotiated parameters.
     if not profile.sampling_settings:
         payload.pop("sampling_settings")
+    # Preserve the original representation of profiles predating task checks.
+    if not profile.stylometry.checks:
+        payload["stylometry"].pop("checks")
+    if not profile.hard_probes.excluded:
+        payload["hard_probes"].pop("excluded")
+    if profile.hard_probes.scoring_version == 1:
+        payload["hard_probes"].pop("scoring_version")
     canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

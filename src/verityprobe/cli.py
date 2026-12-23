@@ -21,11 +21,16 @@ from verityprobe.engine import VerityProbeEngine
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
 from verityprobe.registry import FingerprintRegistry
 from verityprobe.report import (
+    behavior_table,
+    model_ranking_note,
     report_to_json,
     report_to_markdown,
     short_answer_evidence,
     similarity_text,
 )
+from verityprobe.routing import ContrastError
+from verityprobe.schedule import MAX_SPLIT_DELAY
+from verityprobe.stats import probe_quality_report
 
 app = typer.Typer(
     name="verityprobe",
@@ -85,13 +90,19 @@ def _render_report(report: VerificationReport) -> None:
             table.add_row(
                 names.get(layer.name, layer.name),
                 s_map.get(layer.status, layer.status),
-                f"{layer.score * 100:.1f}%",
+                f"{layer.score:.1%}" if layer.available else "—",
                 f"{layer.weight * 100:.0f}%",
                 layer.summary_zh,
             )
         console.print(table)
         if evidence := short_answer_evidence(report):
             console.print(evidence, markup=False)
+
+    if checks := behavior_table(report):
+        tasks = Table("检查项", "目标", "基准", title="行为题逐项对照（仅供参考，不参与评分或识别）")
+        for row in checks:
+            tasks.add_row(*row)
+        console.print(tasks)
 
     if report.closest_families:
         console.print("下列分数仅表示库内相似度，不能解释为身份概率。", style="dim")
@@ -108,9 +119,12 @@ def _render_report(report: VerificationReport) -> None:
         console.print(ft)
 
     if report.closest_models:
+        note = model_ranking_note(report)
+        if note:
+            console.print(note, markup=False)
         mt = Table(title="库内模型排名 (Stage 3)")
         mt.add_column("排名", width=6)
-        mt.add_column("模型 ID", style="green")
+        mt.add_column("模型 ID", style="cyan" if note else "green")
         mt.add_column("家族")
         mt.add_column("共同题数", justify="right")
         mt.add_column("综合相似度", justify="right")
@@ -181,8 +195,44 @@ def verify(
     depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
     json_out: Path | None = typer.Option(None, "--json-out", help="导出 JSON 报告路径"),
     md_out: Path | None = typer.Option(None, "--md-out", help="导出 Markdown 报告路径"),
+    adaptive: bool = typer.Option(
+        False, "--adaptive", help="仅实时对照，边界结果每端最多追加 100 次短答探针，可能产生费用"
+    ),
+    focused: bool = typer.Option(
+        False, "--focused", help="实验性集中采样，仅标准实时对照。每端 12 题各 15 次，题型减少，探针总数不变"
+    ),
+    contrast_profile: str | None = typer.Option(
+        None, "--contrast-profile", help="实验性筛查，事先指定一份其他家族的本地指纹 ID。仅标准或深度实时对照，选错可能漏报。",
+    ),
+    split_delay: int = typer.Option(
+        0, "--split-delay", min=0, max=MAX_SPLIT_DELAY,
+        help="分时采样的间隔秒数，0 表示关闭。标准或深度实时对照首轮短答分两批，不增加探针。",
+    ),
+    check_bursts: bool = typer.Option(
+        False, "--check-bursts", help="实验性短时集中检查，仅标准或深度实时对照，不增加请求，缓存可能导致误报"
+    ),
+    pool_history: bool = typer.Option(
+        False, "--pool-history", help="实验性合并同型号历史回答，包含历史加权。仅使用独立且版本一致的可信指纹，可能增加误报"
+    ),
+    use_enrollment: bool = typer.Option(
+        False, "--use-enrollment", help="实验性历史指纹加权，仅标准或深度实时对照，不增加探针，可能增加误报"
+    ),
 ) -> None:
     """鉴定某个中转站接口的模型真伪。"""
+    if focused and (not official_provider or depth != "standard"):
+        raise typer.BadParameter("--focused 仅适用于标准档实时对照")
+    if contrast_profile is not None and (not official_provider or depth == "quick" or not contrast_profile.strip()):
+        raise typer.BadParameter("--contrast-profile 需要指纹 ID 和标准或深度实时对照")
+    if split_delay and (not official_provider or depth == "quick"):
+        raise typer.BadParameter("--split-delay 需要标准或深度实时对照")
+    if check_bursts and (not official_provider or depth == "quick"):
+        raise typer.BadParameter("--check-bursts 需要标准或深度实时对照")
+    if pool_history and (not official_provider or depth == "quick"):
+        raise typer.BadParameter("--pool-history 需要标准或深度实时对照")
+    if use_enrollment and (not official_provider or depth == "quick"):
+        raise typer.BadParameter("--use-enrollment 需要标准或深度实时对照")
+    if adaptive and not official_provider:
+        raise typer.BadParameter("--adaptive 需要 --official-provider 实时对照")
     target_ep = EndpointConfig(
         base_url=base_url,
         api_key=api_key,
@@ -217,10 +267,17 @@ def verify(
                     model=official_model or model,
                     provider=preset["provider"],
                 )
-                return await engine.verify_live_ab(target_ep, off_ep, depth=depth, progress_cb=cb)
+                return await engine.verify_live_ab(
+                    target_ep, off_ep, depth=depth, progress_cb=cb, adaptive=adaptive,
+                    use_enrollment=use_enrollment, pool_history=pool_history, check_bursts=check_bursts,
+                    focused=focused, split_delay=split_delay, contrast_profile=contrast_profile,
+                )
             return await engine.verify_against_registry(target_ep, claimed_model=official_model or model, depth=depth, progress_cb=cb)
 
-    report = asyncio.run(_run())
+    try:
+        report = asyncio.run(_run())
+    except ContrastError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--contrast-profile") from exc
     _render_report(report)
     _save_report_if_requested(report, json_out, md_out)
 
@@ -281,8 +338,14 @@ def identify(
     provider: str = typer.Option("openai_compat", help="协议类型: openai_compat | anthropic | gemini"),
     depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
     json_out: Path | None = typer.Option(None, "--json-out", help="导出 JSON 报告路径"),
+    recheck_siblings: bool = typer.Option(
+        False, "--recheck-siblings",
+        help="实验性逐题复核，仅标准或深度溯源。不增加请求，真实版本缺失时可能增加误认",
+    ),
 ) -> None:
     """与本地参考库比较，返回候选家族及可区分的版本。"""
+    if recheck_siblings and depth == "quick":
+        raise typer.BadParameter("--recheck-siblings 仅适用于标准或深度溯源识别")
     ep = EndpointConfig(
         base_url=base_url,
         api_key=api_key,
@@ -290,9 +353,41 @@ def identify(
         provider=provider,  # type: ignore[arg-type]
     )
     engine = VerityProbeEngine()
-    report = asyncio.run(engine.identify(ep, depth=depth))
+    report = asyncio.run(engine.identify(ep, depth=depth, recheck_siblings=recheck_siblings))
     _render_report(report)
     _save_report_if_requested(report, json_out, None)
+
+
+@app.command("probe-quality")
+def probe_quality(
+    as_json: bool = typer.Option(False, "--json", help="输出不含原始回答的 JSON 统计"),
+) -> None:
+    """从本地指纹估算题目区分力，不发起模型请求。"""
+    report = probe_quality_report(FingerprintRegistry().list_profiles())
+    if as_json:
+        typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+    if not report["probes"]:
+        console.print(
+            "没有可比题目。需要至少两个家族在相同设置下回答同一题，"
+            "每个型号至少 8 条有效回答且有效率不低于 80%。"
+        )
+        return
+    console.print(
+        f"题目区分力 · {report['families']} 个家族，{report['models']} 个型号。"
+        f"以同一型号的 {report['context_size']} 条回答为样本，比较下一条回答未出现过的概率。"
+    )
+    table = Table()
+    table.add_column("题目")
+    for column in ("家族数", "型号数", "同型号", "其他家族", "差值（百分点）"):
+        table.add_column(column, justify="right")
+    for row in report["probes"]:
+        table.add_row(
+            row["label_zh"], str(row["families"]), str(row["models"]),
+            f"{row['same_unseen']:.1%}", f"{row['other_unseen']:.1%}", f"{100 * row['gap']:+.1f}",
+        )
+    console.print(table)
+    console.print("差值越大，这道题越有助于区分库内家族。仅供分析，不能当作检出率，不改变扫描题组。")
 
 
 @app.command("list")

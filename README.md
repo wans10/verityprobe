@@ -4,6 +4,8 @@ Compare an LLM relay with a direct provider endpoint, then look for candidate fa
 
 [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
 
+We thank [LLM Hub](https://www.llmhub.com.cn/) for providing access to language models.
+
 ## What an audit can tell you
 
 A relay can rewrite self-descriptions, model IDs and usage fields. VerityProbe repeatedly submits the same prompts to two endpoints and measures differences in their replies. **A black-box comparison cannot prove which weights served a request.** A relay can recognize public probes or route other traffic differently.
@@ -55,6 +57,44 @@ For Claude, set `ANTHROPIC_API_KEY` and use `--official-provider anthropic --off
 
 These totals exclude preflight, model listing, retries and parameter negotiation. Both endpoints may charge for input, output and reasoning. Start with a quick scan. Retest anomalies at other times and lengths with a pinned revision and matched decoding settings before drawing conclusions about a provider.
 
+### Screen for mixed routing
+
+Live A/B and exact-ID registry checks test whether the relay produces more unusual short answers, even when `usage` is missing. Compatible enrollments from other families provide additional directions to test. Standard and deep scans also compare the first and second halves of a scan. These checks reuse the original responses.
+
+**If you already suspect a particular substitute**, select an alternative fingerprint in standard or deep live A/B, or add `--contrast-profile PROFILE_ID` to `verify`. Find the ID with `verityprobe list`. The experiment defaults to off. Use a trusted, independent enrollment from a different family. Initial probe counts stay fixed. If you separately enable adaptive retesting, the number of follow-up calls can change.
+
+In a public short-answer replay with a multi-family library, alerts at 10% independent routing rose from 555/3,456 to 605/3,456 when the exact substitute was preselected. With a wrong family they fell to 551/3,456. False alarms on clean controls rose from 2/368 to 3/368 or 4/368. **Even a correct choice misses most low-rate cases. Alerts cannot identify the substitute.** See [methods and counterexamples](benchmarks/contrast.md).
+
+**If substitution may occur during specific periods**, select spaced sampling in a standard or deep live A/B scan, or pass `--split-delay 60` to `verify`. This option is off by default. Both sides finish their first short-answer batch, wait together, then resume without extra initial probes. The 60-second gap is an example. Spacing produced no additional alerts on independently routed requests in our replay. Insufficient responses in either window or a shifting reference can make the result inconclusive. See [assumptions, false alarms and counterexamples](benchmarks/spaced_sampling.md).
+
+**Standard and deep scans automatically check directional drift and rare answers together** when there is enough data. A joint warning can appear even when neither check flagged on its own. It reuses the same answers and only recommends retesting. Quick scans skip it.
+
+Across 6,720 public short-answer comparisons per rate on new splits without a registry, alerts rose from 324 to 355 at 5% random substitution and from 991 to 1,078 at 10%. **Most comparisons still raised no alert at either rate.** In 4,000 unmodified full-flow simulations, false alerts rose from 46 to 47. See [joint screening, misses and false alerts](benchmarks/joint_screen.md).
+
+**To screen for scattered substitutions without prior enrollments**, select experimental focused sampling in a standard live A/B scan or use `verify --focused`. It changes the first batch from 18 prompts × 10 attempts to 12 prompts × 15 per endpoint. The total stays at 406 probes. Usage and retries can change the cost.
+
+This option defaults to off. Before joint screening, full-flow simulations at 10% random substitution produced 76/400 alerts with the regular panel and 218/400 with focused sampling. Across two batches of unmodified simulations, false alerts rose from 34/4,000 to 40/4,000. Public task results varied. Narrower coverage can miss differences on other prompts. See the [paired comparisons and missed cases](benchmarks/focused_sampling.md).
+
+**For suspected runs of consecutive substitutions**, use `verify --check-bursts` or the matching checkbox in a standard or deep live A/B scan. This experimental option defaults to off. It looks for clusters of rare answers in the scheduled order of the first batch, without extra requests or prior enrollments. A relay flag alone prompts a retest. A reference flag makes the result inconclusive. Concurrency, caching and configuration changes can affect the result.
+
+In English/Chinese replays with 9 consecutive substitutions among 180 short requests, alerts rose from 55/864 to 139/864. After shuffling those same answers within each prompt, both settings raised 55/864 alerts. **Scattered substitutions remain difficult to detect.** See the [burst and false-alarm comparisons](benchmarks/README.md#短时集中检查).
+
+For live A/B, the experimental `verify --use-enrollment` option and matching checkbox **default to off**. The check places more weight on unexpected answers to prompts that previously elicited consistent replies. The report counts how often each endpoint produced an answer missing from the same prior enrollment for that prompt. Ordinary variation can produce unseen answers, so these counts cannot estimate the routing share.
+
+Use trusted enrollments with matching revisions and sampling settings. Older revisions and caching can increase false alarms. If no compatible profile exists, the scan uses the ordinary rare-answer check. The option does not enroll a model or enable paid follow-up.
+
+At 10% random substitution in 400 standard-depth, full-flow simulations with usage hidden, the default check raised 97 alerts and history weighting raised 179. The weighted check raised 167 alerts in 864 English/Chinese short-answer replays on public data. Results varied across settings, and controls also produced false alarms. See the [paired comparisons](benchmarks/joint_screen.md).
+
+**If you have a trusted, independently collected enrollment of the same revision**, enable the pooling checkbox under history weighting or pass `verify --pool-history` (includes weighting). This option defaults to off and requires a standard or deep live A/B scan. For borderline results that pass the control checks, it combines earlier and current direct answers in one separate rare-answer test. It adds no requests and can only suggest a retest on its own. Leave it off if the source, revision or caching policy is uncertain.
+
+On the same English/Chinese public replay, alerts rose from 167/864 to 170/864 at 10% random substitution and from 63/864 to 64/864 at 5%. In a separate set of 2,000 unmodified full-flow simulations before joint screening, false alerts rose from 14 to 16. See the [pooled controls and stress tests](benchmarks/pooled_history.md).
+
+For live A/B only, enable the optional retest in the UI or pass `--adaptive` to `verify`. It defaults to off. When the initial scan has no alert and the routing p-value falls in (0.005, 0.10], each endpoint receives ten fresh repeats of up to ten selected prompts. **This may cost up to 100 extra probes per endpoint**, excluding retries and negotiation. Answers common in the initial direct-provider sample receive lower weights. The confirmation permutation test compares only fresh responses. Unusable follow-up data give an inconclusive result.
+
+The pilot sets the confirmation cutoff before the fresh batch. An initial alert skips the optional retest. Live detection rates remain unknown. See the [historical retest comparison](benchmarks/README.md#分档复测与替代家族排查).
+
+A routing warning warrants a repeat with matched settings. Temperature changes, caching or system prompts can cause drift. The screen cannot identify a substitute or measure its routing share. Quick scans missed most partial replacements in the simulation. See the [offline experiments](benchmarks/README.md#混合路由筛查).
+
 ### Build a library
 
 Use direct provider keys for enrollment. Set each model variable to an ID available to your account. The Web UI can query the provider's catalog.
@@ -73,6 +113,20 @@ uv run verityprobe identify --base-url https://relay.example/v1 \
 
 To distinguish versions, enroll more than one ID from the same family. The default directory is `~/.verityprobe/fingerprints/`. Repeating the same family, ID and depth updates a file. Use a separate `--save-dir` for independent replication. Duplicate profiles for one ID do not add extra family votes.
 
+### Which prompts distinguish models?
+
+Open the registry and expand **Probe quality**, or run `uv run verityprobe probe-quality`. Add `--json` for aggregate data. The analysis uses local fingerprints and makes no model calls or changes to scan panels.
+
+Given seven answers from one model, how often is the next answer new? Compare a held-out response from that model with one from a different family. If these rates are 10% and 60%, the gap is 50 percentage points. A prompt that almost always produces new answers from both sources has little value by this measure.
+
+Each prompt needs at least two families and each included model needs at least eight valid answers with 80% coverage. A quick scan alone is too small. The gap describes the current library. It did not consistently predict higher detection rates than fixed focused sampling. See the [method and held-out comparisons](benchmarks/probe_quality.md).
+
+**Long-form style experiment.** On six fixed prompts from EQ-Bench, the current style distance ranked the matching label first in 34 of 55 comparisons. An experimental measure reached 49, falling to 33 when the query used six different topics. The analysis used 4,437 public English writing samples across both cohorts. The new measure stays offline. See [topic changes, absent IDs and mixed routing](benchmarks/writing_style.md).
+
+**Combining short answers and writing style.** In four offline splits of 46 matching request labels, a joint check recovered 78 of 184 IDs, compared with 65 using the current weights and 86 using short answers alone. With the true ID removed, the counts of wrong IDs were 0, 6 and 9 respectively. Requiring a writing record alone eliminated seven of those nine errors. Different writing topics reduced joint recoveries to 38. This method remains offline. See [coverage, mixed requests and Chinese, math and code controls](benchmarks/joint_identity.md).
+
+**Task-specific style weights** ranked the correct label first in 979 of 2,674 cross-prompt queries, up from 484 with the existing style distance. After abstention the weighted method gave 135 IDs, 33 of them wrong. On the third evaluation shard, removing the correct ID increased false calls from 32 to 41 compared with the original distance. This stays offline. See [results and limits](benchmarks/task_style.md) or open [the local comparison](benchmarks/task_style.html) in a browser.
+
 ## Evidence and interpretation
 
 1. Compare normalized short answers using mean Jensen–Shannon divergence. Shuffle labels within each prompt while preserving sample sizes. The Monte Carlo p-value counts ties, adds one to the extreme count and divides by 1,000 for 999 random permutations. This assumes exchangeable responses under the null. Caching, wrappers and decoding changes can violate that assumption.
@@ -81,13 +135,23 @@ To distinguish versions, enroll more than one ID from the same family. The defau
 4. Compare long-context counts and task scores. Check for truncation and differing settings before inferring routing changes.
 5. Inspect the short-answer tail for unusual responses. This exploratory diagnostic has zero additional weight because it reuses the short answers. It lacks white-box reference logits and cannot measure a substitution rate.
 
+**Behavioral observations** reuse six existing replies to check for Han characters, three punctuated Chinese sentences, an explicit sum, a Python function docstring, four list lines and a structured database comparison. The checks are descriptive and have no scoring or attribution weight. Generated code is never executed. Older fingerprints show missing observations as unrecorded.
+
+Behavioral and hard tasks exclude provider-reported truncation, errors, empty replies and recognized service notices. Style requires the same set of at least three completed tasks. Hard scores require matching scoring versions and at least two shared completed tasks. When exclusions leave too few shared tasks and no other evidence raises an alert, the result is inconclusive (`insufficient_tasks`). Older fingerprints remain readable and incompatible hard scores are skipped. See the [offline truncation and routing controls](benchmarks/behavior_checks.md).
+
 Short answers are checked against the format of each prompt. For the built-in pack, at least one shared integer or fixed-choice prompt must have three or more valid answers on each side. Re-enroll any old reference that might contain queue messages or other service notices.
 
 Use `composite_similarity` only when `similarity_status` is `measured`. A measured zero is valid. With no comparison, insufficient evidence or incompatible settings, the score is `null`. History retains the record without plotting a point. The status distinguishes mismatched settings (`sampling_mismatch`) from missing references (`no_reference`).
 
 The `verdict` field keeps legacy codes. `VERIFIED_GENUINE` means no substantial difference was detected in this sample. `FAKE_SPOOFED` indicates corroborated discrepancies consistent with possible substitution. `SUSPICIOUS_MODIFIED` calls for a repeat. `INCONCLUSIVE` means there was insufficient evidence or no claim was tested. For `identify`, use `identification.level`, `family` and `model_id`. Legacy fields `confidence`, `posterior_prob`, `probability` and `estimated_substitution_rate` are uncalibrated scores.
 
-**Offline benchmark** on 98 OpenRouter request labels yielded 91 family candidates and 57 model ID candidates on English and Chinese prompts (91 and 54 on Arabic and Russian prompts). Withholding the correct ID produced 17 incorrect version calls on EN/ZH and 14 on AR/RU (0 wrong families in both). These results cover short answers and the attribution logic on a separate prompt set. They do not estimate live relay accuracy, and low-rate mixed routing (such as 25% substitution) may go undetected without token-usage counts or `deep` sampling. [Method, denominators and replication commands](benchmarks/README.md).
+Use `identification` for the decision. Candidates need enough shared prompts, and the leading reference must have at least 50% mean overlap with the target’s answer distributions. By default, a similarity gap below 0.30 to the closest sibling limits the result to a family at most. Even a 100% similarity score at the top of the ranking cannot rule out a missing revision. See [abstention rules and remaining errors](benchmarks/open_set.md).
+
+**Experimental prompt recheck is off by default.** If the actual revision is known to be enrolled, enable the checkbox under Identify or add `--recheck-siblings` to `identify` at standard or deep depth. It reuses the same answers without extra requests. Correct IDs rose from 47/98 to 49/98 on the full English/Chinese panel and from 46/98 to 47/98 on Arabic/Russian. In deep simulations with only similar revisions enrolled, wrong IDs rose from 69/315 to 82/315. Leave it off if the real revision may be missing. See [paired results and failure cases](benchmarks/sibling_recheck.md).
+
+**Offline benchmark at default settings** used 98 OpenRouter request labels. The full English/Chinese and Arabic/Russian panels each produced 91 correct family calls, with 47 and 46 correct IDs respectively. With the correct ID removed, the two panels still produced 7 and 5 incorrect IDs. See [data and denominators](benchmarks/README.md).
+
+**When the target might be missing**, the decision also considers unequal response availability and shifts in short answers. Wrong family calls fell from 18 to 6 across 628 queries outside the registry. With just the correct ID removed, the new rules also yielded 41 fewer correct family calls across 2,612 queries. If the report flags a gap in valid answer rates, investigate failed requests and refusals before repeating the test. These splits reuse data and cannot estimate live relay accuracy. Small samples or missing usage can hide low-rate substitution. See [open-set errors and missing-answer controls](benchmarks/family_evidence.md).
 
 ## Privacy and research
 

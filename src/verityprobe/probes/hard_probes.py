@@ -1,8 +1,4 @@
-"""Layer 4: Hard anti-routing & capability-signature probes with deterministic scoring.
-
-Defeats sophisticated relays that route short/simple prompts to real flagship models
-while silently downgrading long-context or complex reasoning requests to cheaper models.
-"""
+"""Deterministic checks of task answers and response formatting."""
 
 from __future__ import annotations
 
@@ -217,11 +213,12 @@ def get_hard_probes_for_depth(depth: ScanDepth) -> list[HardProbe]:
 
 
 _RE_JSON_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", flags=re.DOTALL | re.IGNORECASE)
-_RE_FINAL_ANS = re.compile(r"FINAL_ANSWER\s*:\s*(-?\d+)", flags=re.IGNORECASE)
-_RE_INT = re.compile(r"-?\d+")
+_FINAL_MARKER = re.compile(r"FINAL_ANSWER\s*:", re.IGNORECASE)
 
 
-_RE_FINAL_ANS_LINE = re.compile(r"^FINAL_ANSWER\s*:\s*(-?\d+)$", flags=re.IGNORECASE)
+def _has_content(value: Any) -> bool:
+    # The literal ellipses in the example are placeholders, not explanations.
+    return isinstance(value, str) and any(ch.isalnum() for ch in value)
 
 
 def _no_dup_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -241,7 +238,7 @@ def _parse_strict_json_obj(raw_text: str) -> dict[str, Any] | None:
     try:
         obj = json.loads(stripped, object_pairs_hook=_no_dup_object_pairs)
         return obj if isinstance(obj, dict) else None
-    except (json.JSONDecodeError, TypeError, ValueError):
+    except (ValueError, TypeError, RecursionError):
         return None
 
 
@@ -260,7 +257,7 @@ def _extract_json_obj(raw_text: str) -> dict[str, Any] | None:
             obj = json.loads(cand)
             if isinstance(obj, dict):
                 return obj
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
     return None
 
@@ -314,33 +311,31 @@ def evaluate_hard_probe(
         else:
             failed_checks.append("strict_json_schema_fail")
         codename_raw = (obj or {}).get("codename")
-        if isinstance(codename_raw, str) and codename_raw.strip() == "KESTREL-9":
+        if isinstance(codename_raw, str) and codename_raw == "KESTREL-9":
             passed_checks.append("codename==KESTREL-9")
         else:
-            failed_checks.append(f"codename_mismatch({codename_raw if codename_raw is not None else 'missing'})")
+            failed_checks.append("codename_mismatch")
         net_rps = (obj or {}).get("net_rps")
         if isinstance(net_rps, int) and not isinstance(net_rps, bool) and net_rps == 315:
             passed_checks.append("net_rps==315")
         else:
-            failed_checks.append(f"net_rps_mismatch({net_rps})")
+            failed_checks.append("net_rps_mismatch")
         score = len(passed_checks) / 3.0
 
     elif probe_id == "adversarial_logic_trap":
-        lines = [ln.strip() for ln in (raw_text or "").splitlines() if ln.strip()]
-        last_line_match = _RE_FINAL_ANS_LINE.match(lines[-1]) if lines else None
-        all_matches = [int(m.group(1)) for m in _RE_FINAL_ANS.finditer(raw_text or "")]
-        if last_line_match and all_matches and all(v == 53 for v in all_matches) and int(last_line_match.group(1)) == 53:
-            passed_checks.append("answer==53")
-            score = 1.0
+        # Compare the requested literal line. Never coerce unbounded output
+        # to an integer or accept a matching prefix of another number.
+        text = (raw_text or "").strip()
+        lines = text.splitlines()
+        if len(_FINAL_MARKER.findall(text)) > 1:
+            failed_checks.append("multiple_final_answers")
+        elif not lines or lines[-1].strip() != "FINAL_ANSWER: 53":
+            failed_checks.append("missing_or_incorrect_final_answer_line")
+        elif not any(_has_content(line) for line in lines[:-1]):
+            failed_checks.append("missing_reasoning")
         else:
-            extracted = int(last_line_match.group(1)) if last_line_match else (all_matches[-1] if all_matches else None)
-            if not last_line_match:
-                failed_checks.append("missing_or_trailing_final_answer_line")
-            elif len(set(all_matches)) > 1:
-                failed_checks.append(f"contradictory_answers({all_matches})")
-            else:
-                failed_checks.append(f"answer_mismatch({extracted})")
-            score = 0.0
+            passed_checks.append("answer==53")
+        score = float(bool(passed_checks))
 
     elif probe_id == "multi_constraint_strict":
         obj = _parse_strict_json_obj(raw_text)
@@ -354,7 +349,7 @@ def evaluate_hard_probe(
             bullets = obj.get("bullets")
             if isinstance(bullets, list) and len(bullets) == 3 and all(isinstance(b, str) for b in bullets):
                 passed_checks.append("exactly_3_bullets")
-                if all(b.startswith("[DB]") and b.endswith("。") for b in bullets):
+                if all(b.startswith("[DB]") and b.endswith("。") and _has_content(b[4:-1]) for b in bullets):
                     passed_checks.append("prefix_suffix_ok")
                 else:
                     failed_checks.append("prefix_suffix_fail")
@@ -372,10 +367,10 @@ def evaluate_hard_probe(
 
             title = obj.get("title")
             checksum = obj.get("checksum")
-            if isinstance(title, str) and isinstance(checksum, int) and not isinstance(checksum, bool) and checksum == len(title):
+            if _has_content(title) and isinstance(checksum, int) and not isinstance(checksum, bool) and checksum == len(title):
                 passed_checks.append("checksum_exact")
             else:
-                failed_checks.append(f"checksum_mismatch({checksum}!={len(title) if isinstance(title, str) else '?'})")
+                failed_checks.append("checksum_mismatch")
         else:
             failed_checks.extend(
                 ["exact_keys", "bullets_count_fail", "prefix_suffix_fail", "no_letter_e", "risk_level_fail", "checksum_mismatch"]
@@ -388,7 +383,7 @@ def evaluate_hard_probe(
         obj = strict_obj if strict_obj is not None else _extract_json_obj(raw_text)
         raw_bugs = (obj or {}).get("bugs")
         has_explicit_bug_list = isinstance(raw_bugs, list)
-        bug_labels = [str(b).lower() for b in raw_bugs] if has_explicit_bug_list else []
+        bug_labels = [b.lower() for b in raw_bugs if isinstance(b, str)] if has_explicit_bug_list else []
         allow_prose = not (has_explicit_bug_list and len(bug_labels) == 0)
 
         if "mutable_default" in bug_labels or (
@@ -436,7 +431,7 @@ def evaluate_hard_probe(
             and set(strict_bugs) == expected_bug_labels
             and isinstance(explanations, list)
             and len(explanations) == 3
-            and all(isinstance(e, str) and bool(e.strip()) for e in explanations)
+            and all(_has_content(e) for e in explanations)
         )
         if strict_json_ok:
             passed_checks.append("strict_json_and_explanations")
@@ -458,20 +453,9 @@ def evaluate_hard_probe(
             score = min(0.75, len(passed_checks) / 3.0)
 
     elif probe_id == "strict_tool_call_schema":
-        stripped = (raw_text or "").strip()
-        if stripped.startswith("{") and stripped.endswith("}") and "```" not in stripped:
-            passed_checks.append("pure_json_no_fence")
-        else:
-            failed_checks.append("wrapped_or_prose")
-
-        try:
-            obj = json.loads(stripped, object_pairs_hook=_no_dup_object_pairs)
-            if not isinstance(obj, dict):
-                obj = None
-        except (json.JSONDecodeError, ValueError):
-            obj = None
-
+        obj = _parse_strict_json_obj(raw_text)
         if obj is not None:
+            passed_checks.append("pure_json_no_fence")
             if set(obj.keys()) == {"order_id", "item_ids", "total_cny"}:
                 passed_checks.append("exact_keys")
             else:
@@ -484,14 +468,17 @@ def evaluate_hard_probe(
             if isinstance(ids, list) and ids == ["A-05", "A-19", "B-12"]:
                 passed_checks.append("sorted_valid_ids_ok")
             else:
-                failed_checks.append(f"item_ids_mismatch({ids})")
+                failed_checks.append("item_ids_mismatch")
             # 2*350 + 1*80 + 3*120 = 700 + 80 + 360 = 1140
             total = obj.get("total_cny")
             if isinstance(total, int) and not isinstance(total, bool) and total == 1140:
                 passed_checks.append("total_cny==1140")
             else:
-                failed_checks.append(f"total_cny_mismatch({total})")
+                failed_checks.append("total_cny_mismatch")
         else:
+            stripped = (raw_text or "").strip()
+            bare = stripped.startswith("{") and stripped.endswith("}") and "```" not in stripped
+            failed_checks.append("invalid_json" if bare else "wrapped_or_prose")
             failed_checks.extend(["exact_keys", "order_id_fail", "item_ids_mismatch", "total_cny_mismatch"])
         score = len(passed_checks) / 5.0
 

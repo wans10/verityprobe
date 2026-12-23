@@ -31,6 +31,8 @@ from verityprobe.probes.single_token import DEPTH_CONFIG
 from verityprobe.providers import UnifiedLLMClient
 from verityprobe.registry import FingerprintRegistry
 from verityprobe.report import report_to_json, report_to_markdown
+from verityprobe.schedule import MAX_SPLIT_DELAY
+from verityprobe.stats import probe_quality_report
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -132,6 +134,13 @@ class VerifyJobRequest(BaseModel):
     official_api_key: str = ""
     official_model: str = ""
     depth: ScanDepth = "standard"
+    adaptive: bool = Field(default=False, strict=True)
+    use_enrollment: bool = Field(default=False, strict=True)
+    pool_history: bool = Field(default=False, strict=True)
+    check_bursts: bool = Field(default=False, strict=True)
+    split_delay: int = Field(default=0, strict=True, ge=0, le=MAX_SPLIT_DELAY)
+    focused: bool = Field(default=False, strict=True)
+    contrast_profile: str | None = Field(default=None, strict=True, min_length=1)
 
 
 class EnrollJobRequest(BaseModel):
@@ -149,6 +158,7 @@ class IdentifyJobRequest(BaseModel):
     target_model: str
     target_provider: Literal["openai_compat", "anthropic", "gemini", "mock"] = "openai_compat"
     depth: ScanDepth = "standard"
+    recheck_siblings: bool = Field(default=False, strict=True)
 
 
 class DemoRequest(BaseModel):
@@ -224,6 +234,7 @@ async def fetch_provider_models(req: ListProviderModelsRequest) -> dict[str, Any
 async def list_profiles() -> dict[str, Any]:
     profiles = _get_registry().list_profiles()
     return {
+        "probe_quality": probe_quality_report(profiles),
         "profiles": [
             {
                 "profile_id": p.profile_id,
@@ -289,6 +300,22 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
     if not req.target_base_url.strip() or not req.target_model.strip():
         raise HTTPException(status_code=400, detail="请填写中转站地址和模型名称")
 
+    if req.focused and (req.mode != "live_ab" or req.depth != "standard"):
+        raise HTTPException(status_code=400, detail="集中采样仅适用于标准档实时对照")
+    if req.contrast_profile is not None and (
+        req.mode != "live_ab" or req.depth == "quick" or not req.contrast_profile.strip()
+    ):
+        raise HTTPException(status_code=400, detail="请在标准或深度实时对照中选择一份替代指纹")
+    if req.split_delay and (req.mode != "live_ab" or req.depth == "quick"):
+        raise HTTPException(status_code=400, detail="分时采样需要标准或深度实时对照")
+    if req.check_bursts and (req.mode != "live_ab" or req.depth == "quick"):
+        raise HTTPException(status_code=400, detail="短时集中检查需要标准或深度实时对照")
+    if req.pool_history and (req.mode != "live_ab" or req.depth == "quick"):
+        raise HTTPException(status_code=400, detail="历史合并检查需要标准或深度实时对照")
+    if req.use_enrollment and (req.mode != "live_ab" or req.depth == "quick"):
+        raise HTTPException(status_code=400, detail="历史指纹加权需要标准或深度实时对照")
+    if req.adaptive and req.mode != "live_ab":
+        raise HTTPException(status_code=400, detail="追加复测需要实时对照")
     job_id, _ = _create_job("verify")
 
     async def _worker() -> None:
@@ -318,6 +345,13 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
                         target_ep,
                         off_ep,
                         depth=req.depth,
+                        adaptive=req.adaptive,
+                        use_enrollment=req.use_enrollment,
+                        pool_history=req.pool_history,
+                        check_bursts=req.check_bursts,
+                        focused=req.focused,
+                        split_delay=req.split_delay,
+                        contrast_profile=req.contrast_profile,
                         progress_cb=lambda evt: _push_progress(job_id, evt),
                     )
                 else:
@@ -410,6 +444,8 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
     if not req.target_base_url.strip() or not req.target_model.strip():
         raise HTTPException(status_code=400, detail="请填写接口地址与模型参数名")
 
+    if req.recheck_siblings and req.depth == "quick":
+        raise HTTPException(status_code=400, detail="逐题复核仅适用于标准或深度溯源识别")
     job_id, _ = _create_job("identify")
 
     async def _worker() -> None:
@@ -425,6 +461,7 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
                 report = await engine.identify(
                     ep,
                     depth=req.depth,
+                    recheck_siblings=req.recheck_siblings,
                     progress_cb=lambda evt: _push_progress(job_id, evt),
                 )
             with contextlib.suppress(Exception):

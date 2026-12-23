@@ -2,6 +2,7 @@ const state = {
   lang: "zh",
   presets: [],
   profiles: [],
+  probeQuality: null,
   history: [],
   historyFilter: "all",
   hideDemoHistory: false,
@@ -42,6 +43,22 @@ const I18N = {
     lbl_off_model: "对照模型 ID（可选）",
     lbl_off_key: "官方 API Key（若已保存可留空）",
     lbl_depth: "检测深度",
+    contrast_label: "预选替代指纹（实验性）",
+    contrast_off: "关闭",
+    contrast_hint: "仅在事先怀疑某个型号时，选择独立采集的其他家族指纹。选错可能漏报。报警不能确认替代型号。",
+    contrast_empty: "关闭 · 还没有相应深度的指纹",
+    split_label: "首轮短答分时采样",
+    split_off: "关闭 · 连续采样",
+    split_30: "分两批 · 间隔 30 秒",
+    split_60: "分两批 · 间隔 1 分钟",
+    split_300: "分两批 · 间隔 5 分钟",
+    split_900: "分两批 · 间隔 15 分钟",
+    split_hint: "适合排查不同时段的变化。两端一起等待，不增加首轮探针。关闭页面不会取消任务。",
+    focus_hint: "实验性集中采样（每端 12 题各 15 次，探针总数不变，无需历史指纹，可能漏掉其他题型的差异）",
+    burst_hint: "实验性短时集中检查（寻找集中出现的少见回答，不增加请求，缓存可能导致误报）",
+    pool_hint: "实验性历史合并检查（仅用独立采集、版本一致的可信指纹，旧数据可能增加误报）",
+    enrollment_hint: "实验性历史指纹加权（使用已录入的同型号指纹，不增加请求，可能增加误报）",
+    adaptive_hint: "边界结果自动复测（每端最多追加 100 次短答探针，可能产生费用）",
     btn_start_verify: "开始鉴定",
     why_title: "为什么问“你是谁”没用？",
     why_p1: "系统提示词可以改写自我介绍，中转站也能修改响应字段。比较独立基准可以发现异常，但无法证明每次请求的底层身份。",
@@ -62,6 +79,7 @@ const I18N = {
     lbl_model_id: "官方模型 ID",
     reg_title: "本地与官方指纹库",
     reg_desc: "导出的指纹用于复核和共享。提交前请检查模型 ID、采集来源和输出片段。",
+    recheck_hint: "实验性逐题复核（不增加请求。真实版本未入库时，可能更容易误认相近版本）",
     identify_title: "候选家族与模型 ID",
     identify_desc: "比较 Qwen、Kimi、GLM、Doubao、DeepSeek 等已录入的家族。需要至少两个家族，同家族有多个版本才能进一步区分 ID。",
   },
@@ -94,6 +112,22 @@ const I18N = {
     lbl_off_model: "Reference ID (optional)",
     lbl_off_key: "Official API Key (Optional if saved)",
     lbl_depth: "Scan Depth",
+    contrast_label: "Preselect an alternative fingerprint (experimental)",
+    contrast_off: "Off",
+    contrast_hint: "Only if you already suspect a particular model, select an independent enrollment from another family. A wrong choice can miss drift. Alerts cannot identify a substitute.",
+    contrast_empty: "Off · No enrollment at this depth",
+    split_label: "Space out the initial short answers",
+    split_off: "Off · Continuous sampling",
+    split_30: "Two batches · 30 seconds apart",
+    split_60: "Two batches · 1 minute apart",
+    split_300: "Two batches · 5 minutes apart",
+    split_900: "Two batches · 15 minutes apart",
+    split_hint: "Check for changes over time. Both endpoints pause together with no extra initial probes. Closing this page does not cancel the job.",
+    focus_hint: "Experimental focused sampling (12 prompts × 15 per side, same probe count, no enrollment needed, may miss other differences)",
+    burst_hint: "Experimental check for clusters of rare answers (no extra requests, caching can cause false alarms)",
+    pool_hint: "Experimental pooling with a trusted, independent enrollment of the same revision. Stale data can cause false alarms.",
+    enrollment_hint: "Experimental weighting from a matching enrollment (no extra requests, may increase false alarms)",
+    adaptive_hint: "Retest borderline results (up to 100 extra probes per endpoint, charges may apply)",
     btn_start_verify: "Start Verification",
     why_title: "Why asking 'Who are you?' fails",
     why_p1: "Prompts and relays can rewrite an identity claim. Independent comparisons can detect drift but cannot prove identity.",
@@ -114,6 +148,7 @@ const I18N = {
     lbl_model_id: "Official Model ID",
     reg_title: "Local & Official Fingerprint Registry",
     reg_desc: "Review model IDs, provenance and output excerpts before sharing exported profiles.",
+    recheck_hint: "Experimental prompt recheck (no extra requests, higher risk of a wrong ID if the actual revision is missing)",
     identify_title: "Candidate families and model IDs",
     identify_desc: "Compare at least two enrolled families. Distinguishing model IDs requires multiple versions in the same family.",
   },
@@ -137,6 +172,8 @@ function applyLang() {
   document.getElementById("langToggle").textContent = state.lang === "zh" ? "EN" : "中文";
   renderProviderDropdowns();
   renderProviderCards();
+  renderProbeQuality();
+  renderContrastProfiles();
 }
 
 function switchTab(tabName) {
@@ -228,10 +265,84 @@ async function loadPresets() {
   renderProviderCards();
 }
 
+function renderProbeQuality() {
+  const box = document.getElementById("probeQuality");
+  if (!box) return;
+  const report = state.probeQuality;
+  box.hidden = !report || !report.total_profiles;
+  const body = document.getElementById("probeQualityContent");
+  const title = document.getElementById("probeQualitySummary");
+  if (box.hidden) {
+    box.open = false;
+    body.innerHTML = "";
+    title.textContent = "";
+    return;
+  }
+  const zh = state.lang === "zh";
+  const rows = report.probes;
+  title.textContent = zh
+    ? `题目区分力 · ${rows.length} 道可比题目`
+    : `Probe quality · ${rows.length} comparable prompts`;
+  if (!rows.length) {
+    body.textContent = zh
+      ? "需要至少两个家族在相同设置下回答同一题，每个型号至少 8 条有效回答且有效率不低于 80%。快速档样本不足。"
+      : "A common prompt needs two families with matching settings. Each model needs at least 8 valid answers and 80% coverage. Quick scans are too small.";
+    return;
+  }
+  const intro = zh
+    ? `本次比较涵盖 ${report.families} 个家族、${report.models} 个型号。先取同一型号的 ${report.context_size} 条回答，再估算下一条回答是新答案的概率。差值越大，越有助于区分库内家族。`
+    : `Comparing ${report.models} models across ${report.families} families. Given ${report.context_size} answers from one model, how often would the next answer be new? Larger gaps suggest better separation between enrolled families.`;
+  const note = zh
+    ? "每道题的可比型号可能不同。差值按百分点计算，不代表换模检出率。这里只分析已有指纹，不增加请求或改变题组。"
+    : "Coverage varies by prompt. Gaps are in percentage points and do not measure detection rates. This analysis uses saved data without extra requests or changes to the scan.";
+  const columns = zh
+    ? ["题目", "家族数", "型号数", "同型号", "其他家族", "差值（百分点）"]
+    : ["Prompt", "Families", "Models", "Same model", "Other family", "Gap (pp)"];
+  const percent = value => (100 * value).toFixed(1) + "%";
+  body.innerHTML = `
+    <p class="card-hint">${escapeHtml(intro)}</p>
+    <div class="table-wrap"><table>
+      <thead><tr>${columns.map(c => `<th scope="col">${c}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map(row => {
+        const gap = 100 * row.gap;
+        const width = Math.max(0, Math.min(100, gap));
+        return `<tr>
+          <td>${escapeHtml(zh ? row.label_zh : row.label_en)}</td>
+          <td>${Number(row.families)}</td><td>${Number(row.models)}</td>
+          <td>${percent(row.same_unseen)}</td><td>${percent(row.other_unseen)}</td>
+          <td><div class="quality-gap">
+            <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:${width}%"></div></div>
+            <span>${gap > 0 ? "+" : ""}${gap.toFixed(1)}</span>
+          </div></td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table></div>
+    <p class="card-hint">${escapeHtml(note)}</p>`;
+}
+
+function renderContrastProfiles() {
+  const select = document.getElementById("vContrast");
+  const depth = document.getElementById("vDepth").value;
+  const previous = select.value;
+  const labels = I18N[state.lang];
+  const profiles = state.profiles.filter(p =>
+    p.profile_id && p.family !== "unknown" && p.provider !== "mock" && p.source !== "demo" &&
+    (p.depth === "deep" || (depth === "standard" && p.depth === "standard"))
+  );
+  select.disabled = depth === "quick" || !profiles.length;
+  document.getElementById("vContrastOption").classList.toggle("hidden", depth === "quick");
+  select.innerHTML = `<option value="">${profiles.length ? labels.contrast_off : labels.contrast_empty}</option>` +
+    profiles.map(p => `<option value="${escapeHtml(p.profile_id)}">${escapeHtml(p.model_id)} · ${escapeHtml(p.depth)} · ${escapeHtml(p.profile_id)}</option>`).join("");
+  select.value = !select.disabled && profiles.some(p => p.profile_id === previous) ? previous : "";
+}
+
 async function loadProfiles() {
   const res = await fetch("/api/profiles");
   const data = await res.json();
   state.profiles = data.profiles || [];
+  renderContrastProfiles();
+  state.probeQuality = data.probe_quality || null;
+  renderProbeQuality();
   document.getElementById("enrolledModels").innerHTML = [...new Set(state.profiles.map(p => p.model_id))]
     .map(id => `<option value="${escapeHtml(id)}"></option>`).join("");
   const wrap = document.getElementById("profilesTableWrap");
@@ -392,7 +503,7 @@ function renderReport(report, containerId, jobId) {
               return `
                 <div class="bar-row">
                   <span>#${idx + 1} ${escapeHtml(state.lang === "zh" ? f.label_zh : f.label_en)}</span>
-                  <div class="bar-track"><div class="bar-fill ${idx === 0 ? "bar-fill-ok" : ""}" style="width:${Math.max(2, f.best_similarity * 100)}%"></div></div>
+                  <div class="bar-track"><div class="bar-fill ${idx === 0 && decision?.family === f.family && f.family !== "unknown" ? "bar-fill-ok" : ""}" style="width:${Math.max(2, f.best_similarity * 100)}%"></div></div>
                   <strong style="text-align:right">${pct}%</strong>
                 </div>
               `;
@@ -405,6 +516,9 @@ function renderReport(report, containerId, jobId) {
     report.closest_models && report.closest_models.length
       ? `<div class="card" style="margin-bottom:0">
           <h3 class="card-title">🔎 ${state.lang === "zh" ? "库内模型相似度排名" : "Model similarity"}</h3>
+          ${decision && !decision.model_id
+            ? `<p class="card-hint">${zh ? "本次未给出具体型号。下列排名只比较库内样本，真实版本可能未入库。" : "No model ID assigned. The ranking only compares enrolled samples. The actual version may be missing."}</p>`
+            : ""}
           ${report.closest_models
             .map((m, idx) => {
               const pct = (m.composite_similarity * 100).toFixed(1);
@@ -496,6 +610,34 @@ function renderReport(report, containerId, jobId) {
           </div>
         </div>`
       : "";
+
+  const checks = report.layers?.find((l) => l.name === "stylometry")?.details?.checks;
+  const outcome = (value) => {
+    const labels = {
+      pass: zh ? "符合" : "Met",
+      fail: zh ? "不符合" : "Unmet",
+      unknown: zh ? "无法判断" : "Unclear",
+      truncated: zh ? "已截断" : "Truncated",
+      empty: zh ? "空回复" : "Empty",
+      error: zh ? "请求失败" : "Request failed",
+      service: zh ? "服务提示" : "Service message",
+    };
+    return escapeHtml(Object.hasOwn(labels, value) ? labels[value] : (zh ? "未记录" : "Unrecorded"));
+  };
+  const checksHtml = checks?.length
+    ? `<div class="card">
+        <h3 class="card-title">${zh ? "行为题逐项对照" : "Behavioral observations"}</h3>
+        <p class="card-hint">${zh
+          ? "只检查列出的回答特征。逐项结果不参与评分或模型识别。"
+          : "Only the listed properties are checked. These observations do not affect scoring or identification."}</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>${zh ? "检查项" : "Check"}</th><th>${zh ? "目标" : "Target"}</th><th>${zh ? "基准" : "Reference"}</th></tr></thead>
+          <tbody>${checks.map((row) =>
+            `<tr><td>${escapeHtml(zh ? row.label_zh : row.label_en)}</td><td>${outcome(row.target)}</td><td>${outcome(row.reference)}</td></tr>`
+          ).join("")}</tbody>
+        </table></div>
+      </div>`
+    : "";
 
   const hardHtml =
     report.hard_probe_comparison && report.hard_probe_comparison.length
@@ -618,6 +760,7 @@ function renderReport(report, containerId, jobId) {
     ${subgridHtml}
     ${apiTailHtml}
     ${probeJsdHtml}
+    ${checksHtml}
     ${hardHtml}
     ${tokHtml}
     <div class="export-bar">
@@ -708,11 +851,24 @@ function streamJob(jobId, prefix, onDone, subtitleText) {
   box.scrollIntoView({ behavior: "smooth", block: "center" });
 
   const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+  let countdown;
   es.onmessage = async (ev) => {
+    if (countdown != null) clearInterval(countdown);
     const evt = JSON.parse(ev.data);
     if (evt.type === "progress") {
       const ratio = evt.total > 0 ? Math.min(0.99, evt.done / evt.total) : 0.05;
       txt.textContent = evt.message || "处理中...";
+      if (evt.pause_seconds > 0) {
+        const until = performance.now() + Number(evt.pause_seconds) * 1000;
+        const tick = () => {
+          const left = Math.max(0, Math.ceil((until - performance.now()) / 1000));
+          txt.textContent = state.lang === "zh"
+            ? (left ? `第一批短答已完成，约 ${left} 秒后两端继续` : "正在开始第二批短答…")
+            : (left ? `First batch complete. Both endpoints resume in about ${left}s` : "Starting the second batch…");
+        };
+        tick();
+        countdown = setInterval(tick, 1000);
+      }
       setGaugeProgress(prefix, ratio, evt.done || 0, evt.total || 0, evt.stage || "preflight");
     } else if (evt.type === "completed") {
       es.close();
@@ -738,6 +894,7 @@ function streamJob(jobId, prefix, onDone, subtitleText) {
     }
   };
   es.onerror = () => {
+    if (countdown != null) clearInterval(countdown);
     es.close();
     stopStopwatch(prefix);
     box.classList.add("hidden");
@@ -814,12 +971,34 @@ function renderHistoryChart(items) {
 
   const circles = pts
     .map((p) => {
-      const tip = `${formatDateTime(p.it.created_at)} | ${p.it.claimed_model} | ${(p.sim * 100).toFixed(1)}%`;
+      const plan = samplingLabel(p.it);
+      const tip = `${formatDateTime(p.it.created_at)} | ${p.it.claimed_model}${plan} | ${(p.sim * 100).toFixed(1)}%`;
       return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5" fill="${colorOf(p.it.verdict)}" stroke="#0b1020" stroke-width="1.5"><title>${escapeHtml(tip)}</title></circle>`;
     })
     .join("");
 
   chart.innerHTML = `<svg class="history-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${gridLines}${polyline}${circles}</svg>`;
+}
+
+function samplingLabel(item) {
+  const zh = state.lang === "zh";
+  const focus = item.focused ? (zh ? " · 集中采样" : " · Focused") : "";
+  const delay = Number(item.split_delay);
+  const spaced = delay > 0 ? (zh ? ` · 分时 ${delay} 秒` : ` · Spaced ${delay}s`) : "";
+  const contrast = item.contrast_applied === true ? (zh ? " · 预选指纹" : " · Preselected")
+    : item.contrast_applied === false ? (zh ? " · 预选指纹未使用" : " · Preselection skipped") : "";
+  return focus + spaced + contrast;
+}
+
+function historyModeLabel(item) {
+  const zh = state.lang === "zh";
+  if (item.mode === "demo") return zh ? "模拟" : "Demo";
+  if (item.mode === "identify") {
+    if (item.identification?.recheck_siblings) return zh ? "溯源 · 逐题复核" : "Attribution · Recheck";
+    return zh ? "溯源" : "Attribution";
+  }
+  if (item.mode !== "live_ab") return zh ? "指纹库" : "Registry";
+  return (zh ? "实时对照" : "Live A/B") + samplingLabel(item);
 }
 
 function renderHistoryTable() {
@@ -868,7 +1047,7 @@ function renderHistoryTable() {
             <td style="white-space:nowrap;font-size:0.78rem;color:var(--text-muted)">${escapeHtml(formatDateTime(it.created_at))}</td>
             <td><code>${escapeHtml(it.claimed_model)}</code></td>
             <td style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.78rem;color:var(--text-muted)" title="${escapeHtml(it.target_base_url)}">${escapeHtml(it.target_base_url)}</td>
-            <td style="font-size:0.78rem">${it.mode === "demo" ? "模拟" : it.mode === "live_ab" ? "实时对照" : it.mode === "identify" ? "溯源" : "指纹库"}</td>
+            <td style="font-size:0.78rem">${historyModeLabel(it)}</td>
             <td>${it.mode === "identify" ? "候选分析" : verdictBadgeShort(it.verdict)}</td>
             <td>${it.identification && it.identification.level !== "unknown" ? escapeHtml(it.identification.family) : "—"}</td>
             <td>${similarityLabel(it)}</td>
@@ -958,6 +1137,31 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  const depth = document.getElementById("vDepth");
+  const enrollment = document.getElementById("vEnrollment");
+  const focused = document.getElementById("vFocus");
+  const burst = document.getElementById("vBurst");
+  const split = document.getElementById("vSplitDelay");
+  const contrast = document.getElementById("vContrast");
+  const pool = document.getElementById("vPool");
+  const syncDepthOptions = () => {
+    renderContrastProfiles();
+    focused.disabled = depth.value !== "standard";
+    if (focused.disabled) focused.checked = false;
+    document.getElementById("vFocusOption").classList.toggle("hidden", focused.disabled);
+    enrollment.disabled = burst.disabled = split.disabled = depth.value === "quick";
+    if (split.disabled) split.value = "0";
+    document.getElementById("vSplitOption").classList.toggle("hidden", split.disabled);
+    pool.disabled = enrollment.disabled || !enrollment.checked;
+    if (pool.disabled) pool.checked = false;
+    document.getElementById("vPoolOption").classList.toggle("hidden", pool.disabled);
+    document.getElementById("vEnrollmentOption").classList.toggle("hidden", enrollment.disabled);
+    document.getElementById("vBurstOption").classList.toggle("hidden", burst.disabled);
+  };
+  enrollment.addEventListener("change", syncDepthOptions);
+  depth.addEventListener("change", syncDepthOptions);
+  syncDepthOptions();
+
   // Demo buttons
   document.querySelectorAll("[data-demo]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -1010,6 +1214,13 @@ document.addEventListener("DOMContentLoaded", () => {
           official_api_key: document.getElementById("vOffKey").value,
           official_model: document.getElementById("vOffModel").value,
           depth: document.getElementById("vDepth").value,
+          focused: mode === "live_ab" && !focused.disabled && focused.checked,
+          contrast_profile: mode === "live_ab" && !contrast.disabled && depth.value !== "quick" && contrast.value ? contrast.value : null,
+          check_bursts: mode === "live_ab" && !burst.disabled && burst.checked,
+          split_delay: mode === "live_ab" && !split.disabled ? Number(split.value) : 0,
+          pool_history: mode === "live_ab" && enrollment.checked && !pool.disabled && pool.checked,
+          use_enrollment: mode === "live_ab" && !enrollment.disabled && enrollment.checked,
+          adaptive: mode === "live_ab" && document.getElementById("vAdaptive").checked,
         }),
       });
       const data = await res.json();
@@ -1104,6 +1315,15 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("refreshProfilesBtn").addEventListener("click", loadProfiles);
 
   // Identify form
+  const identifyDepth = document.getElementById("iDepth");
+  const recheck = document.getElementById("iRecheck");
+  const syncRecheck = () => {
+    recheck.disabled = identifyDepth.value === "quick";
+    if (recheck.disabled) recheck.checked = false;
+    document.getElementById("iRecheckOption").classList.toggle("hidden", recheck.disabled);
+  };
+  identifyDepth.addEventListener("change", syncRecheck);
+  syncRecheck();
   document.getElementById("identifyForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = document.getElementById("identifySubmitBtn");
@@ -1120,7 +1340,8 @@ document.addEventListener("DOMContentLoaded", () => {
           target_api_key: document.getElementById("iApiKey").value,
           target_provider: document.getElementById("iProvider").value,
           target_model: targetModel,
-          depth: document.getElementById("iDepth").value,
+          depth: identifyDepth.value,
+          recheck_siblings: identifyDepth.value !== "quick" && recheck.checked,
         }),
       });
       const data = await res.json();

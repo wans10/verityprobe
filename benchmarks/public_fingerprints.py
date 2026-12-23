@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterator
@@ -26,6 +27,12 @@ FAMILIES: dict[str, ModelFamily] = {
     "z-ai": "glm",
     "bytedance-seed": "doubao",  # Seed grouping only, not an Ark deployment verification
 }
+EXTRA_FAMILIES: dict[str, ModelFamily] = {
+    "google": "google",
+    "mistralai": "mistral",
+    "meta-llama": "llama",
+    "x-ai": "xai",
+}
 MEMBER = "data/derived/normalized.jsonl"
 
 
@@ -41,16 +48,23 @@ def records(path: Path) -> Iterator[dict]:
 
 
 def load_samples(
-    path: Path, languages: str
+    path: Path,
+    languages: str,
+    *,
+    families: dict[str, ModelFamily] | None = None,
+    standard_seed: int | None = None,
+    split_seed: int | None = None,
 ) -> tuple[list[FingerprintProfile], list[FingerprintProfile], dict]:
+    families = FAMILIES if families is None else families
     counts = defaultdict(Counter)
     models = {}
     probes = set()
     seen = set()
     accepted = 0
+    positions: dict[str, list[int]] = {}
     for row in records(path):
         model = row["model"]
-        family = FAMILIES.get(model.partition("/")[0])
+        family = families.get(model.partition("/")[0])
         if (
             not family
             or row["run_id"] != "main-02"
@@ -61,15 +75,41 @@ def load_samples(
         ):
             continue
         probe = row["task_id"] + "." + row["lang"]
+        # Keep even labels whose selected attempts are entirely absent.
+        models[model] = family
+        probes.add(probe)
+        # Assign all 30 possible repetitions before considering whether each
+        # answer exists or is valid. Missing attempts keep their assigned slot.
+        rep = row["rep"]
+        if split_seed is not None:
+            if probe not in positions:
+                slots = list(range(30))
+                random.Random(f"{split_seed}:{probe}").shuffle(slots)
+                positions[probe] = slots
+            rep = positions[probe][rep]
+        if standard_seed is not None and rep % 15 >= 10:
+            continue
         key = model, probe, row["rep"]
         if key in seen:
             raise ValueError(f"Repeated observation {key}")
         seen.add(key)
-        models[model] = family
-        probes.add(probe)
         if row["answer_class"] == "valid" and row["normalized"]:
-            counts[model, probe, row["rep"] // 15][row["normalized"]] += 1
+            counts[model, probe, rep // 15][row["normalized"]] += 1
             accepted += 1
+    repeats = 15
+    if standard_seed is not None:
+        # Draw a fixed bilingual panel from task names only, before filtering
+        # invalid answers. The two halves use slots 0-9 and 15-24.
+        repeats = 10
+        rng = random.Random(standard_seed)
+        probes = {
+            key
+            for lang in languages.split("-")
+            for key in rng.sample(sorted(k for k in probes if k.endswith("." + lang)), 9)
+        }
+        seen = {key for key in seen if key[1] in probes}
+        accepted = sum(c.total() for (_, key, _), c in counts.items() if key in probes)
+
     if not accepted:
         raise ValueError("Expected main-02 normalized answers at temperature 1")
 
@@ -82,8 +122,8 @@ def load_samples(
                 distributions[probe] = SingleTokenDistribution(
                     probe_id=probe,
                     counts=dict(answers),
-                    total_trials=15,
-                    error_count=15 - sum(answers.values()),
+                    total_trials=repeats,
+                    error_count=repeats - sum(answers.values()),
                 )
             profiles.append(
                 FingerprintProfile(
@@ -110,8 +150,25 @@ def load_samples(
     )
 
 
-def evaluate(path: Path, languages: str = "en-zh") -> dict:
-    refs, targets, size = load_samples(path, languages)
+def evaluate(
+    path: Path,
+    languages: str = "en-zh",
+    *,
+    extra=False,
+    swap=False,
+    standard_seed=None,
+    split_seed=None,
+    recheck_siblings=False,
+) -> dict:
+    refs, targets, size = load_samples(
+        path,
+        languages,
+        families=EXTRA_FAMILIES if extra else FAMILIES,
+        standard_seed=standard_seed,
+        split_seed=split_seed,
+    )
+    if swap:
+        refs, targets = targets, refs
     results = []
     comparisons = defaultdict(Counter)
     summary = Counter()
@@ -140,9 +197,14 @@ def evaluate(path: Path, languages: str = "en-zh") -> dict:
             status = "unscored" if not match else "consistent" if match.compatible else "divergent"
             comparisons[group][status] += 1
 
-        decision = assess_identification(usable)
-        unseen_id = assess_identification([m for m in usable if m.model_id != target.model_id])
-        unseen_family = assess_identification([m for m in usable if m.family != target.family])
+        options = {"recheck_siblings": True} if recheck_siblings else {}
+        decision = assess_identification(usable, **options)
+        unseen_id = assess_identification(
+            [m for m in usable if m.model_id != target.model_id], **options
+        )
+        unseen_family = assess_identification(
+            [m for m in usable if m.family != target.family], **options
+        )
         summary["queries"] += 1
         summary["same_id_comparable"] += int(target.model_id in by_id)
         summary["top1_id_correct"] += int(bool(usable) and usable[0].model_id == target.model_id)
@@ -152,6 +214,10 @@ def evaluate(path: Path, languages: str = "en-zh") -> dict:
         summary["id_called"] += int(decision.model_id is not None)
         summary["id_correct"] += int(decision.model_id == target.model_id)
         summary["withheld_id_false_calls"] += int(unseen_id.model_id is not None)
+        summary["withheld_id_family_correct"] += int(unseen_id.family == target.family)
+        summary["withheld_id_family_wrong"] += int(
+            unseen_id.family not in ("unknown", target.family)
+        )
         summary["withheld_family_false_calls"] += int(unseen_family.family != "unknown")
         results.append(
             {
@@ -161,8 +227,14 @@ def evaluate(path: Path, languages: str = "en-zh") -> dict:
                 "classified_family": decision.family,
                 "classified_id": decision.model_id,
                 "reason": decision.reason,
+                "model_margin": decision.model_margin,
                 "without_id": unseen_id.model_id,
+                "without_id_reason": unseen_id.reason,
+                "without_id_family": unseen_id.family,
+                "without_id_margin": unseen_id.model_margin,
                 "without_family": unseen_family.family,
+                "without_family_id": unseen_family.model_id,
+                "without_family_reason": unseen_family.reason,
             }
         )
         if (idx + 1) % 10 == 0:
@@ -174,6 +246,11 @@ def evaluate(path: Path, languages: str = "en-zh") -> dict:
         "source": "Bruckner, Zenodo 21278557, CC BY 4.0, OpenRouter labels",
         "languages": languages,
         "sample": size,
+        "extra_families": extra,
+        "swapped": swap,
+        "standard_seed": standard_seed,
+        "split_seed": split_seed,
+        "recheck_siblings": recheck_siblings,
         "short_answer_pairs": dict(comparisons),
         "summary": dict(summary),
         "results": results,
@@ -185,6 +262,30 @@ if __name__ == "__main__":
     parser.add_argument(
         "dataset", type=Path, help="Local pamela-publish-data.zip or normalized.jsonl"
     )
-    parser.add_argument("--languages", choices=("en-zh", "ar-ru"), default="en-zh")
+    parser.add_argument(
+        "--languages",
+        choices=("en-zh", "ar-ru", "en-ru", "ar-zh", "en-ar", "zh-ru"),
+        default="en-zh",
+    )
+    parser.add_argument("--extra", action="store_true", help="Use the separate four-family cohort")
+    parser.add_argument("--swap", action="store_true", help="Exchange reference and query halves")
+    parser.add_argument(
+        "--standard-seed", type=int, help="Sample 9 tasks per language, 10 attempts each"
+    )
+    parser.add_argument(
+        "--split-seed", type=int, help="Shuffle repetition slots per prompt before splitting"
+    )
+    parser.add_argument(
+        "--recheck-siblings", action="store_true", help="Use the experimental sibling contrast"
+    )
     args = parser.parse_args()
-    print(json.dumps(evaluate(args.dataset, args.languages), ensure_ascii=False, indent=2))
+    result = evaluate(
+        args.dataset,
+        args.languages,
+        extra=args.extra,
+        swap=args.swap,
+        standard_seed=args.standard_seed,
+        split_seed=args.split_seed,
+        recheck_siblings=args.recheck_siblings,
+    )
+    print(json.dumps(result, ensure_ascii=False, indent=2))

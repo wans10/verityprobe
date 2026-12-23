@@ -122,6 +122,44 @@
                   <label for="vOffKey" data-i18n="lbl_off_key">官方 API Key（若已保存可留空）</label>
                   <input id="vOffKey" type="password" placeholder="留空自动使用本机已保存的官Key" autocomplete="off" />
                 </div>
+                <div class="field" id="vSplitOption">
+                  <label for="vSplitDelay" data-i18n="split_label">首轮短答分时采样</label>
+                  <select id="vSplitDelay" aria-describedby="vSplitHint" autocomplete="off">
+                    <option value="0" selected data-i18n="split_off">关闭 · 连续采样</option>
+                    <option value="30" data-i18n="split_30">分两批 · 间隔 30 秒</option>
+                    <option value="60" data-i18n="split_60">分两批 · 间隔 1 分钟</option>
+                    <option value="300" data-i18n="split_300">分两批 · 间隔 5 分钟</option>
+                    <option value="900" data-i18n="split_900">分两批 · 间隔 15 分钟</option>
+                  </select>
+                  <span id="vSplitHint" class="card-hint" data-i18n="split_hint">适合排查不同时段的变化。两端一起等待，不增加首轮探针。关闭页面不会取消任务。</span>
+                </div>
+                <div class="field" id="vContrastOption">
+                  <label for="vContrast" data-i18n="contrast_label">预选替代指纹（实验性）</label>
+                  <select id="vContrast" aria-describedby="vContrastHint" autocomplete="off">
+                    <option value="" selected data-i18n="contrast_off">关闭</option>
+                  </select>
+                  <span id="vContrastHint" class="card-hint" data-i18n="contrast_hint">仅在事先怀疑某个型号时，选择独立采集的其他家族指纹。选错可能漏报。报警不能确认替代型号。</span>
+                </div>
+                <label class="card-hint" id="vFocusOption">
+                  <input id="vFocus" type="checkbox" />
+                  <span data-i18n="focus_hint">实验性集中采样（每端 12 题各 15 次，探针总数不变，无需历史指纹，可能漏掉其他题型的差异）</span>
+                </label>
+                <label class="card-hint" id="vBurstOption">
+                  <input id="vBurst" type="checkbox" />
+                  <span data-i18n="burst_hint">实验性短时集中检查（寻找集中出现的少见回答，不增加请求，缓存可能导致误报）</span>
+                </label>
+                <label class="card-hint" id="vEnrollmentOption">
+                  <input id="vEnrollment" type="checkbox" />
+                  <span data-i18n="enrollment_hint">实验性历史指纹加权（使用已录入的同型号指纹，不增加请求，可能增加误报）</span>
+                </label>
+                <label class="card-hint hidden" id="vPoolOption">
+                  <input id="vPool" type="checkbox" disabled />
+                  <span data-i18n="pool_hint">实验性历史合并检查（仅用独立采集、版本一致的可信指纹，旧数据可能增加误报）</span>
+                </label>
+                <label class="card-hint">
+                  <input id="vAdaptive" type="checkbox" />
+                  <span data-i18n="adaptive_hint">边界结果自动复测（每端最多追加 100 次短答探针，可能产生费用）</span>
+                </label>
               </div>
 
               <div class="field-row align-end">
@@ -286,6 +324,10 @@
             <button id="refreshProfilesBtn" class="btn btn-ghost btn-sm" type="button">刷新列表</button>
           </div>
           <div id="profilesTableWrap" class="table-wrap"></div>
+          <details id="probeQuality" class="probe-quality" hidden>
+            <summary id="probeQualitySummary"></summary>
+            <div id="probeQualityContent"></div>
+          </details>
         </div>
 
         <div class="card">
@@ -312,6 +354,10 @@
                 <input id="iApiKey" type="password" placeholder="sk-..." autocomplete="off" />
               </div>
             </div>
+            <label class="card-hint" id="iRecheckOption">
+              <input id="iRecheck" type="checkbox" autocomplete="off" />
+              <span data-i18n="recheck_hint">实验性逐题复核（不增加请求。真实版本未入库时，可能更容易误认相近版本）</span>
+            </label>
             <div class="field-row align-end">
               <div class="field">
                 <label for="iModel">模型参数名</label>

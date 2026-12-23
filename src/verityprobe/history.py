@@ -103,11 +103,29 @@ class HistoryStore:
                 continue
             ps = item.get("probe_stats") or {}
             status = report.similarity_status
+            focused = any(
+                layer.name == "single_token"
+                and isinstance(layer.details.get("panel"), dict)
+                and layer.details["panel"].get("name") == "focused"
+                for layer in report.layers
+            )
+            delay = next((
+                layer.details["split"].get("delay_seconds") for layer in report.layers
+                if layer.name == "single_token" and isinstance(layer.details.get("split"), dict)
+            ), None)
+            contrast = next((
+                layer.details["routing"].get("contrast") for layer in report.layers
+                if layer.name == "single_token" and isinstance(layer.details.get("routing"), dict)
+            ), None)
             summaries.append(
                 {
                     "report_id": item.get("report_id", ""),
                     "created_at": item.get("created_at", ""),
                     "mode": item.get("mode", ""),
+                    **({"focused": True} if focused else {}),
+                    **({"contrast_applied": contrast.get("applied") is True}
+                       if isinstance(contrast, dict) else {}),
+                    **({"split_delay": delay} if type(delay) is int and delay > 0 else {}),
                     "claimed_model": item.get("claimed_model", ""),
                     "target_base_url": item.get("target_base_url", ""),
                     "verdict": item.get("verdict", "INCONCLUSIVE"),

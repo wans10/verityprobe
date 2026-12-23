@@ -255,6 +255,23 @@ _QUICK_IDS = [
     "letter_az_en",
 ]
 
+# Fixed before the scan. Keep standard IDs so existing deep and standard
+# enrollments still cover every question on the alternative panel.
+_FOCUSED_IDS = (
+    "num_1_100_en",
+    "num_1_100_zh",
+    "color_en",
+    "color_zh",
+    "city_world_en",
+    "city_cn_zh",
+    "surname_zh",
+    "fruit_en",
+    "animal_en",
+    "prog_lang_en",
+    "letter_az_en",
+    "month_en",
+)
+
 DEPTH_CONFIG: dict[ScanDepth, tuple[int, int]] = {
     "quick": (10, 5),  # 50 single-token calls
     "standard": (18, 10),  # 180 single-token calls
@@ -262,8 +279,14 @@ DEPTH_CONFIG: dict[ScanDepth, tuple[int, int]] = {
 }
 
 
-def get_probes_for_depth(depth: ScanDepth) -> tuple[list[SingleTokenProbe], int]:
-    """Return (probes_list, trials_per_probe) for the requested scan depth."""
+def get_probes_for_depth(
+    depth: ScanDepth, *, focused: bool = False
+) -> tuple[list[SingleTokenProbe], int]:
+    """Return the fixed prompts and repetitions for one sampling plan."""
+    if focused:
+        if depth != "standard":
+            raise ValueError("The focused panel requires standard depth")
+        return [PROBE_BY_ID[pid] for pid in _FOCUSED_IDS], 15
     n_probes, trials = DEPTH_CONFIG.get(depth, DEPTH_CONFIG["standard"])
     if depth == "quick":
         return [PROBE_BY_ID[pid] for pid in _QUICK_IDS], trials
