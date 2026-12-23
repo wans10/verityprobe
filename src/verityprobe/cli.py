@@ -15,11 +15,13 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 from rich.table import Table
+from rich.text import Text
 
 from verityprobe.config import PROVIDER_PRESETS, get_provider_type, resolve_provider_key
 from verityprobe.engine import VerityProbeEngine
 from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
 from verityprobe.enrollment_plan import parse_plan, plan_enrollment
+from verityprobe.library_audit import audit_library
 from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
 from verityprobe.profile_health import profile_health
 from verityprobe.public_registry import SubmissionError, audit_public, prepare_public, public_bytes
@@ -447,6 +449,55 @@ def identify(
     report = asyncio.run(engine.identify(ep, depth=depth, recheck_siblings=recheck_siblings))
     _render_report(report)
     _save_report_if_requested(report, json_out, None)
+
+
+@app.command("audit-library")
+def check_library(
+    as_json: bool = typer.Option(False, "--json", help="输出含各型号自检结果的 JSON"),
+) -> None:
+    """用现有指纹模拟缺少正确型号或家族，检查可能的误认。无需 API Key。"""
+    report = audit_library(FingerprintRegistry().reference_profiles())
+    if as_json:
+        typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+    console.print(f"指纹库自检 · {report['models']} 个型号，{report['families']} 个家族")
+    if report["excluded_conflicts"]:
+        console.print(f"已排除 {report['excluded_conflicts']} 个跨家族同名 ID。请先核对标签。")
+    if report["unknown_settings"]:
+        console.print(f"{report['unknown_settings']} 个型号缺少完整采样设置，结果需复核。")
+    if not report["models"]:
+        console.print("暂无可用的真实指纹。请先录入不同家族的参考。")
+        return
+    for field, label in (("without_id", "隐藏型号"), ("without_family", "隐藏家族")):
+        s = report[field]
+        family = str(s["wrong_families"]) if s["tested"] else "—"
+        model = str(s["wrong_ids"]) if s["id_compared"] else "—"
+        console.print(
+            f"{label} · 可测 {s['tested']}，证据不足 {s['insufficient']}，"
+            f"误认家族 {family}，可比型号 {s['id_compared']}，误认型号 {model}"
+        )
+    table = Table("原型号", "隐藏型号后", "隐藏家族后")
+    for row in report["rows"]:
+        table.add_row(
+            Text(row["model_id"]),
+            Text(_audit_result(row["without_id"])),
+            Text(_audit_result(row["without_family"])),
+        )
+    console.print(table)
+    console.print(
+        "隐藏后需保留两个可比家族。区分型号还需同族对照和至少 100 对短答。"
+        "— 表示无法评估。自检仅复现库内混淆，不能推算线上准确率。"
+    )
+
+
+def _audit_result(result: dict) -> str:
+    if result["status"] in ("wrong_family", "wrong_id"):
+        return "误认 " + (result["called_id"] or result["called_family"])
+    return {
+        "family_only": "仅原家族",
+        "abstained": "未归因",
+        "insufficient": "证据不足",
+    }[result["status"]]
 
 
 @app.command("probe-quality")
