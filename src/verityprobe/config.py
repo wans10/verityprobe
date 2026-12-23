@@ -136,7 +136,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.openai.com/v1",
         "env_var": "OPENAI_API_KEY",
         "group": "international",
-        "example_models": ["gpt-6.2-sol", "gpt-4.1", "gpt-4o"],
+        "example_models": ["gpt-6-luna", "gpt-6.3-astra", "gpt-6.2-sol"],
     },
     "anthropic": {
         "id": "anthropic",
@@ -147,7 +147,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.anthropic.com",
         "env_var": "ANTHROPIC_API_KEY",
         "group": "international",
-        "example_models": ["claude-opus-5-5", "claude-sonnet-4-5", "claude-opus-4-1"],
+        "example_models": ["claude-haiku-5-5", "claude-opus-5-6", "claude-opus-5-5"],
     },
     "gemini": {
         "id": "gemini",
@@ -158,7 +158,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://generativelanguage.googleapis.com",
         "env_var": "GEMINI_API_KEY",
         "group": "international",
-        "example_models": ["gemini-2.5-pro", "gemini-2.5-flash"],
+        "example_models": ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-2.5-flash"],
     },
     "xai": {
         "id": "xai",

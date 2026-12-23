@@ -63,7 +63,7 @@ Claude 对照可配置 `ANTHROPIC_API_KEY`，把末两项官方参数换成 `--o
 
 - `verify`、`identify` 和 `enroll` 通过 `--api-mode responses` 指定 Responses。实时对照另加 `--official-api-mode responses` 可以指定官方端。
 - 选择 `chat_completions` 会固定使用 `/v1/chat/completions`。显式选择后不会改用另一条生成路径。
-- 默认 `auto` 会识别以 `/responses` 结尾的完整地址。其他地址先试 Chat Completions，遇到明确的接口不支持提示或常见的路径缺失错误时尝试 Responses。
+- 默认 `auto` 在 OpenAI 官方和可识别为 GPT 或 o 系列的兼容端点优先使用 Responses。其他兼容端点优先使用 Chat Completions。完整地址中指定的生成路径优先。只有自动选路遇到明确的路径错误时才尝试切换一次，完成协商后保持同一路径。
 - 批量计划可在 `provider` 为 `openai` 的条目中加入 `"api_mode": "responses"`。旧计划省略此项时仍使用原来的续采记录。切换模式会创建新批次，同型号同深度的指纹会更新。
 
 ### 混合路由筛查
@@ -103,6 +103,10 @@ Claude 对照可配置 `ANTHROPIC_API_KEY`，把末两项官方参数换成 `--o
 复测报警线由首轮筛查结果预先确定。首轮已有异常时不追加复测。真实接口的检出率未知。[查看分档复测的历史对照](benchmarks/README.md#分档复测与替代家族排查)。
 
 筛查报警表示建议复测。温度、系统提示词和缓存也会改变分布。报告不据此指认替代家族或给出替换比例。[查看混合路由对照实验](benchmarks/README.md#混合路由筛查)。
+
+### 先用三个型号建立对照
+
+可先运行 `uv run verityprobe plan-enrollment examples/starter.json`。配置覆盖 GPT-6 Luna、Claude Haiku 5.5 和 Gemini 4 Hydrogen。标准档每款预计 205 次请求，共 615 次，不含重试。只试算不会调用模型。密钥和账号权限要按服务商单独配置。每家族只有一款时可做家族初筛，核验其他版本仍需对应版本的独立参考。
 
 ### 采集前先试算
 

@@ -36,7 +36,7 @@ async def test_openai_reasoning_model_negotiates_and_caches():
         )
 
     transport = httpx.MockTransport(handler)
-    ep = EndpointConfig(base_url="https://api.openai.com/v1", api_key="sk-test", model="gpt-6-luna", provider="openai")
+    ep = EndpointConfig(base_url="https://api.openai.com/v1", api_key="sk-test", model="gpt-6-luna", provider="openai", api_mode="chat_completions")
 
     async with UnifiedLLMClient(transport=transport) as client:
         pf = await client.preflight(ep)
@@ -78,7 +78,7 @@ async def test_openai_responses_api_fallback():
         )
 
     transport = httpx.MockTransport(handler)
-    ep = EndpointConfig(base_url="https://api.openai.com/v1", api_key="sk-test", model="gpt-6-luna", provider="openai")
+    ep = EndpointConfig(base_url="https://relay.invalid/v1", api_key="sk-test", model="alias", provider="openai_compat")
 
     async with UnifiedLLMClient(transport=transport) as client:
         pf = await client.preflight(ep)
@@ -86,8 +86,8 @@ async def test_openai_responses_api_fallback():
         assert pf["api_mode"] == "responses"
         assert pf["prompt_tokens"] == 15
         assert seen_urls == [
-            "https://api.openai.com/v1/chat/completions",
-            "https://api.openai.com/v1/responses",
+            "https://relay.invalid/v1/chat/completions",
+            "https://relay.invalid/v1/responses",
         ]
 
         # Subsequent call goes directly to /responses
@@ -124,7 +124,7 @@ async def test_reasoning_token_starvation_recovers_by_bumping_tokens():
         )
 
     transport = httpx.MockTransport(handler)
-    ep = EndpointConfig(base_url="https://api.openai.com/v1", api_key="sk-test", model="o3-mini", provider="openai")
+    ep = EndpointConfig(base_url="https://api.openai.com/v1", api_key="sk-test", model="o3-mini", provider="openai", api_mode="chat_completions")
 
     async with UnifiedLLMClient(transport=transport) as client:
         pf = await client.preflight(ep)
@@ -146,10 +146,10 @@ async def test_fail_fast_preflight_in_live_ab(tmp_path: Path):
         return httpx.Response(
             200,
             json={
-                "id": "chatcmpl-off",
+                "id": "resp_off",
                 "model": "gpt-6-luna",
-                "choices": [{"message": {"content": "7"}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 12, "completion_tokens": 1},
+                "output_text": "7",
+                "usage": {"input_tokens": 12, "output_tokens": 1},
             },
         )
 
@@ -234,6 +234,7 @@ async def test_rate_limit_429_adapts_pacing_and_recovers():
         api_key="sk-test",
         model="gpt-6-luna",
         provider="openai_compat",
+        api_mode="chat_completions",
     )
     async with UnifiedLLMClient(transport=transport) as client:
         pf = await client.preflight(ep)
@@ -271,6 +272,7 @@ async def test_concurrent_400_temperature_rejection_all_recover():
         api_key="sk-test",
         model="gpt-6-luna",
         provider="openai_compat",
+        api_mode="chat_completions",
     )
     async with UnifiedLLMClient(transport=transport) as client:
         # Force chat_completions + temperature enabled to simulate the exact concurrent burst

@@ -380,3 +380,100 @@ choose("kimi");
 assert.equal(run("planPayload().models[0].api_mode"),undefined);
 """
     subprocess.run(["node", "-e", js, str(web.STATIC_DIR / "app.js")], check=True)
+
+
+@pytest.mark.parametrize(
+    "provider,name,path,first",
+    [
+        ("openai", "deployment", "/v1", "responses"),
+        ("openai_compat", "gpt-6-luna", "/v1", "responses"),
+        ("openai_compat", "openai/gpt-6-luna", "/v1", "responses"),
+        ("openai_compat", "O3-mini", "/v1", "responses"),
+        ("openai_compat", "alias", "/v1/responses", "responses"),
+        ("openai_compat", "gpt-6-luna", "/v1/chat/completions", "chat/completions"),
+        ("openai", "gpt-6-luna", "/v1/chat/completions/", "chat/completions"),
+        ("openai_compat", "qwen", "/v1", "chat/completions"),
+    ],
+)
+async def test_openai_defaults(provider, name, path, first):
+    routes = []
+
+    def serve(req):
+        routes.append(req.url.path)
+        if first == "responses":
+            return httpx.Response(200, json=output())
+        return httpx.Response(200, json={"choices": [{"message": {"content": "7"}}]})
+
+    ep = EndpointConfig(base_url="https://example.invalid" + path, provider=provider, model=name)
+    async with UnifiedLLMClient(transport=httpx.MockTransport(serve)) as client:
+        assert (await client.preflight(ep))["ok"]
+    assert routes == ["/v1/" + first]
+
+
+@pytest.mark.parametrize("unsupported", [True, False])
+async def test_responses_first_legacy_relay_negotiates_at_most_once(unsupported):
+    routes = []
+
+    def serve(req):
+        routes.append(req.url.path)
+        if req.url.path.endswith("/responses") or unsupported:
+            return httpx.Response(404, json={"detail": "Not Found"})
+        assert json.loads(req.content)["max_completion_tokens"] == 16
+        return httpx.Response(200, json={"choices": [{"message": {"content": "7"}}]})
+
+    ep = EndpointConfig(base_url="https://example.invalid/v1", model="gpt-6-luna")
+    async with UnifiedLLMClient(transport=httpx.MockTransport(serve)) as client:
+        assert (await client.preflight(ep))["ok"] is not unsupported
+        assert routes == ["/v1/responses", "/v1/chat/completions"]
+        if not unsupported:
+            assert (await client.preflight(ep))["ok"]
+            assert routes[2:] == ["/v1/chat/completions"]
+
+
+@pytest.mark.parametrize("model", ["gemini-4-hydrogen", "gemini-4-carbon"])
+async def test_gemini_native_paths_and_usage(model):
+    requests = []
+
+    def serve(req):
+        requests.append(req.url.path)
+        config = json.loads(req.content)["generationConfig"]
+        assert "temperature" not in config and config["thinkingConfig"] == {"thinkingLevel": "low"}
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {"parts": [{"thought": True, "text": "hidden"}, {"text": "7"}]},
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 10,
+                    "thoughtsTokenCount": 5,
+                    "candidatesTokenCount": 1,
+                    "totalTokenCount": 16,
+                },
+            },
+        )
+
+    ep = EndpointConfig(base_url="https://example.invalid/v1beta", model=model, provider="gemini")
+    async with UnifiedLLMClient(transport=httpx.MockTransport(serve)) as client:
+        res = await client.complete(ep, "test")
+        assert res.text == "7" and res.completion_tokens == 6 and res.prompt_tokens == 10
+    assert requests == [f"/v1beta/models/{model}:generateContent"]
+
+
+def test_starter_preview(tmp_path):
+    from pathlib import Path
+
+    from verityprobe.enrollment_plan import parse_plan, plan_enrollment
+
+    data = parse_plan((Path(__file__).resolve().parents[1] / "examples/starter.json").read_bytes())
+    preview = plan_enrollment(data, FingerprintRegistry(tmp_path / "off", tmp_path / "usr"))
+    assert preview["families"] == preview["covered_prefix"] == 3
+    assert (
+        preview["preview_only"]
+        and preview["requests"] == 615
+        and preview["budget_status"] == "within"
+    )
+    assert preview["rows"][0]["api_mode"] == "responses"

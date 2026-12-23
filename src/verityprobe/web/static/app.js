@@ -34,7 +34,7 @@ const I18N = {
     lbl_base_url: "中转站 API 地址 (Base URL)",
     lbl_api_key: "中转站 API Key",
     lbl_protocol: "接口协议",
-    openai_auto: "OpenAI 兼容（自动）", openai_api: "OpenAI 接口", auto_api: "自动",
+    openai_auto: "OpenAI 兼容（自动）", openai_api: "OpenAI 接口", auto_api: "自动（优先 Responses）",
     lbl_claimed_model: "中转站模型名",
     mode_ab_title: "官方实时 A/B 对照（推荐）",
     mode_ab_desc: "对两端发送同一批问题。两端均会产生调用费用。",
@@ -115,7 +115,7 @@ const I18N = {
     lbl_base_url: "Relay API Base URL",
     lbl_api_key: "Relay API Key",
     lbl_protocol: "Protocol",
-    openai_auto: "OpenAI compatible (auto)", openai_api: "OpenAI API", auto_api: "Auto",
+    openai_auto: "OpenAI compatible (auto)", openai_api: "OpenAI API", auto_api: "Auto (Responses first)",
     lbl_claimed_model: "Relay model name",
     mode_ab_title: "Live reference A/B (recommended)",
     mode_ab_desc: "Send the same probes to both endpoints. Both may incur charges.",
@@ -1298,7 +1298,7 @@ function renderPlanRows() {
   const options = (values, current) => values.map(([key, text]) =>
     `<option value="${escapeHtml(key)}"${current === key ? " selected" : ""}>${escapeHtml(text)}</option>`).join("");
   const providers = state.presets.flatMap(p => p.id === "openai" ? [
-    ["openai", zh ? "OpenAI（自动）" : "OpenAI (auto)"],
+    ["openai", zh ? "OpenAI（优先 Responses）" : "OpenAI (Responses first)"],
     ["openai/responses", "OpenAI Responses"],
     ["openai/chat_completions", "OpenAI Chat Completions"]
   ] : [[p.id, zh ? p.label_zh : p.label_en]]);

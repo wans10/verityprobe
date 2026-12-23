@@ -562,8 +562,31 @@ def _openai_endpoint_url(base_url: str, resource: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
 
 
-def _suggests_responses(response: httpx.Response, endpoint: EndpointConfig) -> bool:
-    """Only negotiate on a route error, never on a permission or missing-model error."""
+def _prefer_responses(endpoint: EndpointConfig) -> bool:
+    """Respect an explicit mode or resource path before inferring an OpenAI model."""
+    if endpoint.provider not in ("openai", "openai_compat"):
+        return False
+    if endpoint.api_mode != "auto":
+        return endpoint.api_mode == "responses"
+    url = urlsplit(endpoint.base_url)
+    path = url.path.rstrip("/").lower()
+    if path.endswith("/responses"):
+        return True
+    if path.endswith("/chat/completions"):
+        return False
+    name = endpoint.model.strip().lower().removeprefix("openai/")
+    return (
+        endpoint.provider == "openai" or url.hostname == "api.openai.com"
+        or name.startswith(("gpt-", "chatgpt-"))
+        or bool(re.match(r"^o[134](?:-|$)", name))
+    )
+
+
+def _switch_route(response: httpx.Response, endpoint: EndpointConfig, caps: EndpointCapabilities) -> bool:
+    """Negotiate once before sampling. Never switch on auth or missing-model errors."""
+    if (endpoint.api_mode != "auto" or caps.negotiated or caps.switched
+            or urlsplit(endpoint.base_url).path.rstrip("/").lower().endswith(("/responses", "/chat/completions"))):
+        return False
     if response.status_code not in (400, 404, 405):
         return False
     message = response.text.strip().lower()
@@ -579,13 +602,18 @@ def _suggests_responses(response: httpx.Response, endpoint: EndpointConfig) -> b
             error = error.get("message") or error.get("detail")
         if isinstance(error, str):
             message = error.strip().lower()
-    if any(hint in message for hint in ("v1/responses", "responses endpoint", "not a chat model")):
+    hints = (
+        ("v1/chat/completions", "chat completions endpoint")
+        if caps.api_mode == "responses"
+        else ("v1/responses", "responses endpoint", "not a chat model")
+    )
+    if any(hint in message for hint in hints):
         return True
     return (
         endpoint.provider in ("openai", "openai_compat")
         and response.status_code in (404, 405)
         and message in ("", "not found", "404 page not found", "method not allowed",
-                        "cannot post /v1/chat/completions")
+                        "cannot post /v1/chat/completions", "cannot post /v1/responses")
     )
 
 
@@ -636,6 +664,7 @@ class EndpointCapabilities:
     min_tokens_hard: int = 512
     gemini_disable_thinking: bool = True
     negotiated: bool = False
+    switched: bool = False
     min_request_interval_s: float = 0.0
     last_request_ts: float = 0.0
     rate_limit_hits: int = 0
@@ -662,13 +691,12 @@ def initial_capabilities(endpoint: EndpointConfig) -> EndpointCapabilities:
         # Thinking is always on and consumes the same output budget as the answer.
         caps.requires_reasoning = True
         caps.min_tokens_single = caps.min_tokens_tok = 256
-    if endpoint.provider in ("openai", "openai_compat") and (
-        endpoint.api_mode == "responses"
-        or (
-            endpoint.api_mode == "auto"
-            and urlsplit(endpoint.base_url).path.rstrip("/").lower().endswith("/responses")
-        )
-    ):
+    if endpoint.provider == "gemini" and endpoint.model.removeprefix("models/").startswith("gemini-4-"):
+        caps.gemini_disable_thinking = False
+        caps.supports_temperature = False
+        caps.reasoning_effort = "low"
+        caps.min_tokens_single = caps.min_tokens_tok = 256
+    if _prefer_responses(endpoint):
         caps.api_mode = "responses"
         caps.token_param = "max_output_tokens"
     return caps
@@ -1024,6 +1052,15 @@ class UnifiedLLMClient:
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
+            if attempt < 5 and _switch_route(resp, endpoint, caps):
+                caps.switched = True
+                caps.api_mode = "chat_completions"
+                caps.token_param = "max_completion_tokens" if _is_reasoning_model_name(endpoint.model) or caps.reasoning_effort else "max_tokens"
+                return await self._call_openai_compat(
+                    endpoint, prompt, caps=caps, max_tokens=cur_limit,
+                    temperature=temperature, probe_kind=probe_kind,
+                )
+
             if resp.status_code == 400 and attempt < 5:
                 body_lower = resp.text.lower()
                 changed = False
@@ -1173,7 +1210,8 @@ class UnifiedLLMClient:
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
-            if endpoint.api_mode == "auto" and attempt < 5 and _suggests_responses(resp, endpoint):
+            if attempt < 5 and _switch_route(resp, endpoint, caps):
+                caps.switched = True
                 caps.api_mode = "responses"
                 caps.token_param = "max_output_tokens"
                 return await self._call_openai_responses(
@@ -1399,11 +1437,12 @@ class UnifiedLLMClient:
         timeout = httpx.Timeout(endpoint.timeout_s)
 
         for attempt in range(6):
-            gen_cfg: dict[str, Any] = {
-                "maxOutputTokens": cur_limit,
-                "temperature": temperature,
-            }
-            if caps.gemini_disable_thinking:
+            gen_cfg: dict[str, Any] = {"maxOutputTokens": cur_limit}
+            if caps.supports_temperature:
+                gen_cfg["temperature"] = temperature
+            if caps.reasoning_effort:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": caps.reasoning_effort}
+            elif caps.gemini_disable_thinking:
                 gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
             payload: dict[str, Any] = {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -1423,6 +1462,7 @@ class UnifiedLLMClient:
                 body_lower = resp.text.lower()
                 if ("thinkingconfig" in body_lower or "thinkingbudget" in body_lower or "thinking" in body_lower) and ("thinkingConfig" in gen_cfg):
                     caps.gemini_disable_thinking = False
+                    caps.reasoning_effort = None
                     cur_limit = max(cur_limit * 2, 640 if probe_kind == "behavioral" else 256)
                     self._bump_min_tokens(caps, probe_kind, cur_limit)
                     continue
@@ -1469,10 +1509,13 @@ class UnifiedLLMClient:
 
             caps.negotiated = True
             usage = data.get("usageMetadata") or {}
+            visible = usage.get("candidatesTokenCount")
+            thoughts = usage.get("thoughtsTokenCount", 0)
+            generated = visible + thoughts if type(visible) is int and type(thoughts) is int else None
             return LLMResponse(
                 text=text,
                 prompt_tokens=usage.get("promptTokenCount"),
-                completion_tokens=usage.get("candidatesTokenCount"),
+                completion_tokens=generated,
                 response_id=data.get("responseId"),
                 echoed_model=data.get("modelVersion") or endpoint.model,
                 finish_reason=finish_reason,

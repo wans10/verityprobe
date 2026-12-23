@@ -63,7 +63,7 @@ Choose **OpenAI Responses** in the web protocol selector to send preflight and a
 
 - Use `--api-mode responses` with `verify`, `identify` or `enroll`. In a live comparison, use `--official-api-mode responses` for the direct OpenAI endpoint.
 - Choose `chat_completions` to pin `/v1/chat/completions`. Neither explicit mode switches to the other generation endpoint.
-- The default `auto` recognizes a full URL ending in `/responses`. Other URLs start with Chat Completions and can switch on an unsupported route hint or a common missing-route error.
+- The default `auto` prefers Responses for OpenAI and recognizable GPT or o-series models on compatible endpoints. Other compatible models start with Chat Completions. A full generation URL takes precedence. Only automatically inferred routes can switch once on a route error, before negotiation completes.
 - OpenAI plan entries accept `"api_mode": "responses"`. Omitting the field preserves earlier batch checkpoints. Changing mode creates a separate batch and can refresh the same model and depth.
 
 ### Screen for mixed routing
@@ -103,6 +103,10 @@ For live A/B only, enable the optional retest in the UI or pass `--adaptive` to 
 The pilot sets the confirmation cutoff before the fresh batch. An initial alert skips the optional retest. Live detection rates remain unknown. See the [historical retest comparison](benchmarks/README.md#分档复测与替代家族排查).
 
 A routing warning warrants a repeat with matched settings. Temperature changes, caching or system prompts can cause drift. The screen cannot identify a substitute or measure its routing share. Quick scans missed most partial replacements in the simulation. See the [offline experiments](benchmarks/README.md#混合路由筛查).
+
+### Start with three reference models
+
+Run `uv run verityprobe plan-enrollment examples/starter.json` for an offline preview of GPT-6 Luna, Claude Haiku 5.5 and Gemini 4 Hydrogen. Standard depth uses about 205 requests per model, 615 in total before retries. Configure direct access separately before collection. One version per family allows preliminary family comparisons. Verifying a different version still requires an independent reference for that version.
 
 ### Preview an enrollment batch
 
