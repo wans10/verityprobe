@@ -1,0 +1,23 @@
+services:
+  verityprobe:
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:${VERITYPROBE_PORT:-8765}:8765"
+    environment:
+      VERITYPROBE_OFFLINE: "${VERITYPROBE_OFFLINE:-0}"
+      VERITYPROBE_RELAY_HOSTS: "${VERITYPROBE_RELAY_HOSTS:-}"
+    volumes:
+      - data:/home/verityprobe/.verityprobe
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    pids_limit: 256
+    stop_grace_period: 30s
+
+volumes:
+  data: {}

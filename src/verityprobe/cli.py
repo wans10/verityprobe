@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sqlite3
 import threading
 import time
 import webbrowser
@@ -20,8 +22,15 @@ from verityprobe.config import PROVIDER_PRESETS, get_provider_type, resolve_prov
 from verityprobe.engine import VerityProbeEngine
 from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
 from verityprobe.enrollment_plan import parse_plan, plan_enrollment
-from verityprobe.models import EndpointConfig, ModelFamily, ScanDepth, VerificationReport
+from verityprobe.models import (
+    EndpointConfig,
+    ModelFamily,
+    OpenAIAPIMode,
+    ScanDepth,
+    VerificationReport,
+)
 from verityprobe.profile_health import profile_health
+from verityprobe.providers import ReferenceSettingsError
 from verityprobe.public_registry import SubmissionError, audit_public, prepare_public, public_bytes
 from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import (
@@ -30,6 +39,7 @@ from verityprobe.report import (
     report_to_json,
     report_to_markdown,
     short_answer_evidence,
+    sibling_evidence,
     similarity_text,
 )
 from verityprobe.routing import ContrastError
@@ -70,6 +80,12 @@ def _render_report(report: VerificationReport) -> None:
     console.print(Panel(body, title=title, border_style=color.replace("bold ", "")))
     if ref_id := report.reference_info.get("model_id"):
         console.print(f"对照模型 {ref_id}", markup=False)
+    if version := report.reference_info.get("library_version"):
+        console.print(f"签名参考库 v{version}", markup=False)
+    if report.reference_info.get("matched_settings"):
+        console.print("已按签名基准设置请求参数", markup=False)
+    if sibling := sibling_evidence(report):
+        console.print("同族型号复核 · " + sibling, markup=False)
     if report.identification and report.mode != "identify":
         console.print(report.identification.summary_zh, markup=False)
     for flag in report.red_flags:
@@ -159,16 +175,59 @@ def web(
     host: str = typer.Option("127.0.0.1", help="监听地址（建议保持 127.0.0.1 仅本机访问）"),
     port: int = typer.Option(8765, help="监听端口"),
     no_browser: bool = typer.Option(False, "--no-browser", help="启动时不自动打开浏览器"),
+    server: bool = typer.Option(False, "--server", help="启用单用户登录及服务端网络限制"),
 ) -> None:
-    """启动本地可视化 Web 鉴定界面。"""
-    url = f"http://{host}:{port}"
+    """启动本地或单用户服务器版网页。"""
+    from verityprobe.config import server_enabled
+    from verityprobe.web.security import AccessGuard
+
+    if server:
+        os.environ["VERITYPROBE_SERVER"] = "1"
+    protected = server_enabled()
+    loopback = host in ("localhost", "127.0.0.1", "::1")
+    if not loopback and not protected:
+        raise typer.BadParameter("非本机监听必须使用 --server 并限制外部访问。")
+    from verityprobe.web.app import SERVER
+    from verityprobe.web.app import app as web_app
+
+    if protected != SERVER:
+        raise RuntimeError("Restart VerityProbe to switch deployment modes")
+    application = web_app if protected else AccessGuard(web_app, password=None)
+    url = f"http://{'[::1]' if host == '::1' else host}:{port}"
     console.print(f"[bold green]VerityProbe Web 界面已启动:[/] {url}")
-    if not no_browser:
+    if not no_browser and loopback:
         def _open() -> None:
             time.sleep(0.8)
             webbrowser.open(url)
         threading.Thread(target=_open, daemon=True).start()
-    uvicorn.run("verityprobe.web.app:app", host=host, port=port, log_level="warning")
+    previous = getattr(web_app.state, "check_updates", False)
+    web_app.state.check_updates = True
+    try:
+        uvicorn.run(application, host=host, port=port, log_level="warning", proxy_headers=False, access_log=False)
+    finally:
+        web_app.state.check_updates = previous
+
+
+@app.command("library")
+def manage_library(
+    action: str = typer.Argument("status", help="status / update / rollback / unpin / enable / disable"),
+) -> None:
+    """管理发行版指纹。只有 update 会联网读取固定地址。"""
+    from verityprobe.library import LibraryError
+    from verityprobe.updates import LibraryStore
+
+    store = LibraryStore()
+    try:
+        if action == "update":
+            info = asyncio.run(store.check())
+        elif action == "status":
+            info = store.status()
+        else:
+            info = store.action(action)
+    except (LibraryError, OSError, sqlite3.Error) as exc:
+        code = str(exc) if isinstance(exc, LibraryError) else "storage_error"
+        raise typer.BadParameter(f"指纹库操作未完成 / Library action failed ({code})") from None
+    typer.echo(json.dumps(info, ensure_ascii=False, sort_keys=True))
 
 
 @app.command()
@@ -189,11 +248,16 @@ def demo(
 
 @app.command()
 def verify(
+    api_mode: OpenAIAPIMode = typer.Option("auto", "--api-mode", help="OpenAI 接口模式"),
     base_url: str = typer.Option(..., "--base-url", help="待检测中转站的 Base URL"),
     api_key: str = typer.Option(..., "--api-key", envvar="VERITYPROBE_RELAY_KEY", help="中转站 API Key"),
     model: str = typer.Option(..., "--model", help="中转站宣称的模型 ID"),
     provider: str = typer.Option("openai_compat", help="中转站协议: openai_compat | anthropic | gemini"),
+    match_settings: bool = typer.Option(
+        False, "--match-settings", help="标准档直接采用签名基准参数，短答与分词上限 256，可能增加用量"
+    ),
     official_provider: str | None = typer.Option(None, "--official-provider", help="官方提供商（启用实时 A/B 对照）"),
+    official_api_mode: OpenAIAPIMode = typer.Option("auto", "--official-api-mode", help="官方 OpenAI 接口模式"),
     official_key: str | None = typer.Option(None, "--official-key", help="官方 API Key（可留空自动读取环境变量/本地保存）"),
     official_model: str | None = typer.Option(None, "--official-model", help="官方模型 ID（默认与 --model 相同）"),
     depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
@@ -223,6 +287,8 @@ def verify(
     ),
 ) -> None:
     """鉴定某个中转站接口的模型真伪。"""
+    if match_settings and (official_provider or depth != "standard"):
+        raise typer.BadParameter("--match-settings 仅适用于标准档指纹库核验")
     if focused and (not official_provider or depth != "standard"):
         raise typer.BadParameter("--focused 仅适用于标准档实时对照")
     if contrast_profile is not None and (not official_provider or depth == "quick" or not contrast_profile.strip()):
@@ -237,10 +303,15 @@ def verify(
         raise typer.BadParameter("--use-enrollment 需要标准或深度实时对照")
     if adaptive and not official_provider:
         raise typer.BadParameter("--adaptive 需要 --official-provider 实时对照")
+    if official_api_mode != "auto" and official_provider != "openai":
+        raise typer.BadParameter("--official-api-mode 需要 --official-provider openai")
+    if api_mode != "auto" and provider not in ("openai", "openai_compat"):
+        raise typer.BadParameter("--api-mode 仅适用于 OpenAI 协议")
     target_ep = EndpointConfig(
         base_url=base_url,
         api_key=api_key,
         model=model,
+        api_mode=api_mode,
         provider=provider,  # type: ignore[arg-type]
     )
     engine = VerityProbeEngine()
@@ -270,16 +341,22 @@ def verify(
                     api_key=resolved_key,
                     model=official_model or model,
                     provider=preset["provider"],
+                    api_mode=official_api_mode,
                 )
                 return await engine.verify_live_ab(
                     target_ep, off_ep, depth=depth, progress_cb=cb, adaptive=adaptive,
                     use_enrollment=use_enrollment, pool_history=pool_history, check_bursts=check_bursts,
                     focused=focused, split_delay=split_delay, contrast_profile=contrast_profile,
                 )
-            return await engine.verify_against_registry(target_ep, claimed_model=official_model or model, depth=depth, progress_cb=cb)
+            options = {"match_settings": True} if match_settings else {}
+            return await engine.verify_against_registry(
+                target_ep, claimed_model=official_model or model, depth=depth, progress_cb=cb, **options
+            )
 
     try:
         report = asyncio.run(_run())
+    except ReferenceSettingsError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--match-settings") from exc
     except ContrastError as exc:
         raise typer.BadParameter(str(exc), param_hint="--contrast-profile") from exc
     _render_report(report)
@@ -302,7 +379,8 @@ def preview_enrollment(
     table = Table("厂商", "模型", "深度", "指纹", "探针", "请求", "情景费用 " + data["currency"])
     for row in data["rows"]:
         table.add_row(
-            row["provider"], row["model"], row["depth"], "更新" if row["refresh"] else "新建",
+            row["provider"] if row["api_mode"] == "auto" else f"{row['provider']} ({row['api_mode']})",
+            row["model"], row["depth"], "更新" if row["refresh"] else "新建",
             str(row["probes"]), str(row["requests"]), row["scenario_cost"] or "未知",
         )
     console.print(table)
@@ -374,6 +452,7 @@ def enroll_batch(
 def enroll(
     provider: str = typer.Option(..., "--provider", help="官方提供商: openai | anthropic | gemini | xai | deepseek | qwen | kimi | glm | doubao"),
     model: str = typer.Option(..., "--model", help="官方模型 ID"),
+    api_mode: OpenAIAPIMode = typer.Option("auto", "--api-mode", help="官方 OpenAI 接口模式"),
     api_key: str | None = typer.Option(None, "--api-key", help="官方 API Key（可留空读取环境变量/本地保存）"),
     display_name: str | None = typer.Option(None, "--name", help="展示名称"),
     depth: ScanDepth = typer.Option("standard", help="采集深度: quick | standard | deep"),
@@ -383,6 +462,8 @@ def enroll(
     preset = PROVIDER_PRESETS.get(provider)
     if not preset:
         raise typer.BadParameter(f"未知的提供商: {provider}")
+    if api_mode != "auto" and provider != "openai":
+        raise typer.BadParameter("--api-mode 仅适用于 --provider openai")
     key = api_key or resolve_provider_key(provider)
     if not key:
         raise typer.BadParameter(f"未找到 API Key，请传入 --api-key 或设置 {preset['env_var']}")
@@ -392,6 +473,7 @@ def enroll(
         api_key=key,
         model=model,
         provider=get_provider_type(provider),
+        api_mode=api_mode,
     )
     family: ModelFamily = preset["family"]
     engine = VerityProbeEngine()
@@ -423,6 +505,7 @@ def enroll(
 
 @app.command()
 def identify(
+    api_mode: OpenAIAPIMode = typer.Option("auto", "--api-mode", help="OpenAI 接口模式"),
     base_url: str = typer.Option(..., "--base-url", help="待溯源接口的 Base URL"),
     api_key: str = typer.Option(..., "--api-key", envvar="VERITYPROBE_RELAY_KEY", help="中转站 API Key"),
     model: str = typer.Option(..., "--model", help="接口使用的模型参数名"),
@@ -435,12 +518,15 @@ def identify(
     ),
 ) -> None:
     """与本地参考库比较，返回候选家族及可区分的版本。"""
+    if api_mode != "auto" and provider not in ("openai", "openai_compat"):
+        raise typer.BadParameter("--api-mode 仅适用于 OpenAI 协议")
     if recheck_siblings and depth == "quick":
         raise typer.BadParameter("--recheck-siblings 仅适用于标准或深度溯源识别")
     ep = EndpointConfig(
         base_url=base_url,
         api_key=api_key,
         model=model,
+        api_mode=api_mode,
         provider=provider,  # type: ignore[arg-type]
     )
     engine = VerityProbeEngine()
@@ -485,6 +571,10 @@ def _health_text(health: dict) -> str:
     label = health["zh"]
     if health["planned"] is not None:
         label += f" {health['valid']}/{health['planned']}"
+    if tasks := health.get("tasks"):
+        label += f" · 行为题 {tasks['behavior_completed']}/{tasks['behavior_total']} · 难题 {tasks['hard_completed']}/{tasks['hard_total']}"
+        if tasks["limited"]:
+            label += " · 仅可筛查差异"
     if health["review_due"]:
         label += " · 建议复核" if health["age_days"] is not None else " · 日期待核对"
     return label

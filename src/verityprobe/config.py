@@ -136,7 +136,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.openai.com/v1",
         "env_var": "OPENAI_API_KEY",
         "group": "international",
-        "example_models": ["gpt-6.2-sol", "gpt-4.1", "gpt-4o"],
+        "example_models": ["gpt-6-luna", "gpt-6.3-astra", "gpt-6.2-sol"],
     },
     "anthropic": {
         "id": "anthropic",
@@ -147,7 +147,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.anthropic.com",
         "env_var": "ANTHROPIC_API_KEY",
         "group": "international",
-        "example_models": ["claude-opus-5-5", "claude-sonnet-4-5", "claude-opus-4-1"],
+        "example_models": ["claude-haiku-5-5", "claude-opus-5-6", "claude-opus-5-5"],
     },
     "gemini": {
         "id": "gemini",
@@ -158,7 +158,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://generativelanguage.googleapis.com",
         "env_var": "GEMINI_API_KEY",
         "group": "international",
-        "example_models": ["gemini-2.5-pro", "gemini-2.5-flash"],
+        "example_models": ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-2.5-flash"],
     },
     "xai": {
         "id": "xai",
@@ -325,6 +325,14 @@ def save_keys(keys: dict[str, str], keys_file: Path | None = None) -> None:
             raise
 
 
+def server_enabled() -> bool:
+    """One deployment mode per process. Malformed settings must not disable authentication."""
+    mode = os.environ.get("VERITYPROBE_SERVER", "0")
+    if mode not in {"0", "1"}:
+        raise ValueError("VERITYPROBE_SERVER must be 0 or 1")
+    return mode == "1"
+
+
 def resolve_provider_key(preset_id: str, keys_file: Path | None = None) -> str:
     """Resolve API key from env, .env file, or local keys.json."""
     preset = PROVIDER_PRESETS.get(preset_id)
@@ -333,6 +341,9 @@ def resolve_provider_key(preset_id: str, keys_file: Path | None = None) -> str:
     env_var = preset["env_var"]
     if os.environ.get(env_var):
         return os.environ[env_var].strip()
+    if server_enabled():
+        secret = os.environ.get(env_var + "_FILE")
+        return Path(secret).read_text(encoding="utf-8").strip() if secret else ""
     dotenv_vals = _read_dotenv()
     if dotenv_vals.get(env_var):
         return dotenv_vals[env_var]
@@ -349,7 +360,7 @@ def get_preset_status(keys_file: Path | None = None) -> list[dict[str, Any]]:
             {
                 **preset,
                 "configured": bool(key),
-                "masked_key": mask_key(key) if key else "",
+                "masked_key": ("✓" if server_enabled() else mask_key(key)) if key else "",
             }
         )
     return items

@@ -1,0 +1,9 @@
+{
+  "currency": "USD",
+  "request_budget": 675,
+  "models": [
+    {"provider": "openai", "model": "gpt-6-luna", "depth": "standard", "api_mode": "responses"},
+    {"provider": "anthropic", "model": "claude-haiku-5-5", "depth": "standard"},
+    {"provider": "gemini", "model": "gemini-4-hydrogen", "depth": "standard"}
+  ]
+}

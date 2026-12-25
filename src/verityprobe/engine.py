@@ -7,11 +7,14 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Coroutine
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, TypeVar
 
 from verityprobe.bursts import Rounds, burst_test
+from verityprobe.coded import CodedRow, align, coded
 from verityprobe.config import find_secret_value, infer_family_from_model_name, sanitize_payload
+from verityprobe.family_hint import with_family_hint
 from verityprobe.models import (
     PROBE_PACK_VERSION,
     EndpointConfig,
@@ -49,7 +52,12 @@ from verityprobe.probes.tokenizer import (
     compute_local_tiktoken_profile,
 )
 from verityprobe.profile_health import profile_health
-from verityprobe.providers import MOCK_PERSONAS, MockLLMBackend, UnifiedLLMClient
+from verityprobe.providers import (
+    MOCK_PERSONAS,
+    MockLLMBackend,
+    ReferenceSettingsError,
+    UnifiedLLMClient,
+)
 from verityprobe.registry import FingerprintRegistry, enrollment_id
 from verityprobe.routing import (
     FOLLOWUP_LIMIT,
@@ -67,6 +75,7 @@ from verityprobe.routing import (
     within_scan_drift,
 )
 from verityprobe.schedule import MAX_SPLIT_DELAY, SplitSchedule, reference_guard, window_quality
+from verityprobe.sibling import identification_comparison, sibling_check
 from verityprobe.stats import (
     assess_identification,
     compare_hard_probe_profiles,
@@ -77,9 +86,11 @@ from verityprobe.stats import (
     compute_self_split_half_jsd,
     fuse_verification_verdict,
     rank_candidate_models,
+    registry_permutations,
     sampling_settings_differ,
     select_references,
 )
+from verityprobe.task_coverage import MIN_BEHAVIOR, MIN_HARD, task_coverage
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 _T = TypeVar("_T")
@@ -151,11 +162,15 @@ def _compare_layers(
     target: FingerprintProfile, reference: FingerprintProfile,
     candidates: list[FingerprintProfile],
     *,
+    registry: bool = False,
     history: Answers | None = None,
     contrast: FingerprintProfile | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Apply the same measurements and sample requirements in every verification mode."""
-    short = compare_single_token_profiles(target.single_token, reference.single_token)
+    short = compare_single_token_profiles(
+        target.single_token, reference.single_token, is_live_ab=not registry,
+        n_permutations=registry_permutations(target, reference) if registry else 999,
+    )
     if target.protocol_dna.constant_template_suspect or reference.protocol_dna.constant_template_suspect:
         short.update(sufficient_data=False, template_suspect=True)
     mismatch = _sampling_differs(target, reference)
@@ -166,7 +181,7 @@ def _compare_layers(
     if short["sufficient_data"] and not mismatch and not reference.protocol_dna.mixed_backend_suspect:
         short["routing"] = routing_test(
             target.single_token, reference.single_token, family_counts(reference, candidates),
-            supplemental=True, history=history or None,
+            supplemental=True, history=history or None, registry=registry,
             contrast=contrast.single_token if contrast is not None and compatible else None,
         )
     if contrast is not None:
@@ -183,7 +198,7 @@ def _compare_layers(
     style = compare_stylometry_profiles(target.stylometry, reference.stylometry)
     hard = compare_hard_probe_profiles(target.hard_probes, reference.hard_probes)
     tail = (
-        compute_api_tail_audit(target.single_token, reference.single_token)
+        compute_api_tail_audit(target.single_token, reference.single_token, is_live_ab=not registry)
         if short["sufficient_data"] else {"available": False}
     )
     return short, tokenizer, style, hard, tail
@@ -625,6 +640,14 @@ class VerityProbeEngine:
             or profile.protocol_dna.constant_template_suspect
         ):
             raise RuntimeError("参考样本不足、存在固定错误模板、前后分布偏移或同题计数不稳定，已保留原指纹。请检查限流及模型设置。")
+        if profile.depth in ("standard", "deep") and profile.source != "demo":
+            coverage = task_coverage(profile)
+            if not coverage["sufficient"]:
+                raise RuntimeError(
+                    f"基准任务不完整，完整行为题 {coverage['behavior_completed']}/{coverage['behavior_total']}，"
+                    f"完整难题 {coverage['hard_completed']}/{coverage['hard_total']}。"
+                    f"需要完整的题目记录，至少 {MIN_BEHAVIOR} 道行为题和 {MIN_HARD} 道难题可用。已保留原指纹。"
+                )
         profile.self_jsd_baseline = compute_self_split_half_jsd(profile.single_token)
         profile.notes = notes
         dumped_profile = profile.model_dump_json()
@@ -780,6 +803,11 @@ class VerityProbeEngine:
             collect(target_endpoint, "中转站", target_order),
             collect(official_endpoint, "官方对照", reference_order, official_models),
         )
+        # Resolve opaque frequency keys only against these independently observed answers.
+        coded_snapshot = candidates
+        candidates = [align(p, target_fp, official_fp) for p in candidates]
+        if contrast is not None:
+            contrast = align(contrast, target_fp, official_fp)
         history = historical_answers(official_fp, candidates) if use_enrollment or pool_history else {}
         st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(
             target_fp, official_fp, candidates, history=history, contrast=contrast
@@ -873,7 +901,8 @@ class VerityProbeEngine:
                 followup = {"available": False, "reason": reason}
             else:
                 followup = confirm_routing(
-                    t2.single_token, r2.single_token, family_counts(r2, candidates),
+                    t2.single_token, r2.single_token,
+                    family_counts(r2, [align(p, t2, r2) for p in coded_snapshot]),
                     pilot_reference=official_fp.single_token,
                     pilot_p=st_cmp["routing"]["permutation_p"],
                 )
@@ -954,11 +983,14 @@ class VerityProbeEngine:
             red_flags=red_flags,
             summary_zh=summary_zh,
             summary_en=summary_en,
-            identification=assess_identification(
-                closest_models,
-                mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
-                distribution_shift=_defer_attribution(st_cmp, verdict),
-                sampling_mismatch=sampling_mismatch,
+            identification=with_family_hint(
+                target_fp, candidates, closest_models,
+                assess_identification(
+                    closest_models,
+                    mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
+                    distribution_shift=_defer_attribution(st_cmp, verdict),
+                    sampling_mismatch=sampling_mismatch,
+                ),
             ) if candidates else None,
             closest_families=closest_families[:5],
             closest_models=closest_models[:5],
@@ -980,23 +1012,29 @@ class VerityProbeEngine:
         progress_cb: ProgressCallback | None = None,
         candidate_profiles: list[FingerprintProfile] | None = None,
         mode_label: str = "registry",
+        match_settings: bool = False,
         recheck_siblings: bool = False,
     ) -> VerificationReport:
         """Verify against an exact enrolled ID, or run identity attribution alone."""
         claimed = claimed_model or target_endpoint.model
         t0 = time.perf_counter()
         identify_only = mode_label == "identify"
+        if type(match_settings) is not bool or (match_settings and (depth != "standard" or mode_label != "registry")):
+            raise ReferenceSettingsError("对齐签名参数仅适用于标准档指纹库核验。")
         if type(recheck_siblings) is not bool or (
             recheck_siblings and (not identify_only or depth not in ("standard", "deep"))
         ):
             raise ValueError("逐题复核仅适用于标准或深度溯源识别")
+        snapshot = candidate_profiles if candidate_profiles is not None else self.registry.reference_profiles()
         candidates = select_references(
-            candidate_profiles if candidate_profiles is not None else self.registry.reference_profiles(),
+            [p for p in snapshot if coded(p)] if match_settings else snapshot,
             probe_pack_version=PROBE_PACK_VERSION,
             simulated=target_endpoint.provider == "mock" or target_endpoint.base_url.startswith("mock://"),
         )
         exact = [p for p in candidates if p.model_id.strip().casefold() == claimed.strip().casefold()]
         ref = exact[0] if len(exact) == 1 and not identify_only else None
+        if match_settings and ref is None:
+            raise ReferenceSettingsError("找不到唯一的同名签名基准，本次未调用目标接口。")
         local_tok = None
         if not identify_only and ref is None and infer_family_from_model_name(claimed) == "openai":
             local_tok = compute_local_tiktoken_profile("o200k_base", allow_download=False)
@@ -1025,26 +1063,36 @@ class VerityProbeEngine:
                 probe_stats={"total_calls": 0, "depth": depth, "duration_s": 0.0},
                 reference_info={"type": "identify" if identify_only else "none", "candidates_compared": 0},
             )
-        if ref and ref.model_id != target_endpoint.model:
-            self.client.configure_alias(target_endpoint, ref)
-        _emit(progress_cb, {"stage": "preflight", "done": 0, "total": 100, "message": "正在预检目标接口连通性..."})
-        target_pf = await self.client.preflight(target_endpoint)
-        if not target_pf["ok"]:
-            return self._preflight_abort_report(
-                mode=mode_label,
-                claimed_model=target_endpoint.model,
-                target_endpoint=target_endpoint,
-                depth=depth,
-                diagnostics={"target": target_pf},
-                red_flags=[f"目标接口预检失败：{target_pf['error']}"],
-                duration_s=time.perf_counter() - t0,
-            )
+        scope = self.client.use_reference(target_endpoint, ref) if match_settings else nullcontext(target_endpoint)
+        with scope as scan_endpoint:
+            if not match_settings and ref and ref.model_id != target_endpoint.model:
+                self.client.configure_alias(target_endpoint, ref)
+            _emit(progress_cb, {"stage": "preflight", "done": 0, "total": 100, "message": "正在预检目标接口连通性..."})
+            target_pf = await self.client.preflight(scan_endpoint)
+            if not target_pf["ok"]:
+                return self._preflight_abort_report(
+                    mode=mode_label,
+                    claimed_model=target_endpoint.model,
+                    target_endpoint=target_endpoint,
+                    depth=depth,
+                    diagnostics={"target": target_pf},
+                    red_flags=[f"目标接口预检失败：{target_pf['error']}"],
+                    duration_s=time.perf_counter() - t0,
+                )
 
-        target_fp, t_stats = await self.collect_fingerprint(
-            target_endpoint, depth=depth, label="目标接口", progress_cb=progress_cb,
-            tokenizer_only=ref is None and len(families) < 2,
-        )
+            target_fp, t_stats = await self.collect_fingerprint(
+                scan_endpoint, depth=depth, label="目标接口", progress_cb=progress_cb,
+                tokenizer_only=ref is None and len(families) < 2,
+            )
+        if match_settings and target_fp.sampling_settings != ref.sampling_settings:
+            raise ReferenceSettingsError("最终采样设置与签名基准不符，停止判定。")
         closest_families, closest_models = rank_candidate_models(target_fp, candidates)
+        # A raw personal profile may contain alternatives absent from the query.
+        # Join those too so family directions use the same symbols on both sides.
+        observed = [target_fp, *(p for p in candidates if not coded(p))]
+        candidates = [align(p, *observed) for p in candidates]
+        if ref is not None and coded(ref):
+            ref = next(p for p in candidates if p.profile_id == ref.profile_id)
         ref_sampling_mismatch = _sampling_differs(target_fp, ref) if ref is not None else False
         decision = assess_identification(
             closest_models,
@@ -1053,6 +1101,7 @@ class VerityProbeEngine:
             recheck_siblings=recheck_siblings,
             distribution_shift=bool(t_stats.get("within_scan", {}).get("suspect")),
         )
+        decision = with_family_hint(target_fp, candidates, closest_models, decision)
         layers: list[LayerScore] = []
         st_cmp: dict[str, Any] = {}
         tok_cmp: dict[str, Any] = {}
@@ -1068,8 +1117,21 @@ class VerityProbeEngine:
             if closest_models and closest_models[0].sufficient_data:
                 comp_sim = closest_models[0].composite_similarity
             ref_info["type"] = "identify"
+            comparison = identification_comparison(target_fp, candidates, closest_models, decision)
+            if comparison:
+                ref_info["family_comparison"] = comparison
+                ref_info["library_version"] = comparison["library_version"]
+                near, far = comparison["closer"], comparison["alternative"]
+                summary_zh += (
+                    f" 仅在 {near} 和 {far} 两款中比较，短答更接近 {near}。"
+                    "实际型号可能不在库内，仍不指定模型 ID。"
+                )
+                summary_en += (
+                    f" Between {near} and {far}, short answers are closer to {near}. "
+                    "The actual model may be absent. No model ID assigned."
+                )
         elif ref is not None:
-            st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, ref, candidates)
+            st_cmp, tok_cmp, style_cmp, hard_cmp, api_tail_cmp = _compare_layers(target_fp, ref, candidates, registry=True)
             st_cmp["within_scan"] = t_stats.get("within_scan", {})
             verdict, confidence, comp_sim, layers, red_flags, summary_zh, summary_en = fuse_verification_verdict(
                 st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp,
@@ -1080,6 +1142,37 @@ class VerityProbeEngine:
                     closest_models, distribution_shift=True,
                     mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
                     sampling_mismatch=ref_sampling_mismatch,
+                )
+            ref_tasks = task_coverage(ref)
+            ref_info["tasks"] = ref_tasks
+            if ref_tasks["limited"]:
+                note_zh = (
+                    f"参考指纹仅适合筛查差异。完整行为题 {ref_tasks['behavior_completed']}/{ref_tasks['behavior_total']}，"
+                    f"完整难题 {ref_tasks['hard_completed']}/{ref_tasks['hard_total']}。请更换基准或做实时对照。"
+                )
+                note_en = (
+                    f"The reference only supports drift screening. Complete behavior tasks "
+                    f"{ref_tasks['behavior_completed']}/{ref_tasks['behavior_total']}, hard tasks "
+                    f"{ref_tasks['hard_completed']}/{ref_tasks['hard_total']}. Use another reference or live A/B."
+                )
+                if verdict == "VERIFIED_GENUINE":
+                    verdict, confidence, comp_sim = "INCONCLUSIVE", 0.0, None
+                if verdict == "INCONCLUSIVE" and not ref_sampling_mismatch and st_cmp["sufficient_data"]:
+                    summary_zh, summary_en = note_zh, note_en
+                else:
+                    summary_zh += " " + note_zh
+                    summary_en += " " + note_en
+            if match_settings:
+                ref_info["matched_settings"] = True
+            if coded(ref):
+                check = sibling_check(
+                    target_fp, ref, candidates,
+                    unstable=bool(st_cmp["within_scan"].get("suspect")) or not st_cmp["sufficient_data"],
+                )
+                if check is not None:
+                    ref_info["sibling_check"] = check
+                ref_info["library_version"] = next(
+                    row._release_version for row in ref.single_token.values() if isinstance(row, CodedRow)
                 )
             ref_info.update({
                 "type": "registry", "profile_id": ref.profile_id, "model_id": ref.model_id,

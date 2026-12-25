@@ -1,226 +1,540 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VerityProbe — LLM 模型真伪鉴定与指纹溯源</title>
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
-  <link rel="stylesheet" href="/static/styles.css" />
-</head>
-<body>
-  <div class="app-shell">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VerityProbe · 模型核验工作台</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/workbench.css" />
+  </head>
+  <body>
+    <svg width="0" height="0" class="sprite" aria-hidden="true">
+      <defs>
+        <symbol id="ic-scan" viewBox="0 0 24 24">
+          <path
+            d="M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4m-6 0H5a2 2 0 0 1-2-2v-4M7.5 12l3.2 3.2L17 9"
+          />
+        </symbol>
+        <symbol id="ic-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></symbol>
+        <symbol id="ic-book" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14" /></symbol>
+        <symbol id="ic-finger" viewBox="0 0 24 24">
+          <path
+            d="M4 12a8 8 0 0 1 16 0v3m-18-8a12 12 0 0 1 20 0M7 20q1.5-3 1.5-8a3.5 3.5 0 0 1 7 0q0 7-2 10m-3-.5Q12 18 12 12m6.5 7 .5-2M4 15l-.7 2"
+          />
+        </symbol>
+        <symbol id="ic-db" viewBox="0 0 24 24">
+          <path d="M4 6c0-4 16-4 16 0S4 10 4 6v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0" />
+        </symbol>
+        <symbol id="ic-clock" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2" /></symbol>
+        <symbol id="ic-globe" viewBox="0 0 24 24">
+          <path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-8 10 0 20 8-10 0-20" />
+        </symbol>
+        <symbol id="ic-target" viewBox="0 0 24 24">
+          <path d="M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9ZM12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10Zm0 5h.01" />
+        </symbol>
+        <symbol id="ic-box" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5ZM3 7l9 5 9-5m-9 5v10" /></symbol>
+        <symbol id="ic-stack" viewBox="0 0 24 24">
+          <path d="M12 2 2 7l10 5 10-5-10-5ZM2 12l10 5 10-5M2 17l10 5 10-5" />
+        </symbol>
+        <symbol id="ic-servers" viewBox="0 0 24 24"><path d="M3 4h18v6H3zM3 14h18v6H3zM7 7h.1M7 17h.1" /></symbol>
+        <symbol id="ic-link" viewBox="0 0 24 24">
+          <path d="M9 15l6-6m-4-2 2-2a4.3 4.3 0 0 1 6 6l-2 2M7 11l-2 2a4.3 4.3 0 0 0 6 6l2-2" />
+        </symbol>
+        <symbol id="ic-key" viewBox="0 0 24 24">
+          <path d="M13 6a5 5 0 1 1 2 8l-3 3H9v3H6v1H3v-4l8-8a5 5 0 0 1 2-3Zm4 2h.1" />
+        </symbol>
+        <symbol id="ic-eye" viewBox="0 0 24 24">
+          <path d="M2 12Q12 -3 22 12 12 27 2 12ZM9 12a3 3 0 1 1 6 0 3 3 0 1 1-6 0" />
+        </symbol>
+        <symbol id="ic-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" /></symbol>
+        <symbol id="ic-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></symbol>
+        <symbol id="ic-bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7l1-8Z" /></symbol>
+        <symbol id="ic-sliders" viewBox="0 0 24 24">
+          <path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h3m4 0h11M7 4h4v4H7zM13 10h4v4h-4zM6 16h4v4H6z" />
+        </symbol>
+        <symbol id="ic-live" viewBox="0 0 24 24"><path d="M3 12h5l3-9 3 18 3-9h4" /></symbol>
+        <symbol id="ic-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" /></symbol>
+        <symbol id="ic-reset" viewBox="0 0 24 24"><path d="M3 9a9 9 0 1 1 2 9M3 4v5h5" /></symbol>
+        <symbol id="ic-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6" /></symbol>
+        <symbol id="ic-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M8 15v-4m5 4V6m5 9V9" /></symbol>
+        <symbol id="ic-dl" viewBox="0 0 24 24"><path d="M4 16v4h16v-4M12 3v12l-5-5m5 5 5-5" /></symbol>
+        <symbol id="ic-shield" viewBox="0 0 24 24">
+          <path d="M12 2 3.5 5.5V11Q4 18 12 22q8-4 8.5-11V5.5ZM8.5 11.5l2.5 2.5 5-5" />
+        </symbol>
+        <symbol id="ic-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7" /></symbol>
+      </defs>
+    </svg>
     <header class="topbar">
-      <div class="brand">
-        <img src="/static/favicon.svg" alt="VerityProbe" class="brand-icon" />
-        <div>
-          <h1 class="brand-title">VerityProbe <span class="badge-oss">OSS v0.1</span></h1>
-          <p class="brand-subtitle" data-i18n="subtitle">黑盒 LLM API 核验 · 家族识别 · 模型 ID 比对</p>
+      <div class="bar-inner">
+        <div class="brand">
+          <img src="/static/favicon.svg" alt="" width="36" height="36" />
+          VerityProbe
         </div>
-      </div>
-      <div class="topbar-actions">
-        <span class="privacy-pill" data-i18n="privacy_pill">🔒 本地运行 · 官方密钥仅用于直连</span>
-        <button id="langToggle" class="btn btn-ghost btn-sm" type="button">EN</button>
+        <nav class="tabs" aria-label="VerityProbe">
+          <button class="tab-btn active" data-tab="verify" aria-pressed="true" type="button">
+            <svg class="ico" aria-hidden="true"><use href="#ic-scan" /></svg>
+            <span data-i18n="tab_verify">模型核验</span>
+          </button>
+          <button class="tab-btn" data-tab="enroll" aria-pressed="false" type="button">
+            <svg class="ico" aria-hidden="true"><use href="#ic-finger" /></svg>
+            <span data-i18n="tab_enroll">指纹采集</span>
+          </button>
+          <button class="tab-btn" data-tab="registry" aria-pressed="false" type="button">
+            <svg class="ico" aria-hidden="true"><use href="#ic-db" /></svg>
+            <span data-i18n="tab_registry">指纹库</span>
+          </button>
+          <button class="tab-btn" data-tab="history" aria-pressed="false" type="button">
+            <svg class="ico" aria-hidden="true"><use href="#ic-clock" /></svg>
+            <span data-i18n="tab_history">检测历史</span>
+            <span id="historyCountBadge" class="tab-count hidden">0</span>
+          </button>
+        </nav>
+        <div class="bar-tools">
+          <span id="serviceHealth" role="status"></span>
+          <button id="langToggle" type="button">EN</button>
+        </div>
       </div>
     </header>
-
-    <nav class="tabs" role="tablist">
-      <button class="tab-btn active" data-tab="verify" role="tab">
-        <span>🛡️</span> <span data-i18n="tab_verify">真伪鉴定</span>
-      </button>
-      <button class="tab-btn" data-tab="enroll" role="tab">
-        <span>🧬</span> <span data-i18n="tab_enroll">官Key指纹采集</span>
-      </button>
-      <button class="tab-btn" data-tab="registry" role="tab">
-        <span>🗂️</span> <span data-i18n="tab_registry">指纹库与溯源识别</span>
-      </button>
-      <button class="tab-btn" data-tab="history" role="tab">
-        <span>📜</span> <span data-i18n="tab_history">结果历史记录</span> <span id="historyCountBadge" class="tab-count hidden">0</span>
-      </button>
-    </nav>
-
-    <main class="main-content">
-      <!-- ==================== TAB 1: VERIFY ==================== -->
-      <section id="tab-verify" class="tab-panel active">
-        <!-- Quick Demo Bar -->
-        <div class="card demo-banner">
-          <div class="demo-banner-text">
-            <strong data-i18n="demo_title">✨ 还没有填 Key？一键试跑模拟演示</strong>
-            <span data-i18n="demo_desc">四组模拟数据，仅演示流程，不计入参考库。</span>
+    <div class="app-shell">
+      <main class="main-content">
+        <section id="tab-verify" class="tab-panel active">
+          <div class="page-head">
+            <div>
+              <h1 class="page-title" data-i18n="workbench">核验工作台</h1>
+              <p data-i18n="intro">将模型响应与可信基准比对，检查模型替换与混合路由。</p>
+            </div>
+            <button type="button" class="btn btn-secondary" data-open="guideDialog">
+              <svg class="ico" aria-hidden="true"><use href="#ic-book" /></svg>
+              <span data-i18n="guide">检测原理</span>
+            </button>
           </div>
-          <div class="demo-buttons">
-            <button class="btn btn-demo" data-demo="gpt_as_deepseek" data-i18n="demo_gpt_ds">DeepSeek 冒充 GPT</button>
-            <button class="btn btn-demo" data-demo="claude_as_kimi" data-i18n="demo_claude_kimi">Kimi 冒充 Claude</button>
-            <button class="btn btn-demo" data-demo="partial_spoof_25pct" data-i18n="demo_partial">模拟 25% 混合路由</button>
-            <button class="btn btn-demo btn-demo-ok" data-demo="genuine_gpt" data-i18n="demo_genuine">模拟同一模型</button>
-          </div>
-        </div>
-
-        <div class="grid-two-verify">
-          <!-- Form Card -->
-          <div class="card">
-            <h2 class="card-title" data-i18n="verify_form_title">检测中转站接口</h2>
-            <p class="card-hint" data-i18n="verify_form_hint">中转站可使用别名。请核对官方对照 ID，尽量固定版本和采样设置。</p>
-
-            <form id="verifyForm" class="form-stack">
-              <div class="field">
-                <label for="vBaseUrl" data-i18n="lbl_base_url">中转站 API 地址 (Base URL)</label>
-                <input id="vBaseUrl" type="url" placeholder="https://api.example-relay.com/v1" required />
-              </div>
-
-              <div class="field-row">
-                <div class="field">
-                  <label for="vApiKey" data-i18n="lbl_api_key">中转站 API Key</label>
-                  <input id="vApiKey" type="password" placeholder="sk-..." autocomplete="off" />
+          <form id="verifyForm" autocomplete="off">
+            <fieldset class="work-grid" id="verificationSetup">
+              <div class="card config">
+                <div class="section-head">
+                  <h2>
+                    <svg class="ico" aria-hidden="true"><use href="#ic-target" /></svg>
+                    <span data-i18n="targets">检测目标</span>
+                  </h2>
+                  <button type="button" id="resetTargets" class="quiet-btn">
+                    <svg class="ico" aria-hidden="true"><use href="#ic-reset" /></svg>
+                    <span data-i18n="reset">重置</span>
+                  </button>
                 </div>
-                <div class="field field-sm">
-                  <label for="vProvider" data-i18n="lbl_protocol">接口协议</label>
-                  <select id="vProvider">
-                    <option value="openai_compat">OpenAI 兼容</option>
-                    <option value="anthropic">Claude 原生</option>
-                    <option value="gemini">Gemini 原生</option>
-                  </select>
+                <div class="segments" role="radiogroup" aria-label="检测模式">
+                  <label>
+                    <input type="radio" name="layout" value="single" checked />
+                    <span>
+                      <svg class="ico" aria-hidden="true"><use href="#ic-box" /></svg>
+                      <span data-i18n="layout_single">单项核验</span>
+                    </span>
+                  </label>
+                  <label>
+                    <input type="radio" name="layout" value="models" />
+                    <span>
+                      <svg class="ico" aria-hidden="true"><use href="#ic-stack" /></svg>
+                      <span data-i18n="layout_models">同址多模型</span>
+                    </span>
+                  </label>
+                  <label>
+                    <input type="radio" name="layout" value="endpoints" />
+                    <span>
+                      <svg class="ico" aria-hidden="true"><use href="#ic-servers" /></svg>
+                      <span data-i18n="layout_endpoints">多址同模型</span>
+                    </span>
+                  </label>
                 </div>
-              </div>
-
-              <div class="field-row">
-                <div class="field">
-                  <label for="vModel" data-i18n="lbl_claimed_model">中转站模型名</label>
-                  <input id="vModel" type="text" placeholder="请求名称或别名" required />
-                </div>
-                <div class="field">
-                  <label for="vOffModel" data-i18n="lbl_off_model">对照模型 ID（可选）</label>
-                  <input id="vOffModel" type="text" list="enrolledModels" placeholder="留空则使用同名模型" />
-                  <datalist id="enrolledModels"></datalist>
-                </div>
-              </div>
-
-              <div class="mode-switch">
-                <label class="radio-card">
-                  <input type="radio" name="vMode" value="live_ab" checked />
-                  <div>
-                    <strong data-i18n="mode_ab_title">官方实时 A/B 对照（推荐）</strong>
-                    <span data-i18n="mode_ab_desc">对两端发送同一批问题。两端均会产生调用费用。</span>
+                <div class="target-fields">
+                  <div class="field-grid" id="sharedAddress">
+                    <div class="field">
+                      <label for="vBaseUrl" data-i18n="url">API 地址</label>
+                      <div class="control">
+                        <svg class="ico" aria-hidden="true"><use href="#ic-link" /></svg>
+                        <input
+                          type="url"
+                          id="vBaseUrl"
+                          placeholder="https://api.example.com/v1"
+                          autocomplete="off"
+                          spellcheck="false"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="vApiKey" data-i18n="key">API Key</label>
+                      <div class="control">
+                        <svg class="ico" aria-hidden="true"><use href="#ic-key" /></svg>
+                        <input
+                          type="password"
+                          id="vApiKey"
+                          placeholder="输入待测接口密钥"
+                          autocomplete="off"
+                          spellcheck="false"
+                        />
+                        <button type="button" class="reveal" aria-label="显示密钥" aria-pressed="false">
+                          <svg class="ico" aria-hidden="true"><use href="#ic-eye" /></svg>
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </label>
-                <label class="radio-card">
-                  <input type="radio" name="vMode" value="registry" />
-                  <div>
-                    <strong data-i18n="mode_reg_title">本地指纹库比对</strong>
-                    <span data-i18n="mode_reg_desc">只调用中转站，对比已采集的同 ID 基准。</span>
+                  <div class="field-grid" id="singleTarget">
+                    <div class="field">
+                      <label for="vModel" data-i18n="model">模型 ID</label>
+                      <div class="control">
+                        <svg class="ico" aria-hidden="true"><use href="#ic-box" /></svg>
+                        <input
+                          type="text"
+                          id="vModel"
+                          placeholder="例如 gpt-6-luna"
+                          autocomplete="off"
+                          spellcheck="false"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="vProvider" data-i18n="lbl_protocol">接口协议</label>
+                      <select id="vProvider">
+                        <option value="openai_compat" data-i18n="openai_auto">OpenAI 兼容（自动）</option>
+                        <option value="responses">OpenAI Responses</option>
+                        <option value="chat_completions">OpenAI Chat Completions</option>
+                        <option value="anthropic">Claude 原生</option>
+                        <option value="gemini">Gemini 原生</option>
+                      </select>
+                    </div>
                   </div>
-                </label>
-              </div>
-
-              <div id="liveAbOptions" class="official-box">
-                <div class="field-row">
+                  <div id="sharedModel" hidden>
+                    <div class="field">
+                      <label for="sharedModelId" data-i18n="shared_model">共享模型 ID</label>
+                      <div class="control">
+                        <svg class="ico" aria-hidden="true"><use href="#ic-box" /></svg>
+                        <input
+                          type="text"
+                          id="sharedModelId"
+                          placeholder="在所有地址请求此模型"
+                          autocomplete="off"
+                          spellcheck="false"
+                          required
+                          disabled
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <div id="multiTargets" hidden>
+                    <div class="tip" id="multiHint"></div>
+                    <div id="modelRows"></div>
+                    <div id="endpointRows"></div>
+                    <button type="button" id="addTarget" class="add-row">
+                      <svg class="ico" aria-hidden="true"><use href="#ic-plus" /></svg>
+                      <span></span>
+                    </button>
+                  </div>
+                </div>
+                <div class="section-head baseline">
+                  <h2>
+                    <svg class="ico" aria-hidden="true"><use href="#ic-shield" /></svg>
+                    <span data-i18n="baseline">对照基准</span>
+                  </h2>
+                </div>
+                <div class="mode-switch">
+                  <label class="radio-card">
+                    <input type="radio" name="vMode" value="live_ab" checked />
+                    <span>
+                      <strong data-i18n="mode_ab_title">官方实时对照</strong>
+                      <small data-i18n="mode_ab_desc">同时调用待测与官方接口</small>
+                    </span>
+                  </label>
+                  <label class="radio-card">
+                    <input type="radio" name="vMode" value="registry" />
+                    <span>
+                      <strong data-i18n="mode_reg_title">本地指纹库</strong>
+                      <small data-i18n="mode_reg_desc">使用已采集的同型号指纹</small>
+                    </span>
+                  </label>
+                </div>
+                <datalist id="enrolledModels"></datalist>
+                <div class="field-grid" id="sharedReference">
                   <div class="field">
-                    <label for="vOffPreset" data-i18n="lbl_off_provider">官方对照厂商</label>
+                    <label for="vOffModel" data-i18n="ref_model">对照模型 ID（可选）</label>
+                    <div class="control">
+                      <input
+                        type="text"
+                        id="vOffModel"
+                        placeholder="留空则使用同名模型"
+                        autocomplete="off"
+                        spellcheck="false"
+                        list="enrolledModels"
+                      />
+                    </div>
+                  </div>
+                  <div class="field" id="officialPresetField">
+                    <label for="vOffPreset" data-i18n="lbl_off_provider">官方厂商</label>
                     <select id="vOffPreset"></select>
                   </div>
                 </div>
-                <div class="field">
-                  <label for="vOffKey" data-i18n="lbl_off_key">官方 API Key（若已保存可留空）</label>
-                  <input id="vOffKey" type="password" placeholder="留空自动使用本机已保存的官Key" autocomplete="off" />
+                <div id="liveAbOptions">
+                  <div id="providerKeys"></div>
+                  <div class="field-grid" id="officialCredentials">
+                    <div class="field">
+                      <label for="vOffKey" data-i18n="direct_key">官方 API Key</label>
+                      <div class="control">
+                        <svg class="ico" aria-hidden="true"><use href="#ic-key" /></svg>
+                        <input
+                          type="password"
+                          id="vOffKey"
+                          placeholder="已配置可留空"
+                          autocomplete="off"
+                          spellcheck="false"
+                        />
+                        <button type="button" class="reveal" aria-label="显示密钥" aria-pressed="false">
+                          <svg class="ico" aria-hidden="true"><use href="#ic-eye" /></svg>
+                        </button>
+                      </div>
+                    </div>
+                    <div class="field" id="vOffApiModeField">
+                      <label for="vOffApiMode" data-i18n="openai_api">OpenAI 接口</label>
+                      <select id="vOffApiMode">
+                        <option value="auto" data-i18n="auto_api">自动（优先 Responses）</option>
+                        <option value="responses">Responses</option>
+                        <option value="chat_completions">Chat Completions</option>
+                      </select>
+                    </div>
+                  </div>
+                  <details class="advanced">
+                    <summary>
+                      <svg class="ico" aria-hidden="true"><use href="#ic-sliders" /></svg>
+                      <span data-i18n="advanced">高级采样选项</span>
+                      <svg class="ico" aria-hidden="true"><use href="#ic-chevron" /></svg>
+                    </summary>
+                    <div class="form-stack">
+                      <div class="field" id="vSplitOption">
+                        <label for="vSplitDelay" data-i18n="split_label">首轮短答分时采样</label>
+                        <select id="vSplitDelay" aria-describedby="vSplitHint" autocomplete="off">
+                          <option value="0" selected data-i18n="split_off">关闭 · 连续采样</option>
+                          <option value="30" data-i18n="split_30">分两批 · 间隔 30 秒</option>
+                          <option value="60" data-i18n="split_60">分两批 · 间隔 1 分钟</option>
+                          <option value="300" data-i18n="split_300">分两批 · 间隔 5 分钟</option>
+                          <option value="900" data-i18n="split_900">分两批 · 间隔 15 分钟</option>
+                        </select>
+                        <span id="vSplitHint" class="card-hint" data-i18n="split_hint">
+                          适合排查不同时段的变化。两端一起等待，不增加首轮探针。关闭页面不会取消任务。
+                        </span>
+                      </div>
+                      <div class="field" id="vContrastOption">
+                        <label for="vContrast" data-i18n="contrast_label">预选替代指纹（实验性）</label>
+                        <select id="vContrast" aria-describedby="vContrastHint" autocomplete="off">
+                          <option value="" selected data-i18n="contrast_off">关闭</option>
+                        </select>
+                        <span id="vContrastHint" class="card-hint" data-i18n="contrast_hint">
+                          仅在事先怀疑某个型号时，选择独立采集的其他家族指纹。选错可能漏报。报警不能确认替代型号。
+                        </span>
+                      </div>
+                      <label class="card-hint" id="vFocusOption">
+                        <input id="vFocus" type="checkbox" />
+                        <span data-i18n="focus_hint">
+                          实验性集中采样（每端 12 题各 15 次，探针总数不变，无需历史指纹，可能漏掉其他题型的差异）
+                        </span>
+                      </label>
+                      <label class="card-hint" id="vBurstOption">
+                        <input id="vBurst" type="checkbox" />
+                        <span data-i18n="burst_hint">
+                          实验性短时集中检查（寻找集中出现的少见回答，不增加请求，缓存可能导致误报）
+                        </span>
+                      </label>
+                      <label class="card-hint" id="vEnrollmentOption">
+                        <input id="vEnrollment" type="checkbox" />
+                        <span data-i18n="enrollment_hint">
+                          实验性历史指纹加权（使用已录入的同型号指纹，不增加请求，可能增加误报）
+                        </span>
+                      </label>
+                      <label class="card-hint hidden" id="vPoolOption">
+                        <input id="vPool" type="checkbox" disabled />
+                        <span data-i18n="pool_hint">
+                          实验性历史合并检查（仅用独立采集、版本一致的可信指纹，旧数据可能增加误报）
+                        </span>
+                      </label>
+                      <label class="card-hint">
+                        <input id="vAdaptive" type="checkbox" />
+                        <span data-i18n="adaptive_hint">边界结果自动复测（每端最多追加 100 次短答探针，可能产生费用）</span>
+                      </label>
+                    </div>
+                  </details>
                 </div>
-                <div class="field" id="vSplitOption">
-                  <label for="vSplitDelay" data-i18n="split_label">首轮短答分时采样</label>
-                  <select id="vSplitDelay" aria-describedby="vSplitHint" autocomplete="off">
-                    <option value="0" selected data-i18n="split_off">关闭 · 连续采样</option>
-                    <option value="30" data-i18n="split_30">分两批 · 间隔 30 秒</option>
-                    <option value="60" data-i18n="split_60">分两批 · 间隔 1 分钟</option>
-                    <option value="300" data-i18n="split_300">分两批 · 间隔 5 分钟</option>
-                    <option value="900" data-i18n="split_900">分两批 · 间隔 15 分钟</option>
-                  </select>
-                  <span id="vSplitHint" class="card-hint" data-i18n="split_hint">适合排查不同时段的变化。两端一起等待，不增加首轮探针。关闭页面不会取消任务。</span>
+                <div id="registryNote" class="tip" hidden></div>
+                <div id="matchSettingsGroup" class="advanced" hidden>
+                  <label class="card-hint">
+                    <input id="vMatchSettings" type="checkbox" aria-describedby="matchDetail" />
+                    <span data-i18n="match_settings"></span>
+                  </label>
+                  <p id="matchDetail" class="tip" data-i18n="match_detail"></p>
                 </div>
-                <div class="field" id="vContrastOption">
-                  <label for="vContrast" data-i18n="contrast_label">预选替代指纹（实验性）</label>
-                  <select id="vContrast" aria-describedby="vContrastHint" autocomplete="off">
-                    <option value="" selected data-i18n="contrast_off">关闭</option>
-                  </select>
-                  <span id="vContrastHint" class="card-hint" data-i18n="contrast_hint">仅在事先怀疑某个型号时，选择独立采集的其他家族指纹。选错可能漏报。报警不能确认替代型号。</span>
-                </div>
-                <label class="card-hint" id="vFocusOption">
-                  <input id="vFocus" type="checkbox" />
-                  <span data-i18n="focus_hint">实验性集中采样（每端 12 题各 15 次，探针总数不变，无需历史指纹，可能漏掉其他题型的差异）</span>
-                </label>
-                <label class="card-hint" id="vBurstOption">
-                  <input id="vBurst" type="checkbox" />
-                  <span data-i18n="burst_hint">实验性短时集中检查（寻找集中出现的少见回答，不增加请求，缓存可能导致误报）</span>
-                </label>
-                <label class="card-hint" id="vEnrollmentOption">
-                  <input id="vEnrollment" type="checkbox" />
-                  <span data-i18n="enrollment_hint">实验性历史指纹加权（使用已录入的同型号指纹，不增加请求，可能增加误报）</span>
-                </label>
-                <label class="card-hint hidden" id="vPoolOption">
-                  <input id="vPool" type="checkbox" disabled />
-                  <span data-i18n="pool_hint">实验性历史合并检查（仅用独立采集、版本一致的可信指纹，旧数据可能增加误报）</span>
-                </label>
-                <label class="card-hint">
-                  <input id="vAdaptive" type="checkbox" />
-                  <span data-i18n="adaptive_hint">边界结果自动复测（每端最多追加 100 次短答探针，可能产生费用）</span>
-                </label>
               </div>
-
-              <div class="field-row align-end">
-                <div class="field">
-                  <label for="vDepth" data-i18n="lbl_depth">检测深度</label>
-                  <select id="vDepth">
-                    <option value="quick">快速 · 每端 71 次探针</option>
-                    <option value="standard" selected>标准 · 每端 203 次探针</option>
-                    <option value="deep">深度 · 每端 504 次探针</option>
-                  </select>
+              <aside class="settings">
+                <div class="card tuning">
+                  <div class="section-head">
+                    <h2>
+                      <svg class="ico" aria-hidden="true"><use href="#ic-sliders" /></svg>
+                      <span data-i18n="settings">检测设置</span>
+                    </h2>
+                  </div>
+                  <div class="field">
+                    <span class="label" data-i18n="lbl_depth">检测深度</span>
+                    <select id="vDepth" aria-label="Depth" hidden>
+                      <option value="quick">Quick</option>
+                      <option value="standard" selected>Standard</option>
+                      <option value="deep">Deep</option>
+                    </select>
+                    <div class="depths">
+                      <label>
+                        <input type="radio" name="depthPick" value="quick" />
+                        <span class="depth-choice">
+                          <span class="ticks t1" aria-hidden="true">
+                            <i></i>
+                            <i></i>
+                            <i></i>
+                          </span>
+                          <span data-i18n="depth_quick">快速</span>
+                          <small>
+                            71
+                            <span data-i18n="per_side">次 / 端</span>
+                          </small>
+                          <b></b>
+                        </span>
+                      </label>
+                      <label>
+                        <input type="radio" name="depthPick" value="standard" checked />
+                        <span class="depth-choice">
+                          <span class="ticks t2" aria-hidden="true">
+                            <i></i>
+                            <i></i>
+                            <i></i>
+                          </span>
+                          <span data-i18n="depth_standard">标准</span>
+                          <small>
+                            203
+                            <span data-i18n="per_side">次 / 端</span>
+                          </small>
+                          <b></b>
+                        </span>
+                      </label>
+                      <label>
+                        <input type="radio" name="depthPick" value="deep" />
+                        <span class="depth-choice">
+                          <span class="ticks t3" aria-hidden="true">
+                            <i></i>
+                            <i></i>
+                            <i></i>
+                          </span>
+                          <span data-i18n="depth_deep">深度</span>
+                          <small>
+                            504
+                            <span data-i18n="per_side">次 / 端</span>
+                          </small>
+                          <b></b>
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                  <div class="limit" hidden>
+                    <label for="parallel" data-i18n="concurrency">并发任务数</label>
+                    <select id="parallel">
+                      <option>1</option>
+                      <option selected>2</option>
+                      <option>3</option>
+                      <option>4</option>
+                    </select>
+                  </div>
+                  <div class="estimate">
+                    <div>
+                      <span data-i18n="tasks">检测任务</span>
+                      <strong id="targetCount">1</strong>
+                    </div>
+                    <div>
+                      <span data-i18n="calls">预计首轮探针</span>
+                      <strong id="probeCount">406</strong>
+                    </div>
+                  </div>
+                  <p id="costHint" class="tip"></p>
+                  <button id="verifySubmitBtn" type="submit" class="btn btn-primary btn-lg">
+                    <svg class="ico" aria-hidden="true"><use href="#ic-scan" /></svg>
+                    <span id="submitLabel">开始核验</span>
+                  </button>
+                  <div id="verifyError" class="alert alert-error hidden" role="alert"></div>
                 </div>
-                <button id="verifySubmitBtn" type="submit" class="btn btn-primary btn-lg">
-                  <span data-i18n="btn_start_verify">开始鉴定</span>
-                </button>
-              </div>
-            </form>
-
-            <!-- Live Speedtest-Style Forensic Gauge Scanner -->
-            <div id="verifyProgress" class="scanner-card hidden">
-              <div class="scanner-subtitle" id="verifyScannerSub">准备双端预检...</div>
-              <div class="gauge-wrap">
-                <svg class="gauge-svg" viewBox="0 0 240 165" aria-hidden="true">
-                  <defs>
-                    <linearGradient id="gaugeGradVerify" x1="0%" y1="100%" x2="100%" y2="0%">
-                      <stop offset="0%" stop-color="#6366f1" />
-                      <stop offset="55%" stop-color="#06b6d4" />
-                      <stop offset="100%" stop-color="#10b981" />
-                    </linearGradient>
-                  </defs>
-                  <circle class="gauge-radar" cx="120" cy="112" r="88" />
-                  <path class="gauge-track" d="M 42 150 A 86 86 0 1 1 198 150" />
-                  <path id="verifyGaugeArc" class="gauge-arc" d="M 42 150 A 86 86 0 1 1 198 150" />
-                  <g id="verifyGaugeDot" class="gauge-needle" transform="rotate(-124 120 112)">
-                    <circle cx="120" cy="26" r="6" fill="#e2e8f0" stroke="#10b981" stroke-width="2.5" />
-                  </g>
-                </svg>
-                <div class="gauge-center">
-                  <div id="verifyProgressPct" class="gauge-pct">0%</div>
-                  <div id="verifyElapsed" class="gauge-elapsed">00:00.0</div>
-                  <div id="verifyProbeCount" class="gauge-sub">0 / 0</div>
+                <div class="tryout">
+                  <div class="print-art" aria-hidden="true"></div>
+                  <h2 data-i18n="try_title">先看一份示例</h2>
+                  <p data-i18n="try_desc">使用模拟数据，无需 API Key</p>
+                  <button type="button" class="btn try-btn" data-open="demoDialog">
+                    <svg class="ico" aria-hidden="true"><use href="#ic-play" /></svg>
+                    <span data-i18n="try_btn">模拟演示</span>
+                  </button>
                 </div>
-              </div>
-              <div id="verifyProgressText" class="scanner-msg">准备探针...</div>
-              <div id="verifyStages" class="stage-pills">
-                <span class="stage-pill" data-stage="preflight">预检</span>
-                <span class="stage-pill" data-stage="tokenizer">分词器</span>
-                <span class="stage-pill" data-stage="stylometry">风格</span>
-                <span class="stage-pill" data-stage="hard_probes">高难度</span>
-                <span class="stage-pill" data-stage="single_token">短答分布</span>
-              </div>
-              <div class="progress-track" style="margin-top:12px">
-                <div id="verifyProgressBar" class="progress-fill" style="width: 0%"></div>
+              </aside>
+            </fieldset>
+          </form>
+          <div id="verifyProgress" class="scanner-card hidden">
+            <div class="scanner-subtitle" id="verifyScannerSub">准备双端预检...</div>
+            <div class="gauge-wrap">
+              <svg class="gauge-svg" viewBox="0 0 240 165" aria-hidden="true">
+                <defs>
+                  <linearGradient id="gaugeGradVerify" x1="0%" y1="100%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="#6366f1" />
+                    <stop offset="55%" stop-color="#06b6d4" />
+                    <stop offset="100%" stop-color="#10b981" />
+                  </linearGradient>
+                </defs>
+                <circle class="gauge-radar" cx="120" cy="112" r="88" />
+                <path class="gauge-track" d="M 42 150 A 86 86 0 1 1 198 150" />
+                <path id="verifyGaugeArc" class="gauge-arc" d="M 42 150 A 86 86 0 1 1 198 150" />
+                <g id="verifyGaugeDot" class="gauge-needle" transform="rotate(-124 120 112)">
+                  <circle cx="120" cy="26" r="6" fill="#e2e8f0" stroke="#10b981" stroke-width="2.5" />
+                </g>
+              </svg>
+              <div class="gauge-center">
+                <div id="verifyProgressPct" class="gauge-pct">0%</div>
+                <div id="verifyElapsed" class="gauge-elapsed">00:00.0</div>
+                <div id="verifyProbeCount" class="gauge-sub">0 / 0</div>
               </div>
             </div>
-            <div id="verifyError" class="alert alert-error hidden"></div>
+            <div id="verifyProgressText" class="scanner-msg">准备探针...</div>
+            <div id="verifyStages" class="stage-pills">
+              <span class="stage-pill" data-stage="preflight">预检</span>
+              <span class="stage-pill" data-stage="tokenizer">分词器</span>
+              <span class="stage-pill" data-stage="stylometry">风格</span>
+              <span class="stage-pill" data-stage="hard_probes">高难度</span>
+              <span class="stage-pill" data-stage="single_token">短答分布</span>
+            </div>
+            <div class="progress-track" style="margin-top: 12px">
+              <div id="verifyProgressBar" class="progress-fill" style="width: 0%"></div>
+            </div>
           </div>
 
-          <!-- Info Sidebar -->
-          <div class="card info-card">
+          <section id="comparison" class="card comparison" hidden>
+            <div class="section-head">
+              <h2>
+                <svg class="ico" aria-hidden="true"><use href="#ic-chart" /></svg>
+                <span data-i18n="comparison">结果对比</span>
+                <small id="batchCount" role="status"></small>
+              </h2>
+              <button type="button" class="quiet-btn" id="exportSummary">
+                <svg class="ico" aria-hidden="true"><use href="#ic-dl" /></svg>
+                <span data-i18n="export_summary">导出汇总</span>
+              </button>
+            </div>
+            <div id="compareTable" class="table-wrap"></div>
+            <p id="connectionWarning" role="status" class="tip" hidden></p>
+          </section>
+          <div id="reportContainer" class="report-container hidden"></div>
+          <dialog id="guideDialog">
+            <button type="button" data-close aria-label="关闭">
+              <svg class="ico" aria-hidden="true"><use href="#ic-close" /></svg>
+            </button>
             <h2 class="card-title" data-i18n="why_title">为什么问“你是谁”没用？</h2>
-            <p class="info-text" data-i18n="why_p1">系统提示词可以改写自我介绍，中转站也能修改响应字段。比较独立基准可以发现异常，但无法证明每次请求的底层身份。</p>
+            <p class="info-text" data-i18n="why_p1">
+              系统提示词可以改写自我介绍，中转站也能修改响应字段。比较独立基准可以发现异常，但无法证明每次请求的底层身份。
+            </p>
             <div class="method-list">
               <div class="method-item">
                 <span class="method-num">1</span>
@@ -258,15 +572,30 @@
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-
-        <!-- Result Panel -->
-        <div id="reportContainer" class="report-container hidden"></div>
-      </section>
-
-      <!-- ==================== TAB 2: ENROLL ==================== -->
+          </dialog>
+          <dialog id="demoDialog">
+            <button type="button" data-close aria-label="关闭">
+              <svg class="ico" aria-hidden="true"><use href="#ic-close" /></svg>
+            </button>
+            <h2 data-i18n="demo_title">模拟演示</h2>
+            <p class="tip" data-i18n="demo_desc">模拟数据，不调用外部模型。</p>
+            <button class="btn btn-primary" id="demoCompare" type="button">
+              <svg class="ico" aria-hidden="true"><use href="#ic-chart" /></svg>
+              <span data-i18n="demo_compare">对比四组模拟结果</span>
+            </button>
+            <div class="demo-buttons">
+              <button class="btn btn-demo" data-demo="gpt_as_deepseek" data-i18n="demo_gpt_ds">DeepSeek 冒充 GPT</button>
+              <button class="btn btn-demo" data-demo="claude_as_kimi" data-i18n="demo_claude_kimi">Kimi 冒充 Claude</button>
+              <button class="btn btn-demo" data-demo="partial_spoof_25pct" data-i18n="demo_partial">
+                模拟 25% 混合路由
+              </button>
+              <button class="btn btn-demo btn-demo-ok" data-demo="genuine_gpt" data-i18n="demo_genuine">模拟同一模型</button>
+            </div>
+          </dialog>
+        </section>
+        <!-- ==================== TAB 2: ENROLL ==================== -->
       <section id="tab-enroll" class="tab-panel">
+        <h1 class="page-title" data-i18n="tab_enroll"></h1>
         <div class="card">
           <h2 class="card-title" data-i18n="plan_title">批量采集试算</h2>
           <p class="card-hint" data-i18n="plan_hint">只在本机计算，不用密钥，不会启动采集。按优先顺序添加型号。单价可留空，统一使用同一币种。</p>
@@ -310,7 +639,7 @@
             <p id="batchStatus" role="status" aria-live="polite"></p>
             <progress id="batchProgress" max="1" value="0" aria-label="Batch progress"></progress>
             <div id="batchModels" class="table-wrap"></div>
-            <p class="card-hint" data-i18n="batch_limit">所有重试都计入请求上限。金额按试算规则控制，实际账单可能更高。暂停会等待当前型号完成，关闭网页不会暂停。修改型号、顺序、币种或单价将创建新批次。</p>
+            <p class="card-hint" data-i18n="batch_limit">所有重试都计入请求上限。金额按试算规则控制，实际账单可能更高。暂停会等待当前型号完成，关闭网页不会暂停。修改型号、接口模式、顺序、币种或单价将创建新批次。</p>
             <div class="field-row">
               <button type="button" class="btn btn-primary" id="batchStart" data-i18n="batch_start" disabled>开始或继续采集（会产生费用）</button>
               <button type="button" class="btn btn-secondary" id="batchPause" data-i18n="batch_pause" disabled>当前型号完成后暂停</button>
@@ -328,10 +657,22 @@
         <div class="card">
           <h2 class="card-title" data-i18n="enroll_action_title">一键采集官方基准指纹</h2>
           <form id="enrollForm" class="form-stack">
+            <div class="field" id="enrollKeyField" hidden>
+              <label for="eKey" data-i18n="temporary_key">本次采集的官方密钥（服务端已配置可留空）</label>
+              <input type="password" id="eKey" autocomplete="off" spellcheck="false" />
+            </div>
             <div class="field-row">
               <div class="field">
                 <label for="ePreset" data-i18n="lbl_provider">官方厂商</label>
                 <select id="ePreset"></select>
+              </div>
+              <div class="field" id="eApiModeField">
+                <label for="eApiMode" data-i18n="openai_api">OpenAI 接口</label>
+                <select id="eApiMode">
+                  <option value="auto" data-i18n="auto_api">自动（优先 Responses）</option>
+                  <option value="responses">Responses</option>
+                  <option value="chat_completions">Chat Completions</option>
+                </select>
               </div>
               <div class="field">
                 <label for="eDepth" data-i18n="lbl_depth">采集深度</label>
@@ -367,6 +708,18 @@
 
       <!-- ==================== TAB 3: REGISTRY & IDENTIFY ==================== -->
       <section id="tab-registry" class="tab-panel">
+        <h1 class="page-title" data-i18n="tab_registry"></h1>
+        <section id="libraryPanel" class="card" aria-live="polite" hidden>
+          <div class="card-header-row">
+            <div><h2 class="card-title" id="libraryTitle"></h2><p class="card-hint" id="libraryNote"></p></div>
+            <button type="button" class="btn btn-primary" data-library="update">检查更新</button>
+          </div>
+          <div class="field-row align-end">
+            <button type="button" class="btn btn-secondary btn-sm" id="libraryAuto"></button>
+            <button type="button" class="btn btn-ghost btn-sm" data-library="rollback">回退上一版</button>
+            <span class="tip" id="libraryMessage" role="status"></span>
+          </div>
+        </section>
         <div class="card">
           <div class="card-header-row">
             <div>
@@ -397,7 +750,9 @@
                 <div class="field field-sm">
                   <label for="iProvider" data-i18n="lbl_protocol">接口协议</label>
                   <select id="iProvider">
-                    <option value="openai_compat">OpenAI 兼容</option>
+                    <option value="openai_compat" data-i18n="openai_auto">OpenAI 兼容（自动）</option>
+                    <option value="responses">OpenAI Responses</option>
+                    <option value="chat_completions">OpenAI Chat Completions</option>
                     <option value="anthropic">Claude 原生</option>
                     <option value="gemini">Gemini 原生</option>
                   </select>
@@ -469,6 +824,7 @@
       </section>
       <!-- ==================== TAB 4: HISTORY ==================== -->
       <section id="tab-history" class="tab-panel">
+        <h1 class="page-title" data-i18n="tab_history"></h1>
         <div class="card">
           <div class="card-header-row">
             <div>
@@ -483,9 +839,10 @@
 
           <div class="filter-bar">
             <button class="filter-pill active" data-hfilter="all" type="button">全部</button>
-            <button class="filter-pill" data-hfilter="VERIFIED_GENUINE" type="button">✅ 未见明显差异</button>
-            <button class="filter-pill" data-hfilter="SUSPICIOUS_MODIFIED" type="button">⚠️ 疑似修改</button>
-            <button class="filter-pill" data-hfilter="FAKE_SPOOFED" type="button">🚨 疑似换模</button>
+            <button class="filter-pill" data-hfilter="VERIFIED_GENUINE" type="button">未见明显差异</button>
+            <button class="filter-pill" data-hfilter="SUSPICIOUS_MODIFIED" type="button">疑似修改</button>
+            <button class="filter-pill" data-hfilter="FAKE_SPOOFED" type="button">疑似换模</button>
+            <button class="filter-pill" data-hfilter="INCONCLUSIVE" type="button" data-i18n="uncertain">证据不足</button>
             <label class="toggle-demo-chk">
               <input id="hideDemoHistory" type="checkbox" />
               <span>隐藏模拟演示</span>
@@ -513,5 +870,6 @@
   </div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/workbench.js"></script>
 </body>
 </html>

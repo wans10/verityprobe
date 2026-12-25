@@ -39,6 +39,40 @@ def similarity_text(report: VerificationReport) -> str:
     return f"不适用（{reasons[status]}）"
 
 
+def sibling_evidence(report: VerificationReport) -> str:
+    check = report.reference_info.get("sibling_check")
+    if report.mode != "registry" or not isinstance(check, dict):
+        return ""
+    claim, other = check.get("claim"), check.get("other")
+    if not claim or not other:
+        return ""
+    notes = {
+        "claim": f"短答更接近声明型号 {claim}。渠道设置也可能造成差异，已有告警仍需复核。",
+        "other": f"短答更接近同族的 {other}，建议核对两款的版本和采样配置后复测。",
+        "both": "两个方向都有偏移，无法据此区分渠道变化与混合路由。",
+        "unclear": "没有稳定的单一方向，暂时无法区分两款型号。",
+        "settings": "请求协议、采样或推理设置不可比，暂不判断偏移方向。",
+        "tokenizer": "共同分词计数不足或不一致，暂不判断偏移方向。",
+        "unstable": "本轮数据不足或不稳定，暂不判断偏移方向。",
+        "low_information": "有区分力的题目不足，暂不判断偏移方向。",
+        "repeated": "样本重复或近似重复，无法确认相互独立。",
+        "incomplete": "需要完整的标准档短答，每道题各 10 次有效回答。",
+    }
+    reason = check.get("reason")
+    if reason not in notes:
+        return ""
+    text = f"{claim} 与 {other}。{notes[reason]}"
+    if check.get("available"):
+        text += (
+            f" 短答距离（JSD 越小越接近）分别为 {check['claim_jsd']:.4f} 和 {check['other_jsd']:.4f}。"
+            f"朝声明型号的单侧 p = {check['toward_claim_p']:.4g}，"
+            f"朝另一型号的单侧 p = {check['toward_other_p']:.4g}，"
+            f"各方向阈值 {check['threshold']:.4g}。"
+            "仅比较这两份统计，不能确认身份或排除少量分流。"
+        )
+    return text
+
+
 def short_answer_evidence(report: VerificationReport) -> str:
     """Report coverage even if no usable pair remains for a permutation test."""
     layer = next((layer for layer in report.layers if layer.name == "single_token"), None)
@@ -110,8 +144,15 @@ def report_to_markdown(report: VerificationReport) -> str:
 
     if ref_id := report.reference_info.get("model_id"):
         lines.extend([f"对照模型 `{ref_id}`", ""])
+    if version := report.reference_info.get("library_version"):
+        lines.extend([f"签名参考库 / Signed library v{version}", ""])
     if report.identification and report.mode != "identify":
         lines.extend([f"> {report.identification.summary_zh}", f"> {report.identification.summary_en}", ""])
+
+    if report.reference_info.get("matched_settings"):
+        lines.extend(["已按签名基准设置请求参数 / Applied signed request settings", ""])
+    if sibling := sibling_evidence(report):
+        lines.extend(["## 同族型号复核", "", sibling, ""])
 
     if evidence := short_answer_evidence(report):
         lines.extend(["## 短答分布检验", "", evidence, ""])

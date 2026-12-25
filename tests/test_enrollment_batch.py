@@ -41,8 +41,8 @@ class Service:
             return httpx.Response(200, json={"data": [], "models": []})
         if self.mode == "retry" and len(self.seen) == 1:
             return httpx.Response(429, headers={"retry-after": "0.01"})
-        if self.mode == "fallback" and req.url.path.endswith("/chat/completions"):
-            return httpx.Response(404, json={"error": {"message": "Use /v1/responses endpoint"}})
+        if self.mode == "fallback" and req.url.path.endswith("/responses"):
+            return httpx.Response(404, json={"error": {"message": "Use /v1/chat/completions"}})
         data = json.loads(req.content)
         if "input" in data:
             prompt = data["input"]

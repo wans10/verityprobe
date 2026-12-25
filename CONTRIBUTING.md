@@ -33,3 +33,13 @@ uv sync --extra dev
 uv run ruff check src tests benchmarks
 uv run pytest -q
 ```
+
+## Signed reference releases
+
+Ordinary public exports and the signed channel have different formats. A local export may include normalized answers. Never put it into the distribution branch. Obtain permission for each release and review the coded, direct-provider-only projection for disclosure. Check the IDs and dates, compare with the private source in an isolated job, and exclude raw outputs, API details, proxy data and archives.
+
+Before signing, require every standard task to have exactly one outcome. At least three behavior tasks and two hard tasks must have complete replies. Count complete wrong answers and exclude truncated replies, service messages, errors and empty outputs. Include style features, valid protocol and output settings, and at least ten positive tokenizer deltas. Validation runs before private key access and again on installation. The compatibility exception applies only to the exact bytes of the published first release. Never copy its incomplete Opus record into another release.
+
+The maintainer signs the reviewed projection offline with `uv run python scripts/sign_library.py --input reviewed.json --version N --output library-v1.json`. Use a new, strictly increasing integer for `N`. Keep the Ed25519 key outside the checkout, CI, images and backups of the project. Back it up separately with access controls. The initialize option is for a new trust root only. Key rotation requires a reviewed client release.
+
+Verify the signed bytes in an isolated client and recheck coverage and abstentions before publication. The `fingerprints` branch contains only the signed snapshot and release notes. The filename indicates the format. The signed payload carries the release number. Update the bundled copy and matching tests for the next client build. A correction to a published version needs a higher number. Client rollback is local.

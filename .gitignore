@@ -18,3 +18,11 @@ build/
 
 # Public export staging area. Review contents before copying selected files.
 /public-review/
+
+# Local self-hosting settings and credentials
+compose.override.yaml
+compose.override.yml
+/secrets/
+web-password
+signing.key
+library.sqlite3*

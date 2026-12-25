@@ -15,7 +15,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev
       - name: Lint
-        run: uv run ruff check src tests benchmarks
+        run: uv run ruff check src tests benchmarks scripts
       - name: Audit public fingerprint submissions
         run: uv run verityprobe audit-public fingerprints/official --json
       - name: Run tests
@@ -32,10 +32,15 @@ jobs:
           from pathlib import Path
 
           required = {
+              "verityprobe/task_coverage.py",
+              "verityprobe/data/library-v1.json",
+              "verityprobe/data/release-1.json",
               "verityprobe/web/static/app.js",
               "verityprobe/web/static/favicon.svg",
               "verityprobe/web/static/index.html",
               "verityprobe/web/static/styles.css",
+              "verityprobe/web/static/workbench.css",
+              "verityprobe/web/static/workbench.js",
           }
           official = {
               "verityprobe/" + p.as_posix(): p.read_bytes()
@@ -47,7 +52,21 @@ jobs:
                   assert len(names) == len(set(names)), f"Duplicate entries in {whl}"
                   bundled = {n: zf.read(n) for n in names if n.startswith("verityprobe/fingerprints/")}
                   assert bundled == official, "Packaged reference files differ from reviewed data"
+                  for library in ("verityprobe/data/library-v1.json", "verityprobe/data/release-1.json"):
+                      assert zf.read(library) == (Path("src") / library).read_bytes()
                   missing = required - set(names)
                   assert not missing, f"Missing static assets in {whl}: {missing}"
           print("Wheel verification passed for direct and sdist builds.")
           PY
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify authenticated private Compose deployment and persistence
+        run: python3 scripts/smoke_compose.py
