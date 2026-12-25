@@ -15,7 +15,7 @@ from benchmarks.sibling_direction import evaluate, split
 from verityprobe import cli, engine
 from verityprobe.coded import answer_code
 from verityprobe.history import HistoryStore
-from verityprobe.library import BUNDLED, decode_release
+from verityprobe.library import BUNDLED, LEGACY_BUNDLE, decode_release
 from verityprobe.models import EndpointConfig, SingleTokenDistribution
 from verityprobe.report import report_to_json, report_to_markdown, sibling_evidence
 from verityprobe.sibling import (
@@ -164,7 +164,7 @@ def test_unusable_evidence_cannot_produce_a_direction(condition, reason):
     elif condition == "duplicate_id":
         b.model_id = a.model_id.upper()
     elif condition == "mixed_release":
-        next(iter(b.single_token.values()))._release_version = 2
+        next(iter(b.single_token.values()))._release_version = 1
     elif condition == "quick":
         q.depth = "quick"
     elif condition == "missing":
@@ -205,7 +205,7 @@ def test_unusable_evidence_cannot_produce_a_direction(condition, reason):
 def test_openai_controls_and_offline_splits():
     import random
 
-    a, b = decode_release(BUNDLED.read_bytes()).profiles[:2]
+    a, b = decode_release(LEGACY_BUNDLE.read_bytes()).profiles[:2]
     q = a.model_copy(update={"single_token": panel(7)})
     assert sibling_check(q, a, [a, b], unstable=False)["reason"] == "settings"
     assert evaluate(a, b, 2, 37) == {"excluded": "settings"}

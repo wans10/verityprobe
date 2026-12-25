@@ -30,6 +30,7 @@ from verityprobe.task_coverage import task_coverage
 
 PUBLIC_KEY = bytes.fromhex("eae83445f4485371406a828c58b90b234772d827e92fc4827433e3f5a62024bd")
 BUNDLED = Path(__file__).parent / "data" / "library-v1.json"
+LEGACY_BUNDLE = BUNDLED.with_name("release-1.json")
 MAX_SIZE = 2 * 1024 * 1024
 # Only the already published bytes may contain a screening-only reference.
 LEGACY_DIGEST = "26d1bb8141d4f0d5d4c2c3206650a827b6c9bb0c2a346bd4e1919ee46def896c"

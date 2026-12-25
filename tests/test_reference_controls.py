@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from verityprobe import cli
 from verityprobe.engine import VerityProbeEngine
-from verityprobe.library import BUNDLED, decode_release
+from verityprobe.library import BUNDLED, LEGACY_BUNDLE, decode_release
 from verityprobe.models import EndpointConfig, FingerprintProfile
 from verityprobe.probes.single_token import PROBE_BY_ID
 from verityprobe.providers import (
@@ -180,7 +180,8 @@ async def test_standard_collection_never_calls_an_official_host(index):
 
 
 async def test_same_alias_concurrent_bindings_are_isolated():
-    a, b = profiles()[:2]
+    a, b = decode_release(LEGACY_BUNDLE.read_bytes()).profiles[:2]
+    assert a.sampling_settings != b.sampling_settings
     ep = endpoint(a, True)
     client = UnifiedLLMClient()
 

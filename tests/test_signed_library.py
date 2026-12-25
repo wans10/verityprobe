@@ -33,10 +33,6 @@ def fake(tmp_path, monkeypatch):
     def release(version, change=None):
         body = json.loads(BUNDLED.read_bytes())["payload"]
         body["version"] = version
-        # Synthetic replacement for the intentionally grandfathered, incomplete v1 Opus row.
-        for p in body["profiles"]:
-            if p["model"] == "claude-opus-5-6":
-                p["checks"] = dict.fromkeys(p["checks"], "unknown")
         if change:
             change(body)
         return canonical({"payload": body, "signature": key.sign(canonical(body)).hex()})
@@ -276,7 +272,7 @@ async def test_real_registry_route_needs_only_target_key(monkeypatch, tmp_path):
     monkeypatch.setattr(engine, "collect_fingerprint", sample)
     r = await engine.verify_against_registry(ep)
     assert r.reference_info["profile_id"] == base.profile_id and r.similarity_status == "measured"
-    assert r.reference_info["library_version"] == 1
+    assert r.reference_info["library_version"] == decode_release(BUNDLED.read_bytes()).version
     assert r.layers[0].details["n_permutations"] == 9999
     assert rank_candidate_models(base, refs)[1][0].model_id == base.model_id
     assert compare_single_token_profiles(base.single_token, base.single_token)["permutation_p"] == 1

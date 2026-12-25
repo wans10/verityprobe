@@ -662,7 +662,7 @@ const workbench = (() => {
       return;
     if (
       panel.dataset.pinned === "true" &&
-      ["enable", "update"].includes(action) &&
+      ["enable", "update", "unpin"].includes(action) &&
       !confirm(
         t(
           "继续将结束回退并切换到最新可用版本。是否继续？",
@@ -703,11 +703,13 @@ const workbench = (() => {
         ? t("暂停自动更新", "Pause updates")
         : t("恢复自动更新", "Resume updates");
       auto.hidden = data.offline;
-      const update = panel.querySelector('[data-library="update"]');
+      const update = panel.querySelector('[data-library="update"], [data-library="unpin"]');
       update.textContent = data.pinned
         ? t("更新到最新版", "Update to latest")
         : t("检查更新", "Check for updates");
-      update.hidden = data.offline;
+      update.dataset.library = data.offline ? "unpin" : "update";
+      if (data.offline) update.textContent = t("恢复本机最新版", "Use latest local release");
+      update.hidden = data.offline && !data.pinned;
       const back = panel.querySelector('[data-library="rollback"]');
       back.hidden = !data.previous;
       back.textContent = data.previous ? t("回退至 v", "Roll back to v") + data.previous : "";

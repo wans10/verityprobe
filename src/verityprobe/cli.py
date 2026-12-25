@@ -210,7 +210,7 @@ def web(
 
 @app.command("library")
 def manage_library(
-    action: str = typer.Argument("status", help="status / update / rollback / enable / disable"),
+    action: str = typer.Argument("status", help="status / update / rollback / unpin / enable / disable"),
 ) -> None:
     """管理发行版指纹。只有 update 会联网读取固定地址。"""
     from verityprobe.library import LibraryError

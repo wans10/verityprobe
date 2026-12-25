@@ -15,6 +15,7 @@ from verityprobe.engine import VerityProbeEngine, _compare_layers
 from verityprobe.enrollment_plan import PlanItem, _usage
 from verityprobe.library import (
     BUNDLED,
+    LEGACY_BUNDLE,
     LibraryError,
     canonical,
     decode_release,
@@ -35,7 +36,7 @@ from verityprobe.updates import LibraryStore
 
 def opus():
     return next(
-        p for p in decode_release(BUNDLED.read_bytes()).profiles if p.model_id == "claude-opus-5-6"
+        p for p in decode_release(LEGACY_BUNDLE.read_bytes()).profiles if p.model_id == "claude-opus-5-6"
     )
 
 
@@ -64,7 +65,7 @@ def test_v1_legacy_is_explicitly_limited_and_impossible_to_clear():
 def test_invalid_candidate_blocked_before_signing_and_after_verification(
     tmp_path, monkeypatch, condition
 ):
-    original = json.loads(BUNDLED.read_bytes())["payload"]
+    original = json.loads(LEGACY_BUNDLE.read_bytes())["payload"]
     key = Ed25519PrivateKey.generate()
     monkeypatch.setattr(library, "PUBLIC_KEY", key.public_key().public_bytes_raw())
     body = json.loads(canonical(original))
@@ -216,7 +217,7 @@ def test_less_information_cannot_promote_a_signed_id(kind):
 
     refs = list(decode_release(BUNDLED.read_bytes()).profiles)
     # Synthetic compatibility fixture only. No actual ID accuracy claim.
-    refs[0].sampling_settings = refs[1].sampling_settings.copy()
+    assert refs[0].sampling_settings == refs[1].sampling_settings
     query = refs[0].model_copy(deep=True)
     assert assess_identification(rank_candidate_models(query, refs)[1]).model_id == query.model_id
     if kind == "settings":
@@ -260,7 +261,7 @@ def test_insufficient_candidate_never_reads_signing_key(tmp_path, monkeypatch):
 
     from scripts import sign_library
 
-    body = json.loads(BUNDLED.read_bytes())["payload"]
+    body = json.loads(LEGACY_BUNDLE.read_bytes())["payload"]
     src = tmp_path / "synthetic.json"
     src.write_text(json.dumps({k: body[k] for k in ("pack", "profiles")}))
     out = tmp_path / "release.json"
@@ -277,7 +278,7 @@ def test_insufficient_candidate_never_reads_signing_key(tmp_path, monkeypatch):
 
 def test_screening_reference_preserves_independent_drift_alert():
     ref = opus()
-    query = next(p for p in decode_release(BUNDLED.read_bytes()).profiles if "haiku" in p.model_id)
+    query = next(p for p in decode_release(LEGACY_BUNDLE.read_bytes()).profiles if "haiku" in p.model_id)
     st, tok, sty, hard, tail = _compare_layers(query, ref, [ref], registry=True)
     assert sty["insufficient_tasks"]
     verdict = fuse_verification_verdict(st, tok, sty, query.protocol_dna, hard, tail)[0]

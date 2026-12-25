@@ -329,7 +329,7 @@ async def library_status() -> dict:
 
 
 @app.post("/api/library/{action}")
-async def library_action(action: Literal["update", "enable", "disable", "rollback"]) -> dict:
+async def library_action(action: Literal["update", "enable", "disable", "rollback", "unpin"]) -> dict:
     store = LibraryStore()
     try:
         return await store.check() if action == "update" else await asyncio.to_thread(store.action, action)

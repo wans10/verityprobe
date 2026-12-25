@@ -9,7 +9,7 @@ import random
 from collections import Counter
 
 from verityprobe.coded import CodedRow
-from verityprobe.library import BUNDLED, decode_release
+from verityprobe.library import LEGACY_BUNDLE, decode_release
 from verityprobe.routing import routing_test
 from verityprobe.sibling import STANDARD, paired_evidence
 from verityprobe.stats import _distribution_status, compare_single_token_profiles
@@ -80,7 +80,7 @@ def main():
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("Use a positive number of repeats")
-    raw = BUNDLED.read_bytes()
+    raw = LEGACY_BUNDLE.read_bytes()
     if hashlib.sha256(raw).hexdigest() != V1:
         parser.error("Expected the original signed v1 data")
     refs = decode_release(raw).profiles

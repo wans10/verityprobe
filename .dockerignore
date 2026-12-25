@@ -10,6 +10,7 @@
 !src/verityprobe/**/
 !src/verityprobe/**/*.py
 !src/verityprobe/data/library-v1.json
+!src/verityprobe/data/release-1.json
 !src/verityprobe/web/static/*.html
 !src/verityprobe/web/static/*.css
 !src/verityprobe/web/static/*.js

@@ -12,7 +12,14 @@ from pathlib import Path
 import httpx
 
 from verityprobe.config import DEFAULT_HOME
-from verityprobe.library import BUNDLED, MAX_SIZE, LibraryError, Release, decode_release
+from verityprobe.library import (
+    BUNDLED,
+    LEGACY_BUNDLE,
+    MAX_SIZE,
+    LibraryError,
+    Release,
+    decode_release,
+)
 
 ORIGIN = "https://raw.githubusercontent.com/wans10/verityprobe/fingerprints/library-v1.json"
 INTERVAL = 86400
@@ -64,6 +71,15 @@ class LibraryStore:
         built = decode_release(self.bundled.read_bytes())
         available = {built.version: built}
         selected, enabled, checked, error = None, 1, 0, ""
+        # A previous client may have pinned release 1. Its built-in bytes were
+        # never stored in SQLite. Honor that choice across an application upgrade.
+        if self.bundled == BUNDLED and built.version > 1:
+            try:
+                previous_bundle = decode_release(LEGACY_BUNDLE.read_bytes())
+                if previous_bundle.version == 1:
+                    available[1] = previous_bundle
+            except (OSError, LibraryError):
+                error = "corrupt_cache"
         high = built.version
         if db is not None:
             settings = db.execute(
@@ -71,13 +87,13 @@ class LibraryStore:
             ).fetchone()
             if not settings:
                 raise LibraryError("invalid_store")
-            selected, enabled, checked, error = settings
+            selected, enabled, checked, last_error = settings
             if (
                 enabled not in (0, 1)
                 or (selected is not None and (type(selected) is not int or selected < 1 or enabled))
                 or type(checked) is not int
                 or checked < 0
-                or error
+                or last_error
                 not in {
                     "",
                     "invalid_size",
@@ -91,6 +107,7 @@ class LibraryStore:
                 }
             ):
                 raise LibraryError("invalid_store")
+            error = error or last_error
             for version, raw in db.execute(
                 "SELECT version,raw FROM versions ORDER BY version DESC LIMIT 3"
             ):
@@ -146,6 +163,9 @@ class LibraryStore:
                 if info["previous"] is None:
                     raise LibraryError("no_previous")
                 db.execute("UPDATE settings SET selected=?, auto=0 WHERE id=1", (info["previous"],))
+            elif op == "unpin":
+                # Keep the user's automatic update preference. No network request.
+                db.execute("UPDATE settings SET selected=NULL WHERE id=1")
             elif op in ("enable", "disable"):
                 db.execute("UPDATE settings SET auto=? WHERE id=1", (int(op == "enable"),))
                 if op == "enable":

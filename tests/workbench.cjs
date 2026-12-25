@@ -36,7 +36,8 @@ let jobs = new Map(),
   yes = true;
 async function visit(browser, width = 1440, server = false) {
   const p = await browser.newPage({ viewport: { width, height: 970 }, serviceWorkers: "block" });
-  const library = { version: 1, count: 6, released: "2026-12-24", automatic: true, offline: false };
+  const library = { version: 1, count: 6, released: "2026-12-24", automatic: !server, offline: server };
+  if (server) Object.assign(library, { version: 2, previous: 1 });
   p.setDefaultTimeout(10000);
   p.on("pageerror", (e) => {
     errors.push(e.message);
@@ -65,8 +66,8 @@ async function visit(browser, width = 1440, server = false) {
       assert.equal(req.method(), "POST");
       assert.deepEqual(req.postDataJSON(), {});
       const op = path.split("/").at(-1);
-      assert.ok(["update", "enable", "disable", "rollback"].includes(op));
-      if (op === "update" || op === "enable")
+      assert.ok(["update", "enable", "disable", "rollback", "unpin"].includes(op));
+      if (op === "update" || op === "enable" || op === "unpin")
         Object.assign(library, { version: 2, previous: 1, pinned: false });
       if (op === "rollback") Object.assign(library, { version: 1, previous: null, pinned: true });
       if (op !== "update") library.automatic = op === "enable";
@@ -187,6 +188,14 @@ async function visit(browser, width = 1440, server = false) {
     const remote = await visit(browser, 390, true);
     await remote.waitForSelector("body.server-mode");
     assert.match(await remote.innerText(".page-head p"), /relay.example/);
+    await remote.click('[data-tab="registry"]');
+    await remote.click('[data-library="rollback"]');
+    await remote.waitForSelector('[data-library="unpin"]:enabled');
+    assert.match(await remote.innerText("#libraryTitle"), /v1/);
+    await remote.click('[data-library="unpin"]');
+    await remote.waitForSelector('#libraryPanel[data-pinned="false"]');
+    assert.match(await remote.innerText("#libraryTitle"), /v2/);
+    assert.ok(await remote.isHidden("#libraryAuto"));
     await remote.click('[data-tab="enroll"]');
     assert.equal(await remote.locator("[data-save-key]").count(), 0);
     await remote.fill("#eKey", "temp-example");

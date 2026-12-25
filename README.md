@@ -20,7 +20,7 @@ A relay can rewrite self-descriptions, model IDs and usage fields. VerityProbe r
 
 Select **Local registry** or **Server registry** in the verification workspace. Enter the target URL, protocol and model ID. If the target has an alias, enter a reference ID below. A standard check plans 203 probes plus preflight, negotiation and retries. Target calls may incur charges. Live A/B also requires direct provider credentials.
 
-| Direct source in release 1 | Reference IDs |
+| Direct source in release 2 | Reference IDs |
 |---|---|
 | OpenAI | `gpt-6-luna`, `gpt-6.3-astra` |
 | Anthropic | `claude-haiku-5-5`, `claude-opus-5-6` |
@@ -28,7 +28,7 @@ Select **Local registry** or **Server registry** in the verification workspace. 
 
 The client bundles a [signed snapshot](https://github.com/wans10/verityprobe/tree/fingerprints). Maintainers sampled 18 prompts ten times per model. The signature authenticates the maintainer's data. Providers do not certify these results. The snapshot excludes reply text, keys, proxy samples and private archives. Common answers may be guessed from the per-prompt codes. Personal profiles remain separate. For the same family and ID, references with known task shortfalls take lower priority. Prompt coverage, usable counts and recency break ties. Reports identify the release when used for verification.
 
-**In release 1, Opus 5.6 supports drift screening only.** Its 180 valid short answers come with only 2 complete behavior replies out of 6. The client preserves alerts and returns an inconclusive result when no difference is detected. Use a qualified reference or live A/B for further checks. With native Claude Messages, each Opus 5.6 behavior task now allows up to 1,024 output tokens, up from 220. Actual usage may increase.
+**VerityProbe 0.2.0 includes signed library release 2.** The new Opus 5.6 reference has 6 complete behavior replies out of 6. The previous release had 2 and remains available for drift screening after rollback. With native Claude Messages, each Opus 5.6 behavior task now allows up to 1,024 output tokens, up from 220. Actual usage may increase.
 
 Standard and deep enrollment requires an inventory of outcomes and at least 3 complete behavior replies and 2 complete hard replies. Incorrect answers still provide evidence. Truncation, service notices, failed requests and empty replies are excluded. The client skips aggregate writing style when the two sides completed different tasks. A perfect score on the remaining layers cannot prove identity.
 
@@ -39,7 +39,7 @@ uv run verityprobe library status
 uv run verityprobe verify --base-url https://relay.example/v1 --model gpt-6-luna --api-mode responses --depth standard
 ```
 
-Replace the URL and supply the target key via `VERITYPROBE_RELAY_KEY`. Other library commands are `update`, `disable`, `enable` and `rollback`. Only `update` downloads data. The updater leaves code, personal profiles and history untouched.
+Replace the URL and supply the target key via `VERITYPROBE_RELAY_KEY`. Other library commands are `update`, `disable`, `enable`, `rollback` and `unpin`. Only `update` downloads data. Use `unpin` to restore the newest local version while keeping automatic updates paused. The updater leaves code, personal profiles and history untouched.
 
 A first-place ranking measures relative similarity. When a rival family's decoding settings prevent comparison, a compatible leader can receive an auxiliary family hint only after tokenizer, leave-one-prompt-out and settings-masked checks. Formal attribution remains unknown. Channel differences, system prompts and caching can also shift responses.
 
@@ -49,14 +49,14 @@ For a standard registry check, select **Use signed request settings** or add `--
 
 This option uses signed references only. It matches reasoning effort, temperature handling, and a 256-token output limit for short answers and tokenizer probes. **Token usage can increase.** A batch validates all IDs and protocols before scheduling work and shares one snapshot. Failed preflight stops the check without switching protocols or dropping reasoning settings. Target URL, credentials and requested model name stay unchanged. The client cannot enforce upstream behavior or reconstruct historical long-task budgets.
 
-Release 1 sampled Luna and Astra with different reasoning settings. Matching each reference individually preserves that difference, so the pair remains ineligible for a direct sibling comparison.
+Release 2 uses Responses with low reasoning effort for both Luna and Astra. For a same-family comparison, enable signed settings and select the native protocol. The two OpenAI references in release 1 used different reasoning settings.
 
 ### Comparing two models in the same family
 
 Select a **standard** registry check with an exact reference ID. When one signed sibling from the same release is available, the report compares both models using the same 180 short answers. It adds no calls and keeps the original verdict and identity decision.
 
 - A preference for the declared ID can coexist with an alert or partial routing. Check version, channel and system prompts. A preference for the other ID warrants an independent retest. Two directional shifts or an unclear result leave the comparison unresolved.
-- The diagnostic requires complete panels, matching protocol and decoding settings, at least ten common matching token deltas, stable data and checks for duplicate evidence. Haiku and Opus, and Hydrogen and Carbon, can be compared in release 1. Luna and Astra use different reasoning settings. Individual exact-ID checks remain available.
+- Release 2 supports Luna and Astra, Haiku and Opus, and Hydrogen and Carbon. The diagnostic requires complete short-answer panels, matching protocol and decoding settings, at least ten common matching token deltas, and stability and duplicate checks.
 
 Expand the report for the statistics. JSON reports include `reference_info.sibling_check` and batch exports include `sibling_check`. This compares the two references only. See the [split experiments and limitations](benchmarks/sibling_direction.md).
 
