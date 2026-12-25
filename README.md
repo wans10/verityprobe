@@ -2,6 +2,8 @@
 
 Compare an LLM relay with a direct provider endpoint, then look for candidate families and versions in an enrolled reference library.
 
+**[Live demo · 在线预览](https://wans10.github.io/verityprobe/)** · Try batch verification with simulated data. No API key required.
+
 [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
 
 We thank [LLM Hub](https://www.llmhub.com.cn/) for providing access to language models.
