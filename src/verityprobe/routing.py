@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 
+from verityprobe.coded import align_rows, vocabulary
 from verityprobe.config import infer_family_from_model_name
 from verityprobe.models import (
     PROBE_PACK_VERSION,
@@ -292,6 +293,7 @@ def routing_test(
     n_permutations: int = 999,
     seed: int = 216,
     exploratory: bool = False,
+    registry: bool = False,
     pilot_reference: Answers | None = None,
     supplemental: bool = False,
     history: Answers | None = None,
@@ -336,6 +338,8 @@ def routing_test(
             history = None
     if n_permutations < 1:
         raise ValueError("n_permutations must be positive")
+    reference = align_rows(reference, target)
+    target = align_rows(target, reference)
     shared = [
         pid
         for pid in sorted(target.keys() & reference.keys())
@@ -374,7 +378,9 @@ def routing_test(
     used = 0
     for pid in shared:
         t, r = target[pid].counts, reference[pid].counts
-        keys = sorted(k for k in t.keys() | r.keys() if t.get(k, 0) + r.get(k, 0) > 0)
+        tokens = (k for k in t.keys() | r.keys() if t.get(k, 0) + r.get(k, 0) > 0)
+        # Live pilot/retest ordering predates distributed data. Preserve its budget decisions.
+        keys = vocabulary(pid, tokens) if registry else sorted(tokens)
         if len(keys) < 2:
             continue
         observed = np.array([t.get(k, 0) for k in keys])
@@ -542,7 +548,7 @@ def pooled_history_check(
 
     # A cached or overconcentrated prior can make both live endpoints
     # appear unusually diverse. Check this direction on the controls alone.
-    control = routing_test(direct, prior, supplemental=True)
+    control = routing_test(direct, prior, supplemental=True, registry=True)
     control_p = control.get("supplement", {}).get("permutation_p")
     result["control_rare_p"] = control_p
     if control_p is not None and not result["drift_limit"] <= control_p <= 1:
@@ -567,6 +573,7 @@ def pooled_history_check(
         supplemental=True,
         seed=seed,
         n_permutations=4999,
+        registry=True,
     )
     if "supplement" not in trial:
         return {**result, "reason": "insufficient_variation"}

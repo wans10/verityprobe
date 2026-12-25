@@ -1,6 +1,7 @@
 const state = {
   lang: "zh",
   presets: [],
+  server: false,
   profiles: [],
   probeQuality: null,
   history: [],
@@ -17,11 +18,11 @@ const I18N = {
   zh: {
     subtitle: "黑盒 LLM API 核验 · 家族识别 · 模型 ID 比对",
     privacy_pill: "🔒 本地运行 · 官方密钥仅用于直连",
-    tab_verify: "真伪鉴定",
-    tab_enroll: "官Key指纹采集",
-    tab_registry: "指纹库与溯源识别",
-    tab_history: "结果历史记录",
-    hist_title: "结果历史记录",
+    tab_verify: "模型核验",
+    tab_enroll: "指纹采集",
+    tab_registry: "指纹库",
+    tab_history: "检测历史",
+    hist_title: "检测历史",
     hist_desc: "报告保存在本机，可回看与导出。分享前请检查地址与诊断信息。",
     demo_title: "✨ 还没有填 Key？一键试跑模拟演示",
     demo_desc: "四组模拟数据，仅演示流程，不计入参考库。",
@@ -36,11 +37,11 @@ const I18N = {
     lbl_protocol: "接口协议",
     openai_auto: "OpenAI 兼容（自动）", openai_api: "OpenAI 接口", auto_api: "自动（优先 Responses）",
     lbl_claimed_model: "中转站模型名",
-    mode_ab_title: "官方实时 A/B 对照（推荐）",
-    mode_ab_desc: "对两端发送同一批问题。两端均会产生调用费用。",
-    mode_reg_title: "本地指纹库比对",
-    mode_reg_desc: "只调用中转站，对比已采集的同 ID 基准。",
-    lbl_off_provider: "官方对照厂商",
+    mode_ab_title: "官方实时对照",
+    mode_ab_desc: "同时调用待测与官方接口",
+    mode_reg_title: "本地指纹库",
+    mode_reg_desc: "使用已采集的同型号指纹",
+    lbl_off_provider: "官方厂商",
     lbl_off_model: "对照模型 ID（可选）",
     lbl_off_key: "官方 API Key（若已保存可留空）",
     lbl_depth: "检测深度",
@@ -83,7 +84,7 @@ const I18N = {
     plan_add: "＋ 添加型号", plan_requests: "请求预算（可选）", plan_budget: "金额预算（可选）",
     plan_currency: "币种（不换算汇率）", plan_preview: "只试算，不采集", plan_download: "下载计划 JSON",
     plan_note: "请求数包含每个型号各一次预检和列表查询。费用按输入每个 UTF-8 字节一个 Token、输出用满初始额度试算，不含封装、协商、额外推理和重试。实际费用可能更高，试算不会限制真实扣费。",
-    enroll_title: "官Key安全托管与官方指纹采集",
+    enroll_title: "官方密钥管理",
     enroll_desc: "主动保存的密钥存于本机 ~/.verityprobe/keys.json（权限 0600，明文）。采集时仅向对应厂商发送。",
     enroll_action_title: "一键采集官方基准指纹",
     lbl_provider: "官方厂商",
@@ -98,11 +99,11 @@ const I18N = {
   en: {
     subtitle: "LLM API verification · Family and model comparison",
     privacy_pill: "🔒 Local processing · Direct provider authentication",
-    tab_verify: "Verify Relay",
-    tab_enroll: "Official Key & Enroll",
-    tab_registry: "Registry & Identify",
-    tab_history: "Results History",
-    hist_title: "Results History",
+    tab_verify: "Verify",
+    tab_enroll: "Enrollment",
+    tab_registry: "Registry",
+    tab_history: "History",
+    hist_title: "History",
     hist_desc: "Reports stay in local history. Review URLs and diagnostics before sharing.",
     demo_title: "✨ No API key handy? Run an instant demo",
     demo_desc: "Four synthetic scenarios. Demo profiles stay outside the registry.",
@@ -117,10 +118,10 @@ const I18N = {
     lbl_protocol: "Protocol",
     openai_auto: "OpenAI compatible (auto)", openai_api: "OpenAI API", auto_api: "Auto (Responses first)",
     lbl_claimed_model: "Relay model name",
-    mode_ab_title: "Live reference A/B (recommended)",
-    mode_ab_desc: "Send the same probes to both endpoints. Both may incur charges.",
-    mode_reg_title: "Local Registry Verification",
-    mode_reg_desc: "Call the relay only and compare against an enrolled ID.",
+    mode_ab_title: "Live comparison",
+    mode_ab_desc: "Test against the official API.",
+    mode_reg_title: "Local registry",
+    mode_reg_desc: "Compare to an enrolled ID.",
     lbl_off_provider: "Official Provider",
     lbl_off_model: "Reference ID (optional)",
     lbl_off_key: "Official API Key (Optional if saved)",
@@ -206,6 +207,7 @@ function applyLang() {
 function switchTab(tabName) {
   document.querySelectorAll(".tab-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tabName);
+    b.setAttribute?.("aria-pressed", String(b.dataset.tab === tabName));
   });
   document.querySelectorAll(".tab-panel").forEach((p) => {
     p.classList.toggle("active", p.id === `tab-${tabName}`);
@@ -252,10 +254,15 @@ function renderProviderDropdowns() {
   eSel.value = prevE;
   syncOfficialModes();
   renderPlanRows();
+  if (typeof workbench !== "undefined") workbench.presets();
 }
 
 function renderProviderCards() {
   const wrap = document.getElementById("providerCards");
+  if (state.server) {
+    wrap.replaceChildren();
+    return;
+  }
   wrap.innerHTML = state.presets
     .map((p) => {
       const title = state.lang === "zh" ? p.label_zh : p.label_en;
@@ -309,6 +316,40 @@ function renderProviderCards() {
 async function loadPresets() {
   const res = await fetch("/api/presets");
   const data = await res.json();
+  state.server = data.server === true;
+  if (state.server) {
+    const allowed = (data.relay_hosts || []).join(", ");
+    const zh = {
+      temporary_key: "本次采集的官方密钥（服务器已配置可留空）",
+      enroll_title: "服务器密钥设置",
+      enroll_desc: "网页不能保存密钥。单次采集可在下方输入，批量采集需由管理员在服务器配置密钥。",
+      hist_desc: "报告保存在当前服务器，导出前请检查接口地址与诊断信息。",
+      mode_reg_title: "服务器指纹库",
+      reg_title: "服务器与官方指纹库",
+      batch_hint: "确认后使用服务器配置的官方密钥。请保留计划文件以便查看进度。",
+      intro: "单用户服务器 · 密钥将发送至本服务器处理。" +
+        (allowed ? " 可用中转域名为 " + allowed : " 当前仅允许预设官方接口，请配置 VERITYPROBE_RELAY_HOSTS 添加中转域名。")
+    };
+    const en = {
+      temporary_key: "Official key for this enrollment (optional if configured)",
+      enroll_title: "Server credentials",
+      enroll_desc: "Key storage in the UI is disabled. Use a one-time key below. Batch enrollment needs server credentials.",
+      hist_desc: "Reports stay on this server. Review URLs and diagnostics before sharing.",
+      mode_reg_title: "Server registry",
+      reg_title: "Server and official fingerprints",
+      batch_hint: "Batch enrollment uses server credentials. Retain the plan to check progress.",
+      intro: "Single-user server · Keys are sent to this server. " +
+        (allowed ? "Approved relay hosts include " + allowed : "Only official presets enabled. Set VERITYPROBE_RELAY_HOSTS to add relays.")
+    };
+    Object.assign(I18N.zh,zh);
+    Object.assign(I18N.en,en);
+    document.getElementById("enrollKeyField").hidden = false;
+    document.getElementById("ePreset").addEventListener("change", () => {
+      document.getElementById("eKey").value = "";
+    });
+    document.body.classList.add("server-mode");
+    applyLang();
+  }
   state.presets = data.providers || [];
   renderProviderDropdowns();
   renderProviderCards();
@@ -396,7 +437,10 @@ function healthText(data) {
   const count = data.planned ? ` · ${data.valid}/${data.planned}` : "";
   const date = data.age_days == null ? (zh ? " · 日期待核对" : " · Check date") :
     data.review_due ? (zh ? ` · 已过 ${data.age_days} 天，建议复核` : ` · Review after ${data.age_days} days`) : "";
-  return (zh ? data.zh : data.en) + count + date;
+  const tasks = data.tasks;
+  const coverage = tasks ? ` · ${zh ? "行为题" : "Behavior"} ${tasks.behavior_completed}/${tasks.behavior_total} · ${zh ? "难题" : "Hard"} ${tasks.hard_completed}/${tasks.hard_total}` : "";
+  const limited = tasks?.limited ? (zh ? " · 仅可筛查差异" : " · Screening only") : "";
+  return (zh ? data.zh : data.en) + count + coverage + limited + date;
 }
 
 function driftText(drift) {
@@ -480,6 +524,7 @@ async function loadProfiles() {
   const res = await fetch("/api/profiles");
   const data = await res.json();
   state.profiles = data.profiles || [];
+  if (typeof workbench !== "undefined") workbench.refresh();
   renderContrastProfiles();
   state.probeQuality = data.probe_quality || null;
   renderProbeQuality();
@@ -489,8 +534,8 @@ async function loadProfiles() {
   if (!state.profiles.length) {
     wrap.innerHTML = `<div class="alert" style="background:rgba(148,163,184,0.08);border:1px solid var(--border);color:var(--text-muted)">
       ${state.lang === "zh"
-        ? "暂无真实官方基准指纹。请先在“官Key指纹采集”页录入 Claude / OpenAI / Gemini / Grok 等官方模型指纹。"
-        : "No enrolled official fingerprints yet. Use the Official Key & Enroll tab to collect baselines."}
+        ? "暂无真实官方基准指纹。请先在“指纹采集”页录入 Claude / OpenAI / Gemini / Grok 等官方模型指纹。"
+        : "No enrolled official fingerprints yet. Use the Enrollment tab to collect baselines."}
     </div>`;
     return;
   }
@@ -502,7 +547,7 @@ async function loadProfiles() {
           <th>家族</th>
           <th>深度</th>
           <th>探针数</th>
-          <th>${state.lang === "zh" ? "短答质量" : "Short answers"}</th>
+          <th>${state.lang === "zh" ? "基准覆盖" : "Reference coverage"}</th>
           <th>Tokenizer</th>
           <th>来源</th>
           <th>操作</th>
@@ -517,11 +562,11 @@ async function loadProfiles() {
             <td>${escapeHtml(p.family)}</td>
             <td>${escapeHtml(p.depth)}</td>
             <td>${escapeHtml(p.probe_count)}</td>
-            <td><span class="status-chip ${p.health?.usable && !p.health.review_due ? "chip-pass" : "chip-warn"}">${escapeHtml(healthText(p.health))}</span></td>
+            <td><span class="status-chip ${p.health?.usable && !p.health.review_due && !p.health.tasks?.limited ? "chip-pass" : "chip-warn"}">${escapeHtml(healthText(p.health))}</span></td>
             <td>${p.has_tokenizer ? "✓" : "—"}</td>
-            <td><span class="status-chip chip-pass">${escapeHtml(p.source)}</span></td>
+            <td><span class="status-chip chip-pass">${p.distributed ? (state.lang === "zh" ? "签名参考" : "Signed reference") : escapeHtml(p.source)}</span></td>
             <td style="display:flex;gap:6px;">
-              <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/profiles/${encodeURIComponent(p.profile_id)}/download">${state.lang==="zh"?"完整 JSON":"Full JSON"}</a>
+              <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/profiles/${encodeURIComponent(p.profile_id)}/download">${p.distributed ? (state.lang==="zh"?"编码统计":"Coded counts") : (state.lang==="zh"?"完整 JSON":"Full JSON")}</a>
               ${p.source==="user" ? `<button type="button" class="btn btn-secondary btn-sm" data-public-export="${escapeHtml(p.profile_id)}">${state.lang==="zh"?"导出公开版":"Public export"}</button>` : ""}
               ${p.source === "user" ? `<button class="btn btn-secondary btn-sm" data-versions="${escapeHtml(p.profile_id)}">${state.lang==="zh"?"版本":"Versions"}</button>` : ""}
               ${p.source === "user" ? `<button class="btn btn-danger btn-sm" data-del-profile="${escapeHtml(p.profile_id)}">删除</button>` : ""}
@@ -573,7 +618,7 @@ async function loadProfiles() {
 function verdictText(verdict) {
   const map = {
     VERIFIED_GENUINE: { zh: "✅ 未检出明显差异", en: "✅ No substantial difference detected" },
-    SUSPICIOUS_MODIFIED: { zh: "⚠️ 存在差异，建议复测", en: "⚠️ SUSPICIOUS / MODIFIED" },
+    SUSPICIOUS_MODIFIED: { zh: "⚠️ 存在差异，建议复测", en: "⚠️ Differences detected. Retest." },
     FAKE_SPOOFED: { zh: "🚨 明显偏离基准，疑似换模", en: "🚨 Suspected substitution" },
     INCONCLUSIVE: { zh: "❓ 证据不足", en: "❓ INCONCLUSIVE" },
   };
@@ -592,6 +637,42 @@ function hasMeasuredSimilarity(item) {
 
 function similarityLabel(item) {
   return hasMeasuredSimilarity(item) ? (item.composite_similarity * 100).toFixed(1) + "%" : "—";
+}
+
+function siblingPanel(report, compact = false) {
+  const check = report.reference_info?.sibling_check;
+  if (report.mode !== "registry" || !check?.claim || !check?.other) return "";
+  const zh = state.lang === "zh";
+  const {claim, other, reason} = check;
+  const notes = {
+    claim: [`短答更接近声明型号 ${claim}`, `Short answers favor the declared ${claim}`],
+    other: [`短答更接近同族的 ${other}`, `Short answers favor the sibling ${other}`],
+    both: ["两个方向都有偏移，暂不能指向单一型号", "Both directions show a shift. No single preference."],
+    unclear: ["两款型号暂难区分", "No stable preference"],
+    settings: ["协议、采样或推理设置不可比", "Protocol or decoding settings differ"],
+    tokenizer: ["共同分词计数不足或不一致", "Token counts are missing or disagree"],
+    unstable: ["本轮数据不足或不稳定", "Insufficient or unstable evidence"],
+    low_information: ["有区分力的题目不足", "Too few informative prompts"],
+    repeated: ["样本重复或近似重复", "Duplicate or near-duplicate samples"],
+    incomplete: ["需要完整的标准档短答", "Complete standard samples required"],
+  };
+  if (!Object.hasOwn(notes,reason)) return "";
+  const label = escapeHtml(notes[reason][zh ? 0 : 1]);
+  if (compact) return `<small class="sibling-brief">${label}</small>`;
+  const details = check.available ? `
+    <p class="card-hint">${zh
+      ? "渠道设置也可能造成差异。请保留原有告警，核对版本和采样配置后再复测。仅比较两款型号，不能确认身份或排除少量分流。"
+      : "Channel settings can shift responses. Keep existing alerts and recheck the versions and decoding settings. This comparison cannot establish identity or rule out partial routing."}</p>
+    <details><summary>${zh ? "查看双向检验" : "Show directional tests"}</summary>
+      <p>${zh ? "短答距离（JSD 越小越接近）" : "Short-answer distance (smaller JSD is closer)"}</p>
+      <p><code>${escapeHtml(claim)}</code> ${Number(check.claim_jsd).toFixed(4)} · <code>${escapeHtml(other)}</code> ${Number(check.other_jsd).toFixed(4)}</p>
+      <p>${zh ? "朝声明型号" : "Toward the claim"} p = ${Number(check.toward_claim_p).toPrecision(4)}
+      · ${zh ? "朝另一型号" : "Toward the sibling"} p = ${Number(check.toward_other_p).toPrecision(4)}
+      · ${zh ? "各方向阈值" : "Threshold per direction"} ${Number(check.threshold)}</p>
+    </details>` : "";
+  return `<section class="sibling-panel">
+    <div>${zh ? "同族型号复核" : "Sibling comparison"} · <code>${escapeHtml(claim)}</code> / <code>${escapeHtml(other)}</code></div>
+    <strong>${label}</strong>${details}</section>`;
 }
 
 function renderReport(report, containerId, jobId) {
@@ -914,6 +995,8 @@ function renderReport(report, containerId, jobId) {
         <div style="font-size:0.8rem;color:var(--text-muted);margin-top:8px;">
           ${zh ? "请求模型" : "Requested model"} <code>${escapeHtml(report.claimed_model)}</code>
           ${refId ? ` · ${zh ? "对照模型" : "Reference"} <code>${escapeHtml(refId)}</code>` : ""}
+          ${report.reference_info?.library_version ? ` · ${zh ? "签名参考库" : "Signed library"} v${escapeHtml(report.reference_info.library_version)}` : ""}
+          ${report.reference_info?.matched_settings ? ` · ${zh ? "已按签名基准设置请求" : "Signed request settings applied"}` : ""}
           · <code>${escapeHtml(report.target_base_url)}</code>
         </div>
         ${evidence}
@@ -925,6 +1008,7 @@ function renderReport(report, containerId, jobId) {
         </div>
       </div>
     </div>
+    ${siblingPanel(report)}
     ${diagHtml}
     ${redFlagsHtml}
     ${layersHtml}
@@ -1076,7 +1160,7 @@ function streamJob(jobId, prefix, onDone, subtitleText) {
 function verdictBadgeShort(verdict) {
   const m = {
     VERIFIED_GENUINE: { cls: "chip-pass", zh: "未见明显差异", en: "CONSISTENT" },
-    SUSPICIOUS_MODIFIED: { cls: "chip-warn", zh: "疑似修改", en: "SUSPICIOUS" },
+    SUSPICIOUS_MODIFIED: { cls: "chip-warn", zh: "有差异，需复测", en: "RECHECK" },
     FAKE_SPOOFED: { cls: "chip-fail", zh: "疑似换模", en: "POSSIBLE SUBSTITUTION" },
     INCONCLUSIVE: { cls: "chip-skipped", zh: "证据不足", en: "INCONCLUSIVE" },
   };
@@ -1137,7 +1221,7 @@ function renderHistoryChart(items) {
 
   const polyline =
     pts.length > 1
-      ? `<polyline fill="none" stroke="rgba(99,102,241,0.75)" stroke-width="2.2" points="${pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" />`
+      ? `<polyline fill="none" stroke="#098777" stroke-width="2.2" points="${pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" />`
       : "";
 
   const circles = pts
@@ -1655,10 +1739,14 @@ document.addEventListener("DOMContentLoaded", () => {
   depth.addEventListener("change", syncDepthOptions);
   syncDepthOptions();
 
+  const bench = typeof workbench !== "undefined" ? workbench : null;
+  bench?.setup();
+
   // Demo buttons
   document.querySelectorAll("[data-demo]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const scenario = btn.getAttribute("data-demo");
+      bench?.startSingle();
       const errBox = document.getElementById("verifyError");
       clearReportArea("reportContainer", "verifyError");
       btn.disabled = true;
@@ -1677,6 +1765,7 @@ document.addEventListener("DOMContentLoaded", () => {
         errBox.classList.remove("hidden");
       } finally {
         btn.disabled = false;
+        bench?.finishSingle();
       }
     });
   });
@@ -1686,10 +1775,24 @@ document.addEventListener("DOMContentLoaded", () => {
     e.preventDefault();
     const errBox = document.getElementById("verifyError");
     const btn = document.getElementById("verifySubmitBtn");
+    const mode = document.querySelector('input[name="vMode"]:checked').value;
+    const options = {
+      mode,
+      depth: document.getElementById("vDepth").value,
+      focused: mode === "live_ab" && !focused.disabled && focused.checked,
+      contrast_profile: mode === "live_ab" && !contrast.disabled && depth.value !== "quick" && contrast.value ? contrast.value : null,
+      check_bursts: mode === "live_ab" && !burst.disabled && burst.checked,
+      split_delay: mode === "live_ab" && !split.disabled ? Number(split.value) : 0,
+      pool_history: mode === "live_ab" && enrollment.checked && !pool.disabled && pool.checked,
+      use_enrollment: mode === "live_ab" && !enrollment.disabled && enrollment.checked,
+      adaptive: mode === "live_ab" && document.getElementById("vAdaptive").checked,
+      match_settings: mode === "registry" && depth.value === "standard" &&
+        !!document.getElementById("vMatchSettings")?.checked,
+    };
+    if (bench?.isBatch()) return bench.submit(options);
+    bench?.startSingle();
     clearReportArea("reportContainer", "verifyError");
     btn.disabled = true;
-
-    const mode = document.querySelector('input[name="vMode"]:checked').value;
     const targetUrl = document.getElementById("vBaseUrl").value;
     const targetModel = document.getElementById("vModel").value;
     const offPreset = document.getElementById("vOffPreset").value;
@@ -1702,29 +1805,22 @@ document.addEventListener("DOMContentLoaded", () => {
           target_api_key: document.getElementById("vApiKey").value,
           target_model: targetModel,
           ...targetProtocol(document.getElementById("vProvider").value),
-          mode,
           official_preset: offPreset,
           official_api_mode: mode === "live_ab" ? officialMode(offPreset, "vOffApiMode") : "auto",
-          official_api_key: document.getElementById("vOffKey").value,
+          official_api_key: mode === "live_ab" ? document.getElementById("vOffKey").value : "",
           official_model: document.getElementById("vOffModel").value,
-          depth: document.getElementById("vDepth").value,
-          focused: mode === "live_ab" && !focused.disabled && focused.checked,
-          contrast_profile: mode === "live_ab" && !contrast.disabled && depth.value !== "quick" && contrast.value ? contrast.value : null,
-          check_bursts: mode === "live_ab" && !burst.disabled && burst.checked,
-          split_delay: mode === "live_ab" && !split.disabled ? Number(split.value) : 0,
-          pool_history: mode === "live_ab" && enrollment.checked && !pool.disabled && pool.checked,
-          use_enrollment: mode === "live_ab" && !enrollment.disabled && enrollment.checked,
-          adaptive: mode === "live_ab" && document.getElementById("vAdaptive").checked,
+          ...options,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed to start job");
-      const subText = mode === "live_ab" ? `${targetModel} ⇄ 官方 ${offPreset}` : `${targetModel} ⇄ 本地指纹库`;
+      const subText = mode === "live_ab" ? `${targetModel} ⇄ 官方 ${offPreset}` : `${targetModel} ⇄ ${I18N[state.lang].mode_reg_title}`;
       streamJob(
         data.job_id,
         "verify",
         (err, result) => {
           btn.disabled = false;
+          bench?.finishSingle();
           if (err) {
             errBox.textContent = err;
             errBox.classList.remove("hidden");
@@ -1736,6 +1832,7 @@ document.addEventListener("DOMContentLoaded", () => {
       );
     } catch (err) {
       btn.disabled = false;
+      bench?.finishSingle();
       errBox.textContent = err.message;
       errBox.classList.remove("hidden");
     }
@@ -1750,7 +1847,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch("/api/provider-models", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ preset_id: presetId }),
+        body: JSON.stringify({ preset_id: presetId, api_key: state.server ? document.getElementById("eKey").value : "" }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Fetch failed");
@@ -1782,6 +1879,7 @@ document.addEventListener("DOMContentLoaded", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           preset_id: document.getElementById("ePreset").value,
+          api_key: state.server ? document.getElementById("eKey").value : "",
           api_mode: officialMode(document.getElementById("ePreset").value, "eApiMode"),
           model: document.getElementById("eModel").value,
           depth: document.getElementById("eDepth").value,
@@ -1789,6 +1887,7 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Enroll failed");
+      if (state.server) document.getElementById("eKey").value = "";
       streamJob(data.job_id, "enroll", (err, result) => {
         btn.disabled = false;
         if (err) {

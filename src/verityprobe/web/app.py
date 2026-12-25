@@ -5,17 +5,27 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import sqlite3
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from verityprobe import __version__
+from verityprobe.coded import coded
 from verityprobe.config import (
     PROVIDER_PRESETS,
     get_preset_status,
@@ -23,13 +33,17 @@ from verityprobe.config import (
     redact_secret_values,
     resolve_provider_key,
     save_keys,
+    server_enabled,
 )
+from verityprobe.egress import check_base_url, relay_hosts
 from verityprobe.engine import VerityProbeEngine
 from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
 from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.history import DEFAULT_HISTORY_FILE, HistoryStore
+from verityprobe.library import LibraryError
 from verityprobe.models import (
     EndpointConfig,
+    FingerprintProfile,
     ModelFamily,
     OpenAIAPIMode,
     ScanDepth,
@@ -37,16 +51,66 @@ from verityprobe.models import (
 )
 from verityprobe.probes.single_token import DEPTH_CONFIG
 from verityprobe.profile_health import profile_health
-from verityprobe.providers import UnifiedLLMClient
+from verityprobe.providers import ReferenceSettingsError, UnifiedLLMClient, reference_controls
 from verityprobe.public_registry import SubmissionError, prepare_public, public_bytes
 from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import report_to_json, report_to_markdown
 from verityprobe.schedule import MAX_SPLIT_DELAY
 from verityprobe.stats import probe_quality_report
+from verityprobe.updates import LibraryStore, periodic_updates
+from verityprobe.web.security import AccessGuard, server_password
 
+SERVER = server_enabled()
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-app = FastAPI(title="VerityProbe API", version=__version__)
+@contextlib.asynccontextmanager
+async def _lifespan(application: FastAPI):
+    task = None
+    if getattr(application.state, "check_updates", False):
+        task = asyncio.create_task(periodic_updates())
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(
+    lifespan=_lifespan,
+    title="VerityProbe API", version=__version__, openapi_url=None if SERVER else "/openapi.json"
+)
+if SERVER:
+    relay_hosts()
+    app.add_middleware(AccessGuard, password=server_password())
+
+
+@app.exception_handler(RequestValidationError)
+async def _invalid_input(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # Do not echo raw request data, including keys nested in invalid payloads.
+    return JSONResponse(status_code=422, content={"detail": "请求参数无效 / Invalid request"})
+
+
+def _check_target(base: str, provider: str) -> None:
+    if SERVER:
+        if provider == "mock":
+            raise HTTPException(400, "请从模拟演示入口运行示例")
+        try:
+            check_base_url(base.strip())
+        except ValueError as exc:
+            raise HTTPException(400, detail=str(exc)) from None
+
+
+def _check_capacity(count: int = 1) -> None:
+    if SERVER:
+        outstanding = sum(j["status"] in ("queued", "running") for j in _JOBS.values())
+        if outstanding + count > 20:
+            raise HTTPException(429, "服务器已有待执行任务，请稍后重试。")
+
+
+_SERVER_SLOTS = asyncio.Semaphore(4)
+
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -153,6 +217,14 @@ class VerifyJobRequest(BaseModel):
     split_delay: int = Field(default=0, strict=True, ge=0, le=MAX_SPLIT_DELAY)
     focused: bool = Field(default=False, strict=True)
     contrast_profile: str | None = Field(default=None, strict=True, min_length=1)
+    match_settings: bool = Field(default=False, strict=True)
+    _signed_snapshot: list[FingerprintProfile] | None = PrivateAttr(default=None)
+
+
+class VerifyBatchRequest(BaseModel):
+    layout: Literal["models", "endpoints"]
+    items: list[VerifyJobRequest] = Field(min_length=2, max_length=20)
+    concurrency: int = Field(default=2, strict=True, ge=1, le=4)
 
 
 class EnrollJobRequest(BaseModel):
@@ -201,6 +273,8 @@ async def health() -> dict[str, Any]:
 @app.get("/api/presets")
 async def presets() -> dict[str, Any]:
     return {
+        "server": SERVER,
+        "relay_hosts": sorted(relay_hosts()) if SERVER else [],
         "providers": get_preset_status(),
         "depths": [
             {"id": "quick", "label_zh": "快速初筛", "label_en": "Quick", "single_token_calls": DEPTH_CONFIG["quick"][0] * DEPTH_CONFIG["quick"][1]},
@@ -213,6 +287,8 @@ async def presets() -> dict[str, Any]:
 
 @app.post("/api/keys")
 async def update_keys(req: SaveKeysRequest) -> dict[str, Any]:
+    if SERVER:
+        raise HTTPException(403, "服务器模式不允许从网页写入 API Key")
     unknown = [k for k in req.keys if k not in PROVIDER_PRESETS]
     if unknown:
         raise HTTPException(
@@ -244,6 +320,25 @@ async def fetch_provider_models(req: ListProviderModelsRequest) -> dict[str, Any
     return {"models": sorted(models), "count": len(models)}
 
 
+@app.get("/api/library")
+async def library_status() -> dict:
+    try:
+        return await asyncio.to_thread(LibraryStore().status)
+    except (OSError, sqlite3.Error, LibraryError):
+        raise HTTPException(503, "指纹库不可用 / Library unavailable") from None
+
+
+@app.post("/api/library/{action}")
+async def library_action(action: Literal["update", "enable", "disable", "rollback"]) -> dict:
+    store = LibraryStore()
+    try:
+        return await store.check() if action == "update" else await asyncio.to_thread(store.action, action)
+    except LibraryError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "指纹库读写失败 / Library storage error") from None
+
+
 @app.get("/api/profiles")
 async def list_profiles() -> dict[str, Any]:
     profiles = _get_registry().list_profiles()
@@ -258,6 +353,7 @@ async def list_profiles() -> dict[str, Any]:
                 "display_name": p.display_name,
                 "depth": p.depth,
                 "source": p.source,
+                "distributed": coded(p),
                 "created_at": p.created_at,
                 "probe_count": len(p.single_token),
                 "has_tokenizer": p.tokenizer.available,
@@ -357,15 +453,38 @@ async def run_demo(req: DemoRequest) -> dict[str, Any]:
     return {"job_id": job_id, "report": report.model_dump()}
 
 
-@app.post("/api/jobs/verify")
-async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
+def _signed_profiles() -> list[FingerprintProfile]:
+    return [p for p in _get_registry().reference_profiles() if coded(p)]
+
+
+def _validate_verification(req: VerifyJobRequest, snapshot: list[FingerprintProfile] | None = None) -> None:
+    _check_target(req.target_base_url, req.target_provider)
     if req.target_api_mode != "auto" and req.target_provider != "openai_compat":
         raise HTTPException(status_code=400, detail="目标接口模式仅适用于 OpenAI 兼容协议")
     if not req.target_base_url.strip() or not req.target_model.strip():
         raise HTTPException(status_code=400, detail="请填写中转站地址和模型名称")
 
-    if req.official_api_mode != "auto" and (req.mode != "live_ab" or req.official_preset != "openai"):
+    if req.official_api_mode != "auto" and (
+        req.mode != "live_ab" or req.official_preset != "openai"
+    ):
         raise HTTPException(status_code=400, detail="官方接口模式仅适用于 OpenAI 实时对照")
+    if req.match_settings:
+        if req.depth != "standard" or req.mode != "registry" or req.target_provider == "mock":
+            raise HTTPException(400, "对齐签名参数仅适用于标准档指纹库核验。")
+        # Freeze a single version for every queued target, before starting any work.
+        profiles = _signed_profiles() if snapshot is None else snapshot
+        name = (req.official_model.strip() or req.target_model.strip()).casefold()
+        matches = [p for p in profiles if p.model_id.casefold() == name]
+        if len(matches) != 1:
+            raise HTTPException(400, "请输入签名库中的确切对照 ID。")
+        try:
+            reference_controls(EndpointConfig(
+                base_url=req.target_base_url.strip(), model=req.target_model.strip(),
+                provider=req.target_provider, api_mode=req.target_api_mode,
+            ), matches[0])
+        except ReferenceSettingsError as exc:
+            raise HTTPException(400, str(exc)) from None
+        req._signed_snapshot = profiles
     if req.focused and (req.mode != "live_ab" or req.depth != "standard"):
         raise HTTPException(status_code=400, detail="集中采样仅适用于标准档实时对照")
     if req.contrast_profile is not None and (
@@ -382,71 +501,208 @@ async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="历史指纹加权需要标准或深度实时对照")
     if req.adaptive and req.mode != "live_ab":
         raise HTTPException(status_code=400, detail="追加复测需要实时对照")
-    job_id, _ = _create_job("verify")
 
-    async def _worker() -> None:
-        try:
-            target_ep = EndpointConfig(
-                base_url=req.target_base_url.strip(),
-                api_key=req.target_api_key.strip(),
-                model=req.target_model.strip(),
-                provider=req.target_provider,  # type: ignore[arg-type]
-                api_mode=req.target_api_mode,
-            )
-            async with UnifiedLLMClient() as client:
-                engine = VerityProbeEngine(registry=_get_registry(), client=client)
-                if req.mode == "live_ab":
-                    preset = PROVIDER_PRESETS.get(req.official_preset)
-                    if not preset:
-                        raise ValueError(f"未知的官方提供商: {req.official_preset}")
-                    off_key = req.official_api_key.strip() or resolve_provider_key(req.official_preset)
-                    if not off_key:
-                        raise ValueError(f"请填写 {preset['label_zh']} 的官方 API Key，或先在“官Key指纹采集”页保存。")
-                    off_ep = EndpointConfig(
-                        base_url=preset["base_url"],
-                        api_key=off_key,
-                        model=req.official_model.strip() or req.target_model.strip(),
-                        provider=preset["provider"],
-                        api_mode=req.official_api_mode,
+
+async def _verify(job_id: str, req: VerifyJobRequest) -> None:
+    off_key = ""
+    try:
+        target_ep = EndpointConfig(
+            base_url=req.target_base_url.strip(),
+            api_key=req.target_api_key.strip(),
+            model=req.target_model.strip(),
+            provider=req.target_provider,  # type: ignore[arg-type]
+            api_mode=req.target_api_mode,
+        )
+        async with UnifiedLLMClient() as client:
+            engine = VerityProbeEngine(registry=_get_registry(), client=client)
+            if req.mode == "live_ab":
+                preset = PROVIDER_PRESETS.get(req.official_preset)
+                if not preset:
+                    raise ValueError(f"未知的官方提供商: {req.official_preset}")
+                off_key = req.official_api_key.strip() or resolve_provider_key(req.official_preset)
+                if not off_key:
+                    raise ValueError(
+                        f"请填写 {preset['label_zh']} 的官方 API Key，或先在“官Key指纹采集”页保存。"
                     )
-                    report = await engine.verify_live_ab(
-                        target_ep,
-                        off_ep,
-                        depth=req.depth,
-                        adaptive=req.adaptive,
-                        use_enrollment=req.use_enrollment,
-                        pool_history=req.pool_history,
-                        check_bursts=req.check_bursts,
-                        focused=req.focused,
-                        split_delay=req.split_delay,
-                        contrast_profile=req.contrast_profile,
-                        progress_cb=lambda evt: _push_progress(job_id, evt),
-                    )
-                else:
-                    report = await engine.verify_against_registry(
-                        target_ep,
-                        claimed_model=req.official_model.strip() or req.target_model.strip(),
-                        depth=req.depth,
-                        progress_cb=lambda evt: _push_progress(job_id, evt),
-                    )
-            with contextlib.suppress(Exception):
-                _get_history().add_report(report)
-            _finish_job(job_id, report.model_dump())
-        except Exception as exc:  # noqa: BLE001
-            _fail_job(
-                job_id,
-                redact_secret_values(
-                    str(exc),
-                    extra_secrets=(
-                        req.target_api_key.strip(),
-                        req.official_api_key.strip(),
-                        resolve_provider_key(req.official_preset) if req.mode == "live_ab" else "",
-                    ),
+                off_ep = EndpointConfig(
+                    base_url=preset["base_url"],
+                    api_key=off_key,
+                    model=req.official_model.strip() or req.target_model.strip(),
+                    provider=preset["provider"],
+                    api_mode=req.official_api_mode,
+                )
+                report = await engine.verify_live_ab(
+                    target_ep,
+                    off_ep,
+                    depth=req.depth,
+                    adaptive=req.adaptive,
+                    use_enrollment=req.use_enrollment,
+                    pool_history=req.pool_history,
+                    check_bursts=req.check_bursts,
+                    focused=req.focused,
+                    split_delay=req.split_delay,
+                    contrast_profile=req.contrast_profile,
+                    progress_cb=lambda evt: _push_progress(job_id, evt),
+                )
+            else:
+                options = (
+                    {"match_settings": True, "candidate_profiles": req._signed_snapshot}
+                    if req.match_settings else {}
+                )
+                report = await engine.verify_against_registry(
+                    target_ep, **options,
+                    claimed_model=req.official_model.strip() or req.target_model.strip(),
+                    depth=req.depth,
+                    progress_cb=lambda evt: _push_progress(job_id, evt),
+                )
+        with contextlib.suppress(Exception):
+            _get_history().add_report(report)
+        _finish_job(job_id, report.model_dump())
+    except Exception as exc:  # noqa: BLE001
+        _fail_job(
+            job_id,
+            redact_secret_values(
+                str(exc),
+                extra_secrets=(
+                    req.target_api_key.strip(),
+                    req.official_api_key.strip(),
+                    off_key,
                 ),
-            )
+            ),
+        )
 
-    asyncio.create_task(_worker())
-    return {"job_id": job_id}
+
+_VERIFY_TASKS: set[asyncio.Task] = set()
+
+
+def _schedule(
+    job_id: str, worker: Callable[[], Awaitable[None]], slots: asyncio.Semaphore | None = None,
+) -> None:
+    """Share server capacity between verification, identification and one-off enrollment."""
+    job = _JOBS[job_id]
+    if slots is not None or SERVER:
+        job["status"] = "queued"
+        job["progress"] = {"done": 0, "total": 100, "message": "等待执行"}
+
+    async def run() -> None:
+        async with contextlib.AsyncExitStack() as stack:
+            if slots is not None:
+                await stack.enter_async_context(slots)
+            if SERVER:
+                await stack.enter_async_context(_SERVER_SLOTS)
+            job["status"] = "running"
+            await worker()
+
+    task = asyncio.create_task(run())
+    _VERIFY_TASKS.add(task)
+    task.add_done_callback(_VERIFY_TASKS.discard)
+
+
+def _enqueue_verification(req: VerifyJobRequest, slots: asyncio.Semaphore | None = None) -> str:
+    job_id, _ = _create_job("verify")
+    _schedule(job_id, lambda: _verify(job_id, req), slots)
+    return job_id
+
+
+@app.post("/api/jobs/verify")
+async def start_verify_job(req: VerifyJobRequest) -> dict[str, Any]:
+    _validate_verification(req)
+    _check_capacity()
+    return {"job_id": _enqueue_verification(req)}
+
+
+def _batch_address(req: VerifyJobRequest) -> tuple[str, str, int | None, str]:
+    try:
+        url = urlsplit(req.target_base_url.strip())
+        allowed = ("mock",) if req.target_provider == "mock" else ("http", "https")
+        if (
+            url.scheme not in allowed
+            or not url.hostname
+            or url.username is not None
+            or url.query
+            or url.fragment
+            or any(c.isspace() for c in url.netloc)
+            or "\\" in url.netloc
+        ):
+            raise ValueError
+        port = url.port
+        if port is None:
+            port = {"http": 80, "https": 443}.get(url.scheme)
+        return url.scheme, url.hostname, port, url.path.rstrip("/")
+    except ValueError:
+        raise HTTPException(400, "请使用有效的接口地址，密钥应单独填写") from None
+
+
+def _prepare_batch(batch: VerifyBatchRequest) -> None:
+    """Validate the complete plan before scheduling any paid work."""
+    first = batch.items[0]
+    first_address = _batch_address(first)
+    seen = set()
+    common = (
+        "mode",
+        "depth",
+        "focused",
+        "adaptive",
+        "pool_history",
+        "use_enrollment",
+        "check_bursts",
+        "split_delay",
+        "contrast_profile",
+        "match_settings",
+    )
+    stored: dict[str, str] = {}
+    snapshot = _signed_profiles() if first.match_settings else None
+    for i, item in enumerate(batch.items, 1):
+        _validate_verification(item, snapshot)
+        address = _batch_address(item)
+        if any(getattr(item, k) != getattr(first, k) for k in common):
+            raise HTTPException(400, "同批任务请使用相同的核验方式、深度和采样选项")
+        if batch.layout == "models":
+            if (
+                address != first_address
+                or item.target_api_key.strip() != first.target_api_key.strip()
+            ):
+                raise HTTPException(400, "多模型模式需共用一个地址和密钥")
+            identity = item.target_model.strip()
+        else:
+            if (
+                item.target_model.strip() != first.target_model.strip()
+                or item.official_model.strip() != first.official_model.strip()
+                or item.official_preset != first.official_preset
+                or item.official_api_mode != first.official_api_mode
+                or item.official_api_key.strip() != first.official_api_key.strip()
+            ):
+                raise HTTPException(400, "多地址模式需使用同一模型和对照配置")
+            identity = address
+        if identity in seen:
+            raise HTTPException(400, f"第 {i} 项重复，请检查模型或地址")
+        seen.add(identity)
+        if item.mode == "live_ab":
+            preset = item.official_preset
+            if preset not in PROVIDER_PRESETS:
+                raise HTTPException(400, f"第 {i} 项的官方厂商无效")
+            if not item.official_api_key.strip():
+                if preset not in stored:
+                    stored[preset] = resolve_provider_key(preset)
+                if not stored[preset]:
+                    raise HTTPException(400, f"第 {i} 项缺少官方 API Key")
+    # Freeze saved credentials while items wait for a slot. Never store in _JOBS.
+    for item in batch.items:
+        if item.mode == "live_ab" and not item.official_api_key.strip():
+            item.official_api_key = stored[item.official_preset]
+
+
+@app.post("/api/jobs/verify-batch")
+async def start_verify_batch(request: Request) -> dict[str, Any]:
+    # A default validation error can echo the whole request, including credentials.
+    try:
+        batch = VerifyBatchRequest.model_validate(await request.json())
+    except (ValueError, TypeError):
+        raise HTTPException(422, "批量参数无效，请检查目标（2–20 项）与并发数（1–4）") from None
+    _prepare_batch(batch)
+    _check_capacity(len(batch.items))
+    slots = asyncio.Semaphore(batch.concurrency)
+    return {"job_ids": [_enqueue_verification(item, slots) for item in batch.items]}
 
 
 @app.post("/api/enrollment-plan")
@@ -513,6 +769,7 @@ async def start_enroll_job(req: EnrollJobRequest) -> dict[str, Any]:
     if not req.model.strip():
         raise HTTPException(status_code=400, detail="请填写要采集的官方模型 ID")
 
+    _check_capacity()
     job_id, _ = _create_job("enroll")
 
     async def _worker() -> None:
@@ -557,7 +814,7 @@ async def start_enroll_job(req: EnrollJobRequest) -> dict[str, Any]:
                 ),
             )
 
-    asyncio.create_task(_worker())
+    _schedule(job_id, _worker)
     return {"job_id": job_id}
 
 
@@ -570,6 +827,8 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
 
     if req.recheck_siblings and req.depth == "quick":
         raise HTTPException(status_code=400, detail="逐题复核仅适用于标准或深度溯源识别")
+    _check_target(req.target_base_url, req.target_provider)
+    _check_capacity()
     job_id, _ = _create_job("identify")
 
     async def _worker() -> None:
@@ -601,7 +860,7 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
                 ),
             )
 
-    asyncio.create_task(_worker())
+    _schedule(job_id, _worker)
     return {"job_id": job_id}
 
 

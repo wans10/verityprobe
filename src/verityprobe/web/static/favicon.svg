@@ -1,13 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#6366f1"/>
-      <stop offset="100%" stop-color="#10b981"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="16" fill="#0f172a"/>
-  <path d="M32 12a16 16 0 0 0-16 16c0 9-4 14-6 18h44c-2-4-6-9-6-18a16 16 0 0 0-16-16Z" fill="none" stroke="url(#g)" stroke-width="3.5" opacity="0.25"/>
-  <path d="M21 31c0-6 5-11 11-11s11 5 11 11c0 7-3 12-5 16" fill="none" stroke="url(#g)" stroke-width="3.5" stroke-linecap="round"/>
-  <path d="M26 31c0-3.3 2.7-6 6-6s6 2.7 6 6c0 6-2.5 11-4 15" fill="none" stroke="url(#g)" stroke-width="3.5" stroke-linecap="round"/>
-  <path d="M32 31c0 5-1.5 9-2.5 12" fill="none" stroke="#10b981" stroke-width="3.5" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+<rect width="40" height="40" rx="11" fill="#087f71"/>
+<g fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round">
+<path d="M7 17a13.5 13.5 0 0 1 26 0M7 22v2m26-2-.5 4M10 29q1.3-3 1.3-9a8.7 8.7 0 0 1 17.4 0q0 7-2.5 12M14 31q2-4 2-11a4 4 0 0 1 8 0q0 8-2.5 13m-3.5-3q2-4 2-10"/></g></svg>

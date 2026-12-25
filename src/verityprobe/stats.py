@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 
+from verityprobe.coded import CodedRow, align, align_rows, coded, valid_output_controls, vocabulary
 from verityprobe.config import FAMILY_LABELS
 from verityprobe.models import (
     PROBE_PACK_VERSION,
@@ -31,6 +32,7 @@ from verityprobe.probes.single_token import (
     normalize_single_token_answer,
 )
 from verityprobe.probes.tokenizer import TOKENIZER_LABELS
+from verityprobe.task_coverage import MIN_BEHAVIOR, MIN_HARD, completed_behavior, task_coverage
 
 
 def _to_probs(counts: dict[str, int], vocab: list[str], alpha: float) -> np.ndarray:
@@ -85,7 +87,7 @@ def compute_null_jsd_distribution(
     prep: list[tuple[dict[str, int], list[str], np.ndarray, int, int | None]] = []
     for pid in shared:
         rc = ref_counts[pid]
-        vocab = sorted(rc.keys())
+        vocab = vocabulary(pid, rc)
         probs = _to_probs(rc, vocab, alpha=0.05)
         k_tgt = int(target_trials_per_probe[pid])
         k_ref = int(ref_trials_per_probe[pid]) if ref_trials_per_probe and pid in ref_trials_per_probe else None
@@ -117,6 +119,8 @@ def _permuted_mean_jsd(
     n_permutations: int,
     seed: int,
     alpha: float,
+    *,
+    is_live_ab: bool = False,
 ) -> np.ndarray:
     """Draw label permutations within each prompt, keeping both sample sizes fixed.
 
@@ -134,7 +138,8 @@ def _permuted_mean_jsd(
         if min(n_left, n_right) <= 0:
             continue
         n_probes += 1
-        vocab = sorted(left.keys() | right.keys())
+        tokens = left.keys() | right.keys()
+        vocab = sorted(tokens) if is_live_ab else vocabulary(pid, tokens)
         if len(vocab) == 1:
             continue
         pooled = np.array([left.get(t, 0) + right.get(t, 0) for t in vocab], dtype=np.int64)
@@ -221,6 +226,8 @@ def compare_single_token_profiles(
     seed: int = 42,
 ) -> dict[str, Any]:
     """Compare single-token output distributions between target and reference."""
+    reference = align_rows(reference, target)
+    target = align_rows(target, reference)
     overlap_all = sorted(
         pid
         for pid in set(target) & set(reference)
@@ -287,8 +294,8 @@ def compare_single_token_profiles(
                 "label_zh": meta.label_zh if meta else pid,
                 "label_en": meta.label_en if meta else pid,
                 "jsd": round(jsd, 4),
-                "target_top": top_t,
-                "ref_top": top_r,
+                "target_top": "—" if isinstance(target[pid], CodedRow) else top_t,
+                "ref_top": "—" if isinstance(reference[pid], CodedRow) else top_r,
                 "target_trials": target_trials[pid],
                 "ref_trials": sum(rc.values()),
             }
@@ -298,7 +305,9 @@ def compare_single_token_profiles(
     mean_jsd = float(np.mean(jsds))
 
     target_counts_map = {pid: target[pid].counts for pid in shared_ids}
-    null = _permuted_mean_jsd(target_counts_map, ref_counts, n_permutations, seed, 0.01)
+    null = _permuted_mean_jsd(
+        target_counts_map, ref_counts, n_permutations, seed, 0.01, is_live_ab=is_live_ab
+    )
     null_mean, null_std, null_p95 = _null_summary(null)
     # Include the observed ordering and count ties, also for point-mass nulls.
     p_value = (1 + int(np.count_nonzero(null >= mean_jsd - 1e-12))) / (n_permutations + 1)
@@ -332,7 +341,7 @@ def compare_single_token_profiles(
         all(
             sum(
                 count for answer, count in side[pid].counts.items()
-                if normalize_single_token_answer(pid, answer)
+                if isinstance(side[pid], CodedRow) or normalize_single_token_answer(pid, answer)
             ) >= 3
             for side in (target, reference)
         )
@@ -343,7 +352,6 @@ def compare_single_token_profiles(
         and diverse and repeated_probes >= 3 and controls_ok
     )
     # Both live and registry comparisons account for sampling uncertainty on both sides.
-    _ = is_live_ab
 
     excess_jsd = mean_jsd - null_mean
     z_score = excess_jsd / max(null_std, 0.015)
@@ -462,14 +470,8 @@ def compare_stylometry_profiles(
     shared = sorted(set(target.features) & set(reference.features))
     # Aggregates computed over different tasks cannot be aligned from saved
     # snippets. Keep support for two legacy, vector-only profiles.
-    def completed_tasks(style: StylometryProfile) -> set[str]:
-        if style.sample_outputs:
-            return {pid for pid, text in style.sample_outputs.items() if text.strip()}
-        # Public profiles keep task outcomes but discard all sample excerpts.
-        return {pid for pid,status in style.checks.items() if status in ("pass","fail","unknown")}
-
-    target_ids = completed_tasks(target)
-    ref_ids = completed_tasks(reference)
+    target_ids = completed_behavior(target)
+    ref_ids = completed_behavior(reference)
     has_tasks = bool(target.sample_outputs or reference.sample_outputs or target.checks or reference.checks)
     shared_tasks = len(target_ids & ref_ids)
     # A previous fingerprint may have only a vector. Missing metadata alone
@@ -477,11 +479,11 @@ def compare_stylometry_profiles(
     missing = (target.checks.keys() - target_ids) | (reference.checks.keys() - ref_ids)
     observations = {
         "checks": behavior_rows(target, reference),
-        "insufficient_tasks": bool(missing) and shared_tasks < 3,
+        "insufficient_tasks": bool(missing) and shared_tasks < MIN_BEHAVIOR,
         "shared_tasks": shared_tasks,
         "same_tasks": target_ids == ref_ids,
     }
-    if not shared or (has_tasks and (target_ids != ref_ids or len(target_ids) < 3)):
+    if not shared or (has_tasks and (target_ids != ref_ids or len(target_ids) < MIN_BEHAVIOR)):
         return {
             **observations,
             "available": False,
@@ -528,11 +530,11 @@ def compare_hard_probe_profiles(
         "target_excluded": target.excluded,
         "ref_excluded": reference.excluded,
         "scoring_mismatch": target.scoring_version != reference.scoring_version,
-        "insufficient_tasks": bool(target.excluded or reference.excluded) and len(shared) < 2,
+        "insufficient_tasks": bool(target.excluded or reference.excluded) and len(shared) < MIN_HARD,
     }
     if (
         not target.available or not reference.available
-        or len(shared) < 2 or context["scoring_mismatch"]
+        or len(shared) < MIN_HARD or context["scoring_mismatch"]
     ):
         return {
             **context,
@@ -624,6 +626,7 @@ def compute_api_tail_audit(
     target: dict[str, SingleTokenDistribution],
     reference: dict[str, SingleTokenDistribution],
     *,
+    is_live_ab: bool = False,
     z_threshold: float = 3.0,
     n_permutations: int = 200,
     seed: int = 42,
@@ -634,6 +637,8 @@ def compute_api_tail_audit(
     temperature is held fixed in permutations, and the excess is not an
     estimate of the fraction of requests routed to a different model.
     """
+    reference = align_rows(reference, target)
+    target = align_rows(target, reference)
     shared_ids = sorted(
         pid
         for pid in set(target) & set(reference)
@@ -663,7 +668,10 @@ def compute_api_tail_audit(
         rc = reference[pid].counts
         n_ref = float(sum(rc.values()))
         p_oov = min(0.025, 0.25 / (n_ref + 2.0))
-        base_probs = {tok: (1.0 - p_oov) * (float(c) / n_ref) for tok, c in rc.items() if c > 0}
+        base_probs = {
+            tok: (1.0 - p_oov) * (float(rc[tok]) / n_ref)
+            for tok in (rc if is_live_ab else vocabulary(pid, rc)) if rc[tok] > 0
+        }
         ref_models[pid] = (base_probs, p_oov)
 
     beta_grid = np.geomspace(0.5, 2.0, 25)
@@ -708,7 +716,12 @@ def compute_api_tail_audit(
         theo_avg = theo_sum / max(len(z_scores), 1)
         return z_scores, theo_avg
 
-    target_counts_map = {pid: target[pid].counts for pid in shared_ids}
+    target_counts_map = {
+        pid: target[pid].counts if is_live_ab else {
+            w: target[pid].counts[w] for w in vocabulary(pid, target[pid].counts)
+        }
+        for pid in shared_ids
+    }
     # Step 1: Winsorized-mean matching aligns effective temperature T_hat accurately
     # on genuine peaked distributions (avoiding boundary collapse at T=0.333) while
     # staying robust to foreign tail outliers (z > 3.0).
@@ -736,14 +749,15 @@ def compute_api_tail_audit(
     rng = np.random.default_rng(seed)
     prep: list[tuple[str, list[str], int]] = []
     for pid in shared_ids:
-        pool: list[str] = []
-        n_t = 0
-        for tok, cnt in target[pid].counts.items():
-            pool.extend([tok] * int(cnt))
-            n_t += int(cnt)
-        for tok, cnt in reference[pid].counts.items():
-            pool.extend([tok] * int(cnt))
-        prep.append((pid, pool, n_t))
+        t, r = target[pid].counts, reference[pid].counts
+        if is_live_ab:
+            pool = [tok for row in (t, r) for tok, n in row.items() for _ in range(n)]
+        else:
+            pool = [
+                tok for tok in vocabulary(pid, t.keys() | r.keys())
+                for _ in range(t.get(tok, 0) + r.get(tok, 0))
+            ]
+        prep.append((pid, pool, sum(t.values())))
 
     # Pre-score using exact beta_hat for fast permutation null calibration
     null_tails = np.zeros(n_permutations, dtype=np.float64)
@@ -1441,9 +1455,10 @@ def select_references(
     """Choose one reference per family and ID without looking at the target answers."""
     selected: dict[tuple[str, str], FingerprintProfile] = {}
 
-    def priority(p: FingerprintProfile) -> tuple[int, int, str, str]:
+    def priority(p: FingerprintProfile) -> tuple[bool, int, int, str, str]:
         sizes = [sum(d.counts.values()) for d in p.single_token.values()]
-        return sum(n >= 3 for n in sizes), sum(sizes), p.created_at, p.profile_id
+        # A known task shortfall must not displace a usable baseline just by being newer.
+        return not task_coverage(p)["limited"], sum(n >= 3 for n in sizes), sum(sizes), p.created_at, p.profile_id
 
     for cand in candidates:
         if cand.probe_pack_version != probe_pack_version or cand.schema_version != "1.0":
@@ -1635,6 +1650,50 @@ def _match_order(match: IdentificationMatch) -> tuple[float, float, str, str]:
     return -match.composite_similarity, match.jsd_distance, match.family, match.model_id
 
 
+def registry_permutations(query: FingerprintProfile, reference: FingerprintProfile) -> int:
+    """Choose precision before inspecting answers. Keep external benchmarks reproducible."""
+    if (
+        query.provider != "mock" and query.source != "demo"
+        and reference.provider != "mock" and reference.source != "demo"
+        and len(PROBE_BY_ID.keys() & query.single_token.keys() & reference.single_token.keys()) >= 18
+    ):
+        return 9999
+    return 999
+
+
+def _reference_gap(query: FingerprintProfile, ref: FingerprintProfile, tok: dict, sty: dict, hard: dict):
+    if not coded(ref):
+        return None
+    # Use the same complete record as the signed snapshot. Explicit None is
+    # valid for a provider without a reasoning knob, absence is not.
+    settings = query.sampling_settings
+    if (
+        not valid_output_controls(settings)
+        or type(settings.get("supports_temperature")) is not bool
+        or "reasoning_effort" not in settings
+        or settings["reasoning_effort"] not in (None, "none", "minimal", "low", "medium", "high", "xhigh")
+    ):
+        return "settings"
+    if any(
+        settings[k] != ref.sampling_settings.get(k)
+        for k in ("api_mode", "token_param", "min_tokens_single")
+    ):
+        return "controls"
+    baseline = query.tokenizer.baseline_prompt_tokens
+    if (
+        type(baseline) is not int or baseline <= 0
+        or tok.get("num_probes", 0) < 10 or _tokenizer_status(tok) != "pass"
+        or not all(c["match"] and type(c["target_delta"]) is int for c in tok["comparisons"])
+    ):
+        return "tokenizer"
+    if (
+        sty["shared_tasks"] < MIN_BEHAVIOR or not hard["available"]
+        or not task_coverage(query)["sufficient"] or not task_coverage(ref)["sufficient"]
+    ):
+        return "tasks"
+    return None
+
+
 def rank_candidate_models(
     target_profile: FingerprintProfile,
     candidates: list[FingerprintProfile],
@@ -1659,7 +1718,11 @@ def rank_candidate_models(
     for cand in references:
         if cand.family == "unknown":
             continue
-        st = compare_single_token_profiles(target_profile.single_token, cand.single_token)
+        cand = align(cand, target_profile)
+        st = compare_single_token_profiles(
+            target_profile.single_token, cand.single_token,
+            n_permutations=registry_permutations(target_profile, cand),
+        )
         if not st["available"]:
             continue
         tok = compare_tokenizer_profiles(target_profile.tokenizer, cand.tokenizer)
@@ -1699,6 +1762,7 @@ def rank_candidate_models(
             conflicting_model_id=len(assignments[cand.model_id.strip().casefold()]) > 1,
             sufficient_data=_sufficient_answers(st),
             sampling_mismatch=sm_mismatch,
+            reference_gap=_reference_gap(target_profile, cand, tok, sty, hard),
             compatible=(
                 not sm_mismatch
                 and _distribution_status(st) == "pass"
@@ -1785,6 +1849,11 @@ def assess_identification(
             "Variable token counts for identical inputs. No single-family attribution.",
         )
     top = valid[0]
+    if top.reference_gap == "settings":
+        return explain(
+            "missing_settings", "采样设置缺失或无效，无法与签名基准可靠比较，暂不归因。",
+            "Invalid or incomplete decoding settings for a signed comparison. Attribution withheld.",
+        )
     if sampling_mismatch or top.sampling_mismatch:
         return explain(
             "sampling_mismatch", "采样或推理设置不一致，暂不归因模型身份。",
@@ -1916,6 +1985,21 @@ def assess_identification(
             prefix_en + "The nearest sibling lacks comparable evidence for a version decision.",
         )
     result.model_margin = round(top.composite_similarity - sibling.composite_similarity, 4)
+    if top.reference_gap:
+        if top.reference_gap == "controls":
+            return explain(
+                "incomparable_controls", prefix_zh + "协议或短答输出上限与签名基准不同，暂不指定型号。",
+                prefix_en + "Protocol or short-answer limit differs from the signed reference. No model ID assigned.",
+            )
+        if top.reference_gap == "tokenizer":
+            return explain(
+                "insufficient_tokenizer", prefix_zh + "需要有效分词基线、至少 10 项共同计数且全部一致，暂不指定型号。",
+                prefix_en + "Need a valid baseline and at least ten shared token counts, all matching. No model ID assigned.",
+            )
+        return explain(
+            "insufficient_tasks", prefix_zh + "行为题或难题的记录不完整或有效题数不足，暂不指定型号。",
+            prefix_en + "Insufficient complete tasks for a signed model ID comparison.",
+        )
     if (
         top.composite_similarity < 0.88
         or any(m.compatible for m in valid[1:]) or top.paired_answers < 100
@@ -1986,7 +2070,7 @@ def _quality_cohort(
             pid: row for pid, row in profile.single_token.items()
             if (not builtins_only or pid in PROBE_BY_ID)
             and usable_row(pid, row)
-            and (pid not in PROBE_BY_ID or all(
+            and (pid not in PROBE_BY_ID or isinstance(row, CodedRow) or all(
                 normalize_single_token_answer(pid, answer) == answer for answer in row.counts
             ))
         }
@@ -2002,6 +2086,8 @@ def _quality_cohort(
         families = defaultdict(list)
         for item in sorted(references, key=lambda p: (p.family, p.model_id, p.profile_id)):
             if len(assignments[item.model_id.strip().casefold()]) == 1:
+                if coded(item):
+                    item = align(item, *references)
                 families[item.family].append(item.single_token)
         scores = measure_probes(families)
         # A model with no questions in common does not count toward coverage.

@@ -16,7 +16,49 @@ A relay can rewrite self-descriptions, model IDs and usage fields. VerityProbe r
 | Family | Compares enrolled Qwen, Kimi, GLM, Doubao, DeepSeek, OpenAI, Anthropic and other references | Requires at least two comparable families. Sparse samples, unstable counts or close alternatives can yield unknown. |
 | Model ID | Compares distinct enrolled versions within the leading family | Returns a candidate only with enough observations and separation. A missing version, rolling alias or deployment name can still lead to a wrong ID. |
 
-The repository includes simulations. Use independent provider keys to collect real baselines. **Live A/B works without an existing library.**
+## Check a relay with its key alone
+
+Select **Local registry** or **Server registry** in the verification workspace. Enter the target URL, protocol and model ID. If the target has an alias, enter a reference ID below. A standard check plans 203 probes plus preflight, negotiation and retries. Target calls may incur charges. Live A/B also requires direct provider credentials.
+
+| Direct source in release 1 | Reference IDs |
+|---|---|
+| OpenAI | `gpt-6-luna`, `gpt-6.3-astra` |
+| Anthropic | `claude-haiku-5-5`, `claude-opus-5-6` |
+| Google | `gemini-4-hydrogen`, `gemini-4-carbon` |
+
+The client bundles a [signed snapshot](https://github.com/wans10/verityprobe/tree/fingerprints). Maintainers sampled 18 prompts ten times per model. The signature authenticates the maintainer's data. Providers do not certify these results. The snapshot excludes reply text, keys, proxy samples and private archives. Common answers may be guessed from the per-prompt codes. Personal profiles remain separate. For the same family and ID, references with known task shortfalls take lower priority. Prompt coverage, usable counts and recency break ties. Reports identify the release when used for verification.
+
+**In release 1, Opus 5.6 supports drift screening only.** Its 180 valid short answers come with only 2 complete behavior replies out of 6. The client preserves alerts and returns an inconclusive result when no difference is detected. Use a qualified reference or live A/B for further checks. With native Claude Messages, each Opus 5.6 behavior task now allows up to 1,024 output tokens, up from 220. Actual usage may increase.
+
+Standard and deep enrollment requires an inventory of outcomes and at least 3 complete behavior replies and 2 complete hard replies. Incorrect answers still provide evidence. Truncation, service notices, failed requests and empty replies are excluded. The client skips aggregate writing style when the two sides completed different tasks. A perfect score on the remaining layers cannot prove identity.
+
+**Updates** run in the background with `verityprobe web` and Compose. On first launch and after 24 hours the service checks the fixed HTTPS source at `raw.githubusercontent.com`. GitHub receives ordinary network metadata. No keys, model endpoints, reports or personal profiles are submitted. The last usable copy survives failed downloads, invalid signatures and older updates. The registry tab supports manual update, pause, resume and rollback. Rollback pauses automatic checks. Resume or a successful manual update clears the pin. Set `VERITYPROBE_OFFLINE=1` to block library downloads. Explicit model tests still call the target. CLI verification uses the local snapshot.
+
+```bash
+uv run verityprobe library status
+uv run verityprobe verify --base-url https://relay.example/v1 --model gpt-6-luna --api-mode responses --depth standard
+```
+
+Replace the URL and supply the target key via `VERITYPROBE_RELAY_KEY`. Other library commands are `update`, `disable`, `enable` and `rollback`. Only `update` downloads data. The updater leaves code, personal profiles and history untouched.
+
+A first-place ranking measures relative similarity. When a rival family's decoding settings prevent comparison, a compatible leader can receive an auxiliary family hint only after tokenizer, leave-one-prompt-out and settings-masked checks. Formal attribution remains unknown. Channel differences, system prompts and caching can also shift responses.
+
+### Match signed request settings
+
+For a standard registry check, select **Use signed request settings** or add `--match-settings` to the verification command. This is off by default. Supply the exact reference ID for aliases. Use Responses or auto mode for OpenAI, Messages for Claude, and native Gemini for Google.
+
+This option uses signed references only. It matches reasoning effort, temperature handling, and a 256-token output limit for short answers and tokenizer probes. **Token usage can increase.** A batch validates all IDs and protocols before scheduling work and shares one snapshot. Failed preflight stops the check without switching protocols or dropping reasoning settings. Target URL, credentials and requested model name stay unchanged. The client cannot enforce upstream behavior or reconstruct historical long-task budgets.
+
+Release 1 sampled Luna and Astra with different reasoning settings. Matching each reference individually preserves that difference, so the pair remains ineligible for a direct sibling comparison.
+
+### Comparing two models in the same family
+
+Select a **standard** registry check with an exact reference ID. When one signed sibling from the same release is available, the report compares both models using the same 180 short answers. It adds no calls and keeps the original verdict and identity decision.
+
+- A preference for the declared ID can coexist with an alert or partial routing. Check version, channel and system prompts. A preference for the other ID warrants an independent retest. Two directional shifts or an unclear result leave the comparison unresolved.
+- The diagnostic requires complete panels, matching protocol and decoding settings, at least ten common matching token deltas, stable data and checks for duplicate evidence. Haiku and Opus, and Hydrogen and Carbon, can be compared in release 1. Luna and Astra use different reasoning settings. Individual exact-ID checks remain available.
+
+Expand the report for the statistics. JSON reports include `reference_info.sibling_check` and batch exports include `sibling_check`. This compares the two references only. See the [split experiments and limitations](benchmarks/sibling_direction.md).
 
 ## Quick start
 
@@ -35,6 +77,20 @@ uv run verityprobe demo --scenario claude_as_kimi
 uv run verityprobe demo --scenario partial_spoof_25pct
 uv run verityprobe demo --scenario genuine_gpt
 ```
+
+### Single-user Docker deployment
+
+From the repository root, run `docker compose up -d --build --wait`. Open `http://127.0.0.1:8765` and sign in as `admin`. In a private terminal, use `docker compose exec verityprobe cat /home/verityprobe/.verityprobe/web-password` to read the generated password. On a remote machine, keep the loopback binding and use `ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@server` from your computer, then browse to `http://127.0.0.1:18765`. Basic authentication needs a trusted connection. Do not publish this service directly to the internet.
+
+Set `VERITYPROBE_RELAY_HOSTS` in the project `.env` to a comma-separated list of exact relay DNS names and recreate the container. Only preset official hosts and approved public HTTPS destinations on port 443 are allowed. Server mode disables saving keys in the UI and ignores local provider keys in `.env` and `keys.json`. Enter one-time keys or mount provider secrets, e.g. `OPENAI_API_KEY_FILE`. History, fingerprints, enrollment checkpoints and the generated password persist in the private named volume. In-flight verification jobs do not survive restarts. Avoid deleting the volume. See [deployment notes in Chinese](DEPLOYMENT_ZH.md).
+
+### Compare several targets
+
+In the verification workspace choose **Multiple models** to share a target URL and key while setting each model's protocol, reference ID, and live provider independently. Official credentials are grouped by provider. Choose **Multiple APIs** to use one model ID and reference across URLs with separate keys and protocols. Enter credentials in the key fields. Batch URLs cannot contain user info, a query or a fragment.
+
+A batch contains 2–20 independent verifications with 1–4 parallel jobs (default 2). Each live job calls its own official reference. Two standard live jobs plan 812 initial probes, compared with 406 for registry checks. Check the estimate before confirming. Preflight, negotiation, retries and optional retests are extra.
+
+The table preserves input order. Inspect each report, or export the JSON summary after all jobs finish. One failure does not stop other jobs. Closing the page does not cancel submitted work. Only pending batch job IDs are saved in tab session storage for refresh recovery. Jobs live in one server process. Saved reports remain in history. Use this UI in a trusted single-user environment.
 
 ### Compare two endpoints
 
@@ -199,7 +255,7 @@ Each prompt needs at least two families and each included model needs at least e
 
 ## Evidence and interpretation
 
-1. Compare normalized short answers using mean Jensen–Shannon divergence. Shuffle labels within each prompt while preserving sample sizes. The Monte Carlo p-value counts ties, adds one to the extreme count and divides by 1,000 for 999 random permutations. This assumes exchangeable responses under the null. Caching, wrappers and decoding changes can violate that assumption.
+1. Compare normalized short answers using mean Jensen–Shannon divergence. Shuffle labels within each prompt while preserving sample sizes. Real registry checks and rankings sharing at least 18 built-in prompts use 9,999 permutations. Other ordinary comparisons use 999. The Monte Carlo p-value counts ties and adds one to both the extreme count and the draw count before division. This assumes exchangeable responses under the null. Caching, wrappers and decoding changes can violate that assumption.
 2. Subtract baseline input-token counts to reduce constant template overhead. Dynamic prompts, shared tokenizers or rewritten usage can obscure the result.
 3. Inspect style, echoed IDs, protocol prefixes and the account's visible catalog as supporting context.
 4. Compare long-context counts and task scores. Check for truncation and differing settings before inferring routing changes.
@@ -216,6 +272,8 @@ Use `composite_similarity` only when `similarity_status` is `measured`. A measur
 The `verdict` field keeps legacy codes. `VERIFIED_GENUINE` means no substantial difference was detected in this sample. `FAKE_SPOOFED` indicates corroborated discrepancies consistent with possible substitution. `SUSPICIOUS_MODIFIED` calls for a repeat. `INCONCLUSIVE` means there was insufficient evidence or no claim was tested. For `identify`, use `identification.level`, `family` and `model_id`. Legacy fields `confidence`, `posterior_prob`, `probability` and `estimated_substitution_rate` are uncalibrated scores.
 
 Use `identification` for the decision. Candidates need enough shared prompts, and the leading reference must have at least 50% mean overlap with the target’s answer distributions. By default, a similarity gap below 0.30 to the closest sibling limits the result to a family at most. Even a 100% similarity score at the top of the ranking cannot rule out a missing revision. See [abstention rules and remaining errors](benchmarks/open_set.md).
+
+**Identification with signed references** requires complete sampling settings for a model ID. The protocol and short-answer limit must match the leading signed reference. Both profiles need valid tokenizer baselines, at least ten shared counts with all shared counts matching, and complete task inventories meeting the minimums. When evidence is missing, the result can stay at family level or unknown. Some standard runs also report `reference_info.family_comparison`. This describes which of two eligible signed siblings has closer short answers. It reuses existing responses, leaves `identification.model_id` unchanged and cannot rule out a missing model.
 
 **Experimental prompt recheck is off by default.** If the actual revision is known to be enrolled, enable the checkbox under Identify or add `--recheck-siblings` to `identify` at standard or deep depth. It reuses the same answers without extra requests. Correct IDs rose from 47/98 to 49/98 on the full English/Chinese panel and from 46/98 to 47/98 on Arabic/Russian. In deep simulations with only similar revisions enrolled, wrong IDs rose from 69/315 to 82/315. Leave it off if the real revision may be missing. See [paired results and failure cases](benchmarks/sibling_recheck.md).
 

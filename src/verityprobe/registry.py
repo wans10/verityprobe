@@ -22,6 +22,7 @@ from verityprobe.models import (
 )
 from verityprobe.probes.single_token import get_probes_for_depth
 from verityprobe.profile_health import compare_revisions, profile_health
+from verityprobe.task_coverage import task_coverage
 
 _PACKAGE_ROOT = Path(__file__).resolve().parent
 _PACKAGED_OFFICIAL = _PACKAGE_ROOT / "fingerprints" / "official"
@@ -89,6 +90,7 @@ class FingerprintRegistry:
         official_dir: Path | None = None,
         user_dir: Path | None = None,
     ) -> None:
+        self.use_distribution = official_dir is None and user_dir is None
         self.official_dir = official_dir if official_dir is not None else _REPO_OFFICIAL_DIR
         self.user_dir = user_dir if user_dir is not None else USER_FINGERPRINTS_DIR
 
@@ -125,6 +127,13 @@ class FingerprintRegistry:
         items: dict[str, FingerprintProfile] = {}
         for p in self._scan_dir(self.official_dir, "official"):
             items[p.profile_id] = p
+        if self.use_distribution:
+            from verityprobe.library import LibraryError
+            from verityprobe.updates import LibraryStore
+
+            with contextlib.suppress(LibraryError, OSError):
+                for p in LibraryStore().current().profiles:
+                    items.setdefault(p.profile_id, p)
         if include_user:
             for p in self._scan_dir(self.user_dir, "user"):
                 items.setdefault(p.profile_id, p)
@@ -293,6 +302,12 @@ class FingerprintRegistry:
         self._write_bytes(path, raw)
 
     def save_profile(self, profile: FingerprintProfile, save_dir: Path | None = None) -> Path:
+        if (
+            profile.depth in ("standard", "deep")
+            and profile.provider != "mock" and profile.source != "demo"
+            and task_coverage(profile)["limited"]
+        ):
+            raise EnrollmentConflict("行为题或难题完整样本不足，未覆盖原有指纹。")
         root = save_dir if save_dir is not None else self.user_dir
         path = self.destination(profile, root)
         profile.content_sha256 = _compute_profile_sha256(profile)
@@ -410,7 +425,7 @@ class FingerprintRegistry:
             ):
                 raise EnrollmentConflict("当前指纹已变化或目标版本已在使用，请刷新后重试。")
             old, raw = self._read_version(active, version)
-            if not profile_health(old)["usable"]:
+            if not profile_health(old)["usable"] or task_coverage(old)["limited"]:
                 raise EnrollmentConflict("历史版本不符合当前题组的短答质量要求。")
             self._publish(old, raw, self.user_dir, path)
 

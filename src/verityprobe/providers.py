@@ -7,13 +7,15 @@ import hashlib
 import random
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from verityprobe.config import server_enabled
 from verityprobe.models import EndpointConfig, FingerprintProfile, LLMResponse, ModelFamily
 from verityprobe.probes.tokenizer import BASELINE_PROMPT
 
@@ -668,8 +670,10 @@ class EndpointCapabilities:
     min_request_interval_s: float = 0.0
     last_request_ts: float = 0.0
     rate_limit_hits: int = 0
+    pinned: bool = False
 
 
+OPUS_BEHAVIOR_LIMIT = 1024
 PREFLIGHT_PROMPT = "Reply with ONLY the integer 7."
 
 
@@ -686,6 +690,8 @@ def initial_capabilities(endpoint: EndpointConfig) -> EndpointCapabilities:
             caps.min_tokens_single = caps.min_tokens_tok = 256
         elif "gpt-5" in lower or "gpt-6" in lower:
             caps.reasoning_effort = "none"
+    if endpoint.provider == "anthropic" and endpoint.model.casefold().replace(".", "-") == "claude-opus-5-6":
+        caps.min_tokens_beh = OPUS_BEHAVIOR_LIMIT
     if "claude-opus-5-5" in endpoint.model.lower().replace(".", "-"):
         caps.supports_temperature = False
         # Thinking is always on and consumes the same output budget as the answer.
@@ -721,6 +727,60 @@ class RequestStopped(RuntimeError):
         super().__init__(reason)
 
 
+class ReferenceSettingsError(ValueError):
+    """A signed reference cannot be applied to the selected target."""
+
+
+def reference_controls(
+    target: EndpointConfig, ref: FingerprintProfile | None,
+) -> tuple[EndpointConfig, EndpointCapabilities]:
+    """Allow only known, bounded combinations from a verified standard reference."""
+    from verityprobe.coded import CodedRow
+
+    if (
+        ref is None or ref.source != "official" or ref.depth != "standard"
+        or not ref.single_token or target.base_url.startswith("mock://")
+        or not all(isinstance(r, CodedRow) and r._release_version for r in ref.single_token.values())
+    ):
+        raise ReferenceSettingsError("需要与对照 ID 完全匹配的签名标准档指纹。")
+    settings = ref.sampling_settings
+    mode = settings.get("api_mode")
+    effort = settings.get("reasoning_effort")
+    temp = settings.get("supports_temperature")
+    controls = (ref.provider, mode, settings.get("token_param"), effort, temp)
+    supported = (
+        ("openai", "responses", "max_output_tokens", "none", True),
+        ("openai", "responses", "max_output_tokens", "low", False),
+        ("anthropic", "messages", "max_tokens", None, False),
+        ("gemini", "generateContent", "maxOutputTokens", "low", False),
+    )
+    if (
+        type(temp) is not bool or controls not in supported
+        or settings.get("min_tokens_single") != 256
+    ):
+        raise ReferenceSettingsError("该基准的采样参数暂不支持自动对齐。")
+    ep = target.model_copy()
+    if ref.provider == "openai":
+        if (
+            ep.provider not in ("openai", "openai_compat")
+            or ep.api_mode not in ("auto", "responses")
+            or urlsplit(ep.base_url).path.lower().rstrip("/").endswith("/chat/completions")
+        ):
+            raise ReferenceSettingsError("请使用与签名基准相同的 Responses 协议。")
+        ep.api_mode = "responses"
+    elif ep.provider != ref.provider:
+        raise ReferenceSettingsError("目标协议与签名基准不同，请选择对应的原生协议。")
+    caps = initial_capabilities(ep)
+    caps.supports_temperature = temp
+    caps.reasoning_effort = effort
+    caps.requires_reasoning = effort == "low" or ep.provider == "anthropic"
+    caps.min_tokens_single = caps.min_tokens_tok = 256
+    if ep.provider == "anthropic":
+        caps.min_tokens_beh = OPUS_BEHAVIOR_LIMIT if ref.model_id == "claude-opus-5-6" else 220
+    caps.pinned = True
+    return ep, caps
+
+
 class UnifiedLLMClient:
     """Async multi-provider LLM client with parameter auto-adaptation & capability caching."""
 
@@ -730,6 +790,7 @@ class UnifiedLLMClient:
         *, before_request: Callable[[httpx.Request], Awaitable[None]] | None = None,
     ) -> None:
         self._before_request = before_request
+        self._scoped_caps: dict[int, EndpointCapabilities] = {}
         self._mock = mock_backend or MockLLMBackend()
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
@@ -768,7 +829,21 @@ class UnifiedLLMClient:
         else:
             await asyncio.sleep(seconds)
 
+    @contextmanager
+    def use_reference(
+        self, target: EndpointConfig, ref: FingerprintProfile | None
+    ) -> Iterator[EndpointConfig]:
+        # Each run owns its endpoint copy, even if two jobs use the same URL and alias.
+        ep, caps = reference_controls(target, ref)
+        self._scoped_caps[id(ep)] = caps
+        try:
+            yield ep
+        finally:
+            del self._scoped_caps[id(ep)]
+
     def _get_caps(self, endpoint: EndpointConfig) -> EndpointCapabilities:
+        if id(endpoint) in self._scoped_caps:
+            return self._scoped_caps[id(endpoint)]
         key = self._endpoint_key(endpoint)
         caps = self._caps_cache.get(key)
         if caps is not None:
@@ -781,6 +856,10 @@ class UnifiedLLMClient:
         kwargs: dict[str, Any] = {"follow_redirects": False, "trust_env": True}
         if self._transport is not None:
             kwargs["transport"] = self._transport
+        elif server_enabled():
+            from verityprobe.egress import PublicTransport
+
+            kwargs.update(transport=PublicTransport(), trust_env=False)
         if self._before_request is not None:
             kwargs["event_hooks"] = {"request": [self._before_request]}
         return httpx.AsyncClient(**kwargs)
@@ -838,6 +917,8 @@ class UnifiedLLMClient:
             alias.requires_reasoning = True
             alias.min_tokens_single = alias.min_tokens_tok = 256
         if target.provider == "anthropic":
+            if reference.provider == "anthropic" and name.casefold().replace(".", "-") == "claude-opus-5-6":
+                alias.min_tokens_beh = OPUS_BEHAVIOR_LIMIT
             return
         effort = settings.get("reasoning_effort")
         if reference.provider == "openai" and effort in ("none", "minimal", "low", "medium", "high", "xhigh"):
@@ -1061,6 +1142,8 @@ class UnifiedLLMClient:
                     temperature=temperature, probe_kind=probe_kind,
                 )
 
+            if caps.pinned and resp.status_code == 400:
+                return LLMResponse(raw_error="HTTP 400: signed reference settings rejected", latency_ms=latency_ms)
             if resp.status_code == 400 and attempt < 5:
                 body_lower = resp.text.lower()
                 changed = False
@@ -1131,6 +1214,11 @@ class UnifiedLLMClient:
             text = "".join(chunks)
             if not text and not data.get("output") and isinstance(data.get("output_text"), str):
                 text = data["output_text"]
+            if caps.pinned and is_truncated and probe_kind in ("single_token", "tokenizer"):
+                return LLMResponse(
+                    raw_error="Output truncated with signed reference settings", truncated=True,
+                    latency_ms=round(latency_ms, 1),
+                )
             if is_truncated and (not text.strip() or probe_kind == "single_token") and attempt < 4:
                 if not tried_disable_reasoning and not caps.requires_reasoning and caps.reasoning_effort != "none":
                     caps.reasoning_effort = "none"
@@ -1360,6 +1448,8 @@ class UnifiedLLMClient:
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
+            if caps.pinned and resp.status_code == 400:
+                return LLMResponse(raw_error="HTTP 400: signed reference settings rejected", latency_ms=latency_ms)
             if resp.status_code == 400 and "temperature" in resp.text.lower() and "temperature" in payload:
                 caps.supports_temperature = False
                 payload.pop("temperature")
@@ -1389,7 +1479,17 @@ class UnifiedLLMClient:
             )
             stop_reason = data.get("stop_reason")
             is_truncated = stop_reason == "max_tokens"
+            if caps.pinned and is_truncated and probe_kind in ("single_token", "tokenizer"):
+                return LLMResponse(
+                    raw_error="Output truncated with signed reference settings", truncated=True,
+                    latency_ms=round(latency_ms, 1),
+                )
             if is_truncated and (not text.strip() or probe_kind == "single_token"):
+                if probe_kind == "behavioral" and caps.min_tokens_beh == OPUS_BEHAVIOR_LIMIT:
+                    return LLMResponse(
+                        raw_error="Behavioral output truncated at token limit", truncated=True,
+                        finish_reason=stop_reason, latency_ms=round(latency_ms, 1),
+                    )
                 if attempt < 5 and payload["max_tokens"] == max_tokens:
                     payload["max_tokens"] = max(256, 2 * max_tokens)
                     self._bump_min_tokens(caps, probe_kind, payload["max_tokens"])
@@ -1458,6 +1558,8 @@ class UnifiedLLMClient:
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
 
+            if caps.pinned and resp.status_code == 400:
+                return LLMResponse(raw_error="HTTP 400: signed reference settings rejected", latency_ms=latency_ms)
             if resp.status_code == 400 and attempt < 5:
                 body_lower = resp.text.lower()
                 if ("thinkingconfig" in body_lower or "thinkingbudget" in body_lower or "thinking" in body_lower) and ("thinkingConfig" in gen_cfg):
@@ -1494,6 +1596,11 @@ class UnifiedLLMClient:
                 text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and not p.get("thought"))
 
             is_truncated = finish_reason == "MAX_TOKENS"
+            if caps.pinned and is_truncated and probe_kind in ("single_token", "tokenizer"):
+                return LLMResponse(
+                    raw_error="Output truncated with signed reference settings", truncated=True,
+                    latency_ms=round(latency_ms, 1),
+                )
             if is_truncated and (not text.strip() or probe_kind == "single_token") and attempt < 3:
                 caps.gemini_disable_thinking = False
                 cur_limit = max(cur_limit * 2, 640 if probe_kind == "behavioral" else 256)

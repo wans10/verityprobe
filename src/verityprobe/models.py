@@ -266,6 +266,8 @@ class IdentificationMatch(BaseModel):
     sufficient_data: bool = False
     compatible: bool = False
     sampling_mismatch: bool = False
+    # Missing fields must not raise the confidence level against signed data.
+    reference_gap: Literal["settings", "controls", "tokenizer", "tasks"] | None = None
 
 
 class IdentificationDecision(BaseModel):
@@ -273,6 +275,7 @@ class IdentificationDecision(BaseModel):
 
     level: Literal["unknown", "family", "model_candidate"] = "unknown"
     family: ModelFamily = "unknown"
+    family_hint: ModelFamily | None = None
     model_id: str | None = None
     reason: str = ""
     summary_zh: str = ""
@@ -347,7 +350,9 @@ class VerificationReport(BaseModel):
                 return "sampling_mismatch"
             if short and short.details.get("split", {}).get("sufficient_data") is False:
                 return "insufficient_windows"
-            if any(layer.details.get("insufficient_tasks") for layer in self.layers):
+            if self.reference_info.get("tasks", {}).get("limited") or any(
+                layer.details.get("insufficient_tasks") for layer in self.layers
+            ):
                 return "insufficient_tasks"
             return "unavailable"
         return "measured" if self.composite_similarity is not None else "unavailable"
