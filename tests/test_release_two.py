@@ -60,7 +60,7 @@ async def test_pinned_legacy_selection_survives_upgrade(tmp_path, monkeypatch):
     assert old.status()["version"] == 1
     assert (await old.check(automatic=True, transport=transport))["version"] == 2
     assert old.action("rollback")["version"] == 1
-    updated = LibraryStore(tmp_path)
+    updated = LibraryStore(tmp_path, BUNDLED)
     status = await updated.check(automatic=True, transport=transport)
     assert status["pinned"] and status["version"] == 1 and status["bundled"] == 2
     assert requests == [updates.ORIGIN]
@@ -76,10 +76,11 @@ def test_offline_rollback_and_restore_do_not_enable_downloads(tmp_path, monkeypa
     monkeypatch.setenv("VERITYPROBE_OFFLINE", "1")
     with TestClient(app) as client:
         first = client.get("/api/library").json()
-        assert first["version"] == 2 and first["previous"] == 1
+        assert first["version"] == 3 and first["previous"] == 2
+        assert client.post("/api/library/rollback", json={}).json()["version"] == 2
         assert client.post("/api/library/rollback", json={}).json()["version"] == 1
         assert client.post("/api/library/update", json={}).status_code == 409
         status = client.post("/api/library/unpin", json={}).json()
-        assert status["version"] == 2 and not status["automatic"] and not status["pinned"]
+        assert status["version"] == 3 and not status["automatic"] and not status["pinned"]
     monkeypatch.delenv("VERITYPROBE_OFFLINE")
     assert not LibraryStore(tmp_path).status()["automatic"]

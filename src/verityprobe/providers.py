@@ -18,6 +18,7 @@ import httpx
 from verityprobe.config import server_enabled
 from verityprobe.models import EndpointConfig, FingerprintProfile, LLMResponse, ModelFamily
 from verityprobe.probes.tokenizer import BASELINE_PROMPT
+from verityprobe.request_failure import ResponseTooLarge, classify_failure, describe_failure
 
 # ---------------------------------------------------------------------------
 # Deterministic Synthetic Mock Personas (used ONLY for tests & Demo Mode)
@@ -671,6 +672,13 @@ class EndpointCapabilities:
     last_request_ts: float = 0.0
     rate_limit_hits: int = 0
     pinned: bool = False
+    fixed_pair_limits: bool = False
+    fixed_long_limits: bool = False
+
+    def fixed_limit(self, kind: str) -> bool:
+        return self.pinned and (
+            self.fixed_pair_limits or self.fixed_long_limits or kind in ("single_token", "tokenizer")
+        )
 
 
 OPUS_BEHAVIOR_LIMIT = 1024
@@ -690,14 +698,19 @@ def initial_capabilities(endpoint: EndpointConfig) -> EndpointCapabilities:
             caps.min_tokens_single = caps.min_tokens_tok = 256
         elif "gpt-5" in lower or "gpt-6" in lower:
             caps.reasoning_effort = "none"
-    if endpoint.provider == "anthropic" and endpoint.model.casefold().replace(".", "-") == "claude-opus-5-6":
-        caps.min_tokens_beh = OPUS_BEHAVIOR_LIMIT
+    if endpoint.provider == "anthropic":
+        claude_id = endpoint.model.casefold().replace(".", "-")
+        if claude_id in {"claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"}:
+            caps.supports_temperature = False
+        if claude_id == "claude-opus-5-6":
+            caps.min_tokens_beh = OPUS_BEHAVIOR_LIMIT
     if "claude-opus-5-5" in endpoint.model.lower().replace(".", "-"):
         caps.supports_temperature = False
         # Thinking is always on and consumes the same output budget as the answer.
         caps.requires_reasoning = True
         caps.min_tokens_single = caps.min_tokens_tok = 256
-    if endpoint.provider == "gemini" and endpoint.model.removeprefix("models/").startswith("gemini-4-"):
+    gemini_id = endpoint.model.removeprefix("models/")
+    if endpoint.provider == "gemini" and (gemini_id.startswith("gemini-4-") or gemini_id == "gemini-helium"):
         caps.gemini_disable_thinking = False
         caps.supports_temperature = False
         caps.reasoning_effort = "low"
@@ -731,11 +744,37 @@ class ReferenceSettingsError(ValueError):
     """A signed reference cannot be applied to the selected target."""
 
 
+def _signed_truncation(data: dict, reason: str, latency_ms: float) -> LLMResponse:
+    """Reject the answer while retaining usage actually reported for this attempt."""
+    gemini = reason == "MAX_TOKENS"
+    usage = data.get("usageMetadata" if gemini else "usage")
+    if not isinstance(usage, dict):
+        usage = {}
+
+    def count(key: str) -> int | None:
+        value = usage.get(key)
+        return value if type(value) is int and value >= 0 else None
+
+    prompt = count("promptTokenCount" if gemini else "input_tokens")
+    output = count("candidatesTokenCount" if gemini else "output_tokens")
+    if gemini and "thoughtsTokenCount" in usage:
+        thoughts = count("thoughtsTokenCount")
+        output = output + thoughts if output is not None and thoughts is not None else None
+    return LLMResponse(
+        raw_error="Output truncated with signed reference settings",
+        truncated=True,
+        finish_reason=reason,
+        prompt_tokens=prompt,
+        completion_tokens=output,
+        latency_ms=round(latency_ms, 1),
+    )
+
+
 def reference_controls(
     target: EndpointConfig, ref: FingerprintProfile | None,
 ) -> tuple[EndpointConfig, EndpointCapabilities]:
     """Allow only known, bounded combinations from a verified standard reference."""
-    from verityprobe.coded import CodedRow
+    from verityprobe.coded import CodedRow, signed_version
 
     if (
         ref is None or ref.source != "official" or ref.depth != "standard"
@@ -777,6 +816,14 @@ def reference_controls(
     caps.min_tokens_single = caps.min_tokens_tok = 256
     if ep.provider == "anthropic":
         caps.min_tokens_beh = OPUS_BEHAVIOR_LIMIT if ref.model_id == "claude-opus-5-6" else 220
+    # The six additions in release 3 used a fixed 1024-token budget for
+    # both long-task groups. This does not authorize optional usage probes.
+    if signed_version(ref) == 3 and ref.model_id in {
+        "gpt-6.2-sol", "gpt-6.1-terra", "claude-fable-5-2",
+        "claude-sonnet-5-6", "gemini-4-neon", "gemini-helium",
+    }:
+        caps.min_tokens_beh = caps.min_tokens_hard = 1024
+        caps.fixed_long_limits = True
     caps.pinned = True
     return ep, caps
 
@@ -831,10 +878,15 @@ class UnifiedLLMClient:
 
     @contextmanager
     def use_reference(
-        self, target: EndpointConfig, ref: FingerprintProfile | None
+        self, target: EndpointConfig, ref: FingerprintProfile | None, *, pair: bool = False
     ) -> Iterator[EndpointConfig]:
         # Each run owns its endpoint copy, even if two jobs use the same URL and alias.
         ep, caps = reference_controls(target, ref)
+        caps.fixed_pair_limits = pair
+        if pair and ep.provider == "anthropic":
+            # One budget for either Claude model, independent of the requested alias.
+            caps.min_tokens_beh = OPUS_BEHAVIOR_LIMIT
+            caps.min_tokens_hard = 1024
         self._scoped_caps[id(ep)] = caps
         try:
             yield ep
@@ -1089,6 +1141,68 @@ class UnifiedLLMClient:
         else:
             caps.min_tokens_single = max(caps.min_tokens_single, value)
 
+    async def reasoning_probe(self, endpoint: EndpointConfig, prompt: str) -> bytes:
+        """One Responses request under the signed pair's pinned controls, without retries."""
+        caps = self._scoped_caps.get(id(endpoint))
+        if (
+            caps is None or not caps.pinned or not caps.fixed_pair_limits
+            or endpoint.provider not in ("openai", "openai_compat")
+            or endpoint.api_mode != "responses" or caps.api_mode != "responses"
+            or caps.reasoning_effort != "low" or caps.supports_temperature
+        ):
+            raise ReferenceSettingsError("推理用量复核要求固定的 Responses 低推理设置。")
+        return await self._bounded_usage_request(
+            endpoint, caps, _openai_endpoint_url(endpoint.base_url, "/responses"),
+            {"Authorization": f"Bearer {endpoint.api_key}"},
+            {"model": endpoint.model, "input": prompt, "store": False,
+             "reasoning": {"effort": "low"}, "max_output_tokens": 2048},
+        )
+
+    async def native_usage_probe(self, endpoint: EndpointConfig, prompt: str) -> bytes:
+        """One fixed native request, without negotiation, fallback or retries."""
+        caps = self._scoped_caps.get(id(endpoint))
+        if (
+            not caps or not caps.pinned or not caps.fixed_pair_limits
+            or endpoint.api_mode != "auto" or caps.supports_temperature
+        ):
+            raise ReferenceSettingsError("原生用量复核要求固定的签名双型号设置。")
+        if endpoint.provider == "anthropic" and caps.reasoning_effort is None:
+            url = _join_url(endpoint.base_url, "/v1/messages")
+            headers = {"x-api-key": endpoint.api_key, "anthropic-version": "2023-06-01"}
+            body = {
+                "model": endpoint.model, "max_tokens": 2048,
+                "messages": [{"role": "user", "content": prompt}],
+            }
+        elif endpoint.provider == "gemini" and caps.reasoning_effort == "low":
+            model = endpoint.model.removeprefix("models/")
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:-]*", model):
+                raise ReferenceSettingsError("请使用有效的 Gemini 型号或别名。")
+            url = _join_url(endpoint.base_url, f"/v1beta/models/{model}:generateContent")
+            headers = {"x-goog-api-key": endpoint.api_key}
+            body = {
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"maxOutputTokens": 2048, "thinkingConfig": {"thinkingLevel": "low"}},
+            }
+        else:
+            raise ReferenceSettingsError("原生用量复核设置不匹配。")
+        return await self._bounded_usage_request(endpoint, caps, url, headers, body)
+
+    async def _bounded_usage_request(self, endpoint, caps, url, headers, body) -> bytes:
+        # Reuse the job's egress checks, request hooks, timeout and connection pool.
+        await self._wait_for_pace(endpoint, caps)
+        async with self._get_client().stream(
+            "POST", url, headers={**headers, **endpoint.extra_headers}, json=body,
+            timeout=httpx.Timeout(endpoint.timeout_s),
+        ) as response:
+            if response.status_code != 200:
+                raise httpx.HTTPStatusError("Reasoning probe failed", request=response.request, response=response)
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(chunk) + len(body) > 2_000_000:
+                    raise ResponseTooLarge("Reasoning response too large")
+                body.extend(chunk)
+            return bytes(body)
+
     async def _call_openai_responses(
         self,
         endpoint: EndpointConfig,
@@ -1131,7 +1245,10 @@ class UnifiedLLMClient:
             except RequestStopped:
                 raise
             except Exception as exc:  # noqa: BLE001
-                return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
+                return LLMResponse(
+                    raw_error=describe_failure(*classify_failure(exc)),
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                )
 
             if attempt < 5 and _switch_route(resp, endpoint, caps):
                 caps.switched = True
@@ -1214,11 +1331,8 @@ class UnifiedLLMClient:
             text = "".join(chunks)
             if not text and not data.get("output") and isinstance(data.get("output_text"), str):
                 text = data["output_text"]
-            if caps.pinned and is_truncated and probe_kind in ("single_token", "tokenizer"):
-                return LLMResponse(
-                    raw_error="Output truncated with signed reference settings", truncated=True,
-                    latency_ms=round(latency_ms, 1),
-                )
+            if is_truncated and caps.fixed_limit(probe_kind):
+                return _signed_truncation(data, incomplete, latency_ms)
             if is_truncated and (not text.strip() or probe_kind == "single_token") and attempt < 4:
                 if not tried_disable_reasoning and not caps.requires_reasoning and caps.reasoning_effort != "none":
                     caps.reasoning_effort = "none"
@@ -1296,7 +1410,10 @@ class UnifiedLLMClient:
             except RequestStopped:
                 raise
             except Exception as exc:  # noqa: BLE001
-                return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
+                return LLMResponse(
+                    raw_error=describe_failure(*classify_failure(exc)),
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                )
 
             if attempt < 5 and _switch_route(resp, endpoint, caps):
                 caps.switched = True
@@ -1446,7 +1563,10 @@ class UnifiedLLMClient:
             except RequestStopped:
                 raise
             except Exception as exc:  # noqa: BLE001
-                return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
+                return LLMResponse(
+                    raw_error=describe_failure(*classify_failure(exc)),
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                )
 
             if caps.pinned and resp.status_code == 400:
                 return LLMResponse(raw_error="HTTP 400: signed reference settings rejected", latency_ms=latency_ms)
@@ -1479,11 +1599,8 @@ class UnifiedLLMClient:
             )
             stop_reason = data.get("stop_reason")
             is_truncated = stop_reason == "max_tokens"
-            if caps.pinned and is_truncated and probe_kind in ("single_token", "tokenizer"):
-                return LLMResponse(
-                    raw_error="Output truncated with signed reference settings", truncated=True,
-                    latency_ms=round(latency_ms, 1),
-                )
+            if is_truncated and caps.fixed_limit(probe_kind):
+                return _signed_truncation(data, stop_reason, latency_ms)
             if is_truncated and (not text.strip() or probe_kind == "single_token"):
                 if probe_kind == "behavioral" and caps.min_tokens_beh == OPUS_BEHAVIOR_LIMIT:
                     return LLMResponse(
@@ -1556,7 +1673,10 @@ class UnifiedLLMClient:
             except RequestStopped:
                 raise
             except Exception as exc:  # noqa: BLE001
-                return LLMResponse(raw_error=str(exc), latency_ms=(time.perf_counter() - t0) * 1000.0)
+                return LLMResponse(
+                    raw_error=describe_failure(*classify_failure(exc)),
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                )
 
             if caps.pinned and resp.status_code == 400:
                 return LLMResponse(raw_error="HTTP 400: signed reference settings rejected", latency_ms=latency_ms)
@@ -1596,11 +1716,8 @@ class UnifiedLLMClient:
                 text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and not p.get("thought"))
 
             is_truncated = finish_reason == "MAX_TOKENS"
-            if caps.pinned and is_truncated and probe_kind in ("single_token", "tokenizer"):
-                return LLMResponse(
-                    raw_error="Output truncated with signed reference settings", truncated=True,
-                    latency_ms=round(latency_ms, 1),
-                )
+            if is_truncated and caps.fixed_limit(probe_kind):
+                return _signed_truncation(data, finish_reason, latency_ms)
             if is_truncated and (not text.strip() or probe_kind == "single_token") and attempt < 3:
                 caps.gemini_disable_thinking = False
                 cur_limit = max(cur_limit * 2, 640 if probe_kind == "behavioral" else 256)
@@ -1624,7 +1741,7 @@ class UnifiedLLMClient:
                 prompt_tokens=usage.get("promptTokenCount"),
                 completion_tokens=generated,
                 response_id=data.get("responseId"),
-                echoed_model=data.get("modelVersion") or endpoint.model,
+                echoed_model=data.get("modelVersion"),
                 finish_reason=finish_reason,
                 truncated=is_truncated,
                 latency_ms=round(latency_ms, 1),

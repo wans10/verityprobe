@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK = r"""
 from pathlib import Path
 import base64, http.client, json, os, sys
+from verityprobe import __version__
 from verityprobe.web.app import STATIC_DIR
 home = Path.home() / '.verityprobe'
 pw = home / 'web-password'
@@ -37,7 +38,8 @@ def api(path, code=200, body=None, authenticated=True):
     assert secret not in data
     return data
 
-assert json.loads(api('/api/health',authenticated=False))['status']=='ok'
+health = json.loads(api('/api/health',authenticated=False))
+assert health['status']=='ok' and health['version']==__version__
 api('/',401,authenticated=False)
 api('/api/history',401,authenticated=False)
 api('/api/library',401,authenticated=False)
@@ -46,12 +48,23 @@ assert b'workbench.js' in api('/')
 for name in ('app.js','workbench.js','styles.css','workbench.css','favicon.svg'):
     assert api('/static/'+name)==(STATIC_DIR/name).read_bytes()
 assert json.loads(api('/api/presets'))['server'] is True
-assert json.loads(api("/api/library"))["count"] >= 6
-assert json.loads(api("/api/library"))["offline"]
-assert not json.loads(api("/api/library"))["automatic"]
+def library(action,version,count):
+    data=json.loads(api("/api/library"+action,body={} if action else None))
+    assert (data["version"],data["count"],data["error"])==(version,count,"")
+    assert data["offline"] and not data["automatic"]
+    profiles=json.loads(api("/api/profiles"))["profiles"]
+    assert sum(p["distributed"] for p in profiles)==count
+    if version==3:
+        assert sum(p["distributed"] and p["health"]["usable"] for p in profiles)==12
+
+if sys.argv[1]=='first':
+    library("",3,12)
+    library("/rollback",2,6)
+else:
+    library("",2,6)
+    library("/rollback",1,6)
+    library("/unpin",3,12)
 assert json.loads(api("/api/library/update",409,{}))["detail"]=="offline"
-profiles=json.loads(api("/api/profiles"))["profiles"]
-assert sum(p["distributed"] and p["health"]["usable"] for p in profiles) >= 6
 api('/api/keys',403,{'keys':{}})
 api('/api/jobs/identify',400,{'target_base_url':'https://unlisted.example','target_model':'x','target_api_key':''})
 assert not (home/'keys.json').exists()

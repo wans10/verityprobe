@@ -132,6 +132,26 @@ def paired_evidence(query: Answers, claim: Answers, other: Answers, *, n: int = 
     }
 
 
+def tokenizer_agreement(query: FingerprintProfile, *refs: FingerprintProfile) -> tuple[int, int]:
+    """Count comparable probe deltas and exact positive matches across all profiles."""
+    profiles = (query, *refs)
+    common = set(TOKENIZER_PAYLOADS)
+    for p in profiles:
+        if not p.tokenizer.available:
+            return 0, 0
+        common.intersection_update(p.tokenizer.deltas)
+    exact = sum(
+        all(
+            type(p.tokenizer.deltas[k]) is int
+            and p.tokenizer.deltas[k] > 0
+            and p.tokenizer.deltas[k] == query.tokenizer.deltas[k]
+            for p in profiles
+        )
+        for k in common
+    )
+    return len(common), exact
+
+
 def sibling_check(
     query: FingerprintProfile,
     claim: FingerprintProfile,
@@ -188,18 +208,8 @@ def sibling_check(
     ):
         return skip("settings")
     # Token counts are a veto, never a vote between siblings with the same tokenizer.
-    common = set(TOKENIZER_PAYLOADS)
-    for p in (query, *pair):
-        if not p.tokenizer.available:
-            return skip("tokenizer")
-        common.intersection_update(p.tokenizer.deltas)
-    if len(common) < 10 or any(
-        type(p.tokenizer.deltas[k]) is not int
-        or p.tokenizer.deltas[k] <= 0
-        or p.tokenizer.deltas[k] != query.tokenizer.deltas[k]
-        for p in (query, *pair)
-        for k in common
-    ):
+    shared, exact = tokenizer_agreement(query, *pair)
+    if shared < 10 or shared != exact:
         return skip("tokenizer")
     if any(not isinstance(row, CodedRow) for p in pair for row in p.single_token.values()):
         return skip("incomplete")

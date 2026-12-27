@@ -3,6 +3,8 @@ const state = {
   presets: [],
   server: false,
   profiles: [],
+  reasoningAvailable: false,
+  nativeUsage: {},
   probeQuality: null,
   history: [],
   historyFilter: "all",
@@ -10,7 +12,7 @@ const state = {
   lastJobId: null,
 };
 
-const STAGE_ORDER = ["preflight", "tokenizer", "stylometry", "hard_probes", "single_token"];
+const STAGE_ORDER = ["preflight", "tokenizer", "stylometry", "hard_probes", "single_token", "reasoning"];
 const GAUGE_ARC_LEN = 374;
 const _stopwatchTimers = {};
 
@@ -92,6 +94,8 @@ const I18N = {
     profile_quality_hint: "短答质量按该档位的计划次数计算。满 30 天提醒复核，不自动重采。历史版本只保存在本机，不参与识别。",
     reg_title: "本地与官方指纹库",
     reg_desc: "导出的指纹用于复核和共享。提交前请检查模型 ID、采集来源和输出片段。",
+    reasoning_option: "模型用量复核（实验，可能额外收费）",
+    pair_option: "仅比较该协议下两款型号的短答（实验）",
     recheck_hint: "实验性逐题复核（不增加请求。真实版本未入库时，可能更容易误认相近版本）",
     identify_title: "候选家族与模型 ID",
     identify_desc: "比较 Qwen、Kimi、GLM、Doubao、DeepSeek 等已录入的家族。需要至少两个家族，同家族有多个版本才能进一步区分 ID。",
@@ -173,6 +177,8 @@ const I18N = {
     profile_quality_hint: "Short-answer quality uses the planned sample size. Review reminders start after 30 days. No automatic requests. Local archives never enter rankings.",
     reg_title: "Local & Official Fingerprint Registry",
     reg_desc: "Review model IDs, provenance and output excerpts before sharing exported profiles.",
+    reasoning_option: "Model usage check (experimental, extra charges possible)",
+    pair_option: "Compare short answers from two signed references (experimental)",
     recheck_hint: "Experimental prompt recheck (no extra requests, higher risk of a wrong ID if the actual revision is missing)",
     identify_title: "Candidate families and model IDs",
     identify_desc: "Compare at least two enrolled families. Distinguishing model IDs requires multiple versions in the same family.",
@@ -197,6 +203,7 @@ function applyLang() {
   document.getElementById("langToggle").textContent = state.lang === "zh" ? "EN" : "中文";
   renderProviderDropdowns();
   renderProviderCards();
+  syncPairHint();
   renderProbeQuality();
   renderContrastProfiles();
   renderPlanResult();
@@ -214,6 +221,54 @@ function switchTab(tabName) {
   });
   if (tabName === "registry") loadProfiles();
   if (tabName === "history") loadHistory();
+}
+
+function syncPairHint() {
+  const box = document.getElementById("iPairHint");
+  const control = document.getElementById("iPair");
+  if (!box || !control) return;
+  const usage = document.getElementById("iReasoning");
+  if (usage) {
+    const provider = document.getElementById("iProvider").value;
+    const native = ["anthropic", "gemini"].includes(provider);
+    const supported = native ? typeof state.nativeUsage[provider] === "boolean"
+      : ["openai_compat", "responses"].includes(provider);
+    const visible = !control.disabled && control.checked && supported;
+    const available = native ? state.nativeUsage[provider] === true : state.reasoningAvailable;
+    document.getElementById("iReasoningOption").hidden = !visible;
+    usage.disabled = !visible || !available;
+    if (usage.disabled) usage.checked = false;
+    const zh = state.lang === "zh";
+    const task = provider === "anthropic"
+      ? (zh ? "Haiku / Opus · 优先队列" : "Haiku / Opus · Priority queue")
+      : (zh ? "Hydrogen / Carbon · 订单对账" : "Hydrogen / Carbon · Order reconciliation");
+    document.getElementById("iReasoningHint").textContent = available
+      ? native
+        ? (zh ? `${task}。比较总输出用量。短答有候选时最多追加 4 次请求，每次输出上限 2,048 Token，不重试。追加用量累计 10,000 Token 停发，末次可能略超。结果不改变型号判定。`
+          : `${task}. Compare total output only after a short-answer candidate. Up to 4 additional requests at 2,048 output tokens each. No retries. Stop at 10,000 tokens with possible final overrun. Attribution stays unchanged.`)
+        : (zh ? "仅限 Luna 与 Astra。短答有候选时，另发最多 12 次请求，每次输出上限 2,048 Token，不重试。追加用量累计 20,000 Token 停发，最后一次可能略超。结果不改变型号判定。"
+        : "Luna and Astra only. A short-answer candidate can trigger up to 12 additional requests at 2,048 output tokens each, without retries. Extra sampling stops at 20,000 tokens with possible final overrun. Attribution stays unchanged.")
+      : (zh ? "需要 V2 签名库和匹配的私有用量范围文件。未启用，不会追加请求。"
+        : "Requires signed V2 and matching private ranges. Disabled. No extra requests.");
+  }
+  box.hidden = !control.checked;
+  if (box.hidden) return;
+  const provider = document.getElementById("iProvider").value;
+  const family = {anthropic:"anthropic", gemini:"google"}[provider] || "openai";
+  const profiles = state.profiles.filter(p => p.distributed && p.family === family && p.pair_reference !== false);
+  const zh = state.lang === "zh";
+  if (profiles.length !== 2 || profiles.some(p => p.health?.tasks?.limited)) {
+    box.textContent = zh ? "找不到两份合格的签名基准，请先检查指纹库版本。"
+      : "Two eligible references are required. Check the signed library.";
+    return;
+  }
+  const names = profiles.map(p => p.model_id).sort().join(zh ? " 与 " : " and ");
+  const extra = family === "anthropic"
+    ? (zh ? "Claude 行为题和难题初始上限为 1,024 Token。" : "Claude behavior and hard tasks start at 1,024 tokens. ")
+    : "";
+  box.textContent = zh
+    ? `仅在 ${names} 两款中判断。扩展库仍使用原 V2 固定对照。标准档 203 次探针，预检和重试另计。按签名设置采样，短答与分词题上限为 256 Token。${extra}费用可能增加。长题可能走不同线路，真实型号也可能在库外。`
+    : `Choose only between ${names}. Expanded libraries retain the fixed V2 pair. Standard uses 203 probes plus preflight and retries. Signed settings allow 256 tokens for short answers and tokenizer probes. ${extra}Usage may increase. Longer tasks may be routed differently. Other models remain possible.`;
 }
 
 function targetProtocol(selection) {
@@ -524,6 +579,9 @@ async function loadProfiles() {
   const res = await fetch("/api/profiles");
   const data = await res.json();
   state.profiles = data.profiles || [];
+  state.reasoningAvailable = data.reasoning_available === true;
+  state.nativeUsage = data.native_usage_available || {};
+  syncPairHint();
   if (typeof workbench !== "undefined") workbench.refresh();
   renderContrastProfiles();
   state.probeQuality = data.probe_quality || null;
@@ -639,6 +697,266 @@ function similarityLabel(item) {
   return hasMeasuredSimilarity(item) ? (item.composite_similarity * 100).toFixed(1) + "%" : "—";
 }
 
+function taskRoutingBadge(status) {
+  const zh = state.lang === "zh";
+  if (status === "review") return zh ? "长题建议复测" : "Retest longer tasks";
+  if (status === "clue") return zh ? "长题有弱线索" : "Weak task clue";
+  return "";
+}
+
+// Keep translations available only for as long as the result remains on screen.
+const pairReports = new WeakMap();
+
+function pairCoverage(report) {
+  const info = report.reference_info?.pair_coverage;
+  const zh = state.lang === "zh";
+  const text = zh ? info?.summary_zh : info?.summary_en;
+  if (report.mode !== "identify" || !report.reference_info?.signed_pair ||
+      report.reference_info.library_version !== 2 || typeof text !== "string" || !text) return "";
+  return `<details class="pair-coverage"><summary>${zh ? "短答分流盲区" : "Short-answer routing limits"}</summary>
+    <p>${escapeHtml(text)}</p></details>`;
+}
+
+function reasoningPanel(report) {
+  const info = report.reference_info?.reasoning_check;
+  if (!info || !["consistent", "divergent", "limited", "skipped"].includes(info.status)) return "";
+  const zh = state.lang === "zh";
+  const native = info.metric === "total_output";
+  const joint = report.reference_info?.pair_consistency;
+  const jointText = zh ? joint?.summary_zh : joint?.summary_en;
+  const combined = typeof jointText === "string" && ["aligned","review","conflict","limited","skipped"].includes(joint?.status)
+    ? `<div class="pair-consistency" data-status="${joint.status}"><strong>${zh ? "联合复核" : "Combined check"}</strong><p>${escapeHtml(jointText)}</p></div>` : "";
+  const title = native ? (zh ? "输出用量复核 · 实验" : "Total output usage · Experimental")
+    : (zh ? "推理用量复核 · 实验" : "Reasoning usage · Experimental");
+  const message = zh ? info.summary_zh : info.summary_en;
+  const kinds = [["schedule","排程","Scheduling"],["queue","优先队列","Queue"],
+    ["grid","网格路径","Grid"],["ledger","订单对账","Ledger"]];
+  const review = info.review;
+  const flagged = info.status === "consistent" && info.opposite === 1 &&
+    review?.reason === "single_opposite" && Number.isInteger(review.question) &&
+    review.question >= 1 && review.question <= 3 &&
+    kinds.some(([name]) => name === review.task && info.by_task?.[name]?.opposite === 1);
+  const lines = kinds.map(([name, cn, en]) => {
+    const counts = info.by_task?.[name] || {};
+    const a = Number(counts.matching || 0), b = Number(counts.opposite || 0);
+    if (!a && !b) return "";
+    const mark = flagged && review.task === name
+      ? `<span class="reasoning-review">${zh ? `建议复测第 ${review.question} 题` : `Retest question ${review.question}`}</span>`
+      : "";
+    return `<li>${zh ? cn : en} <b>${a} / ${a+b}</b>${mark}</li>`;
+  }).join("");
+  const detail = lines && !(native && info.status === "limited") ? `<small>${zh ? "与短答候选一致的题数 / 可区分题数" : "Agree with short answers / decisive tasks"}</small><ul>${lines}</ul>` : "";
+  return `<section class="reasoning-evidence" data-status="${info.status}"${flagged ? ' data-review="single"' : ""}>
+    ${combined}<strong>${title}</strong>${native && info.status === "limited"
+      ? `<span class="usage-limited">${zh ? "证据不足" : "Inconclusive"}</span>` : ""}
+    <p>${escapeHtml(message || "")}</p>${detail}
+  </section>`;
+}
+
+function taskRoutingPanel(report, compact = false) {
+  const data = report.reference_info?.task_routing;
+  if (!data || !["clue", "review", "limited"].includes(data.status)) return "";
+  const zh = state.lang === "zh";
+  const badge = taskRoutingBadge(data.status);
+  if (compact) return badge ? `<small class="task-routing-note">${badge}</small>` : "";
+  const repeated = data.behavior?.panel || data.hard?.panel;
+  const title = repeated
+    ? (zh ? "长题分流复核 · 重复采样基准" : "Task routing · Repeated references")
+    : (zh ? "长题分流复核" : "Task routing");
+  const label = data.status === "limited"
+    ? (zh ? "无法确认来源" : "Origin unconfirmed")
+    : data.status === "review" ? (zh ? "建议复测" : "Retest") : (zh ? "弱线索" : "Weak clue");
+  const message = zh ? data.summary_zh : data.summary_en;
+  const refs = [data.reference, data.alternative].filter(Boolean).map(escapeHtml).join(" / ");
+  return `<section class="task-routing" data-status="${data.status}">
+    <div><strong>${title}</strong><span>${label}</span></div>
+    <p>${escapeHtml(message)}</p>
+    <small>${zh ? "参照" : "Reference"} · ${refs}</small>
+    <small>${zh ? "短答候选不代表长题来源。请用相同配置单独复测相关题型。" : "Short answers cannot establish the source of longer replies. Recheck those tasks under matching settings."}</small>
+  </section>`;
+}
+
+function retestPanel(report, compact = false) {
+  const info = report.reference_info;
+  if (report.mode !== "registry" || info?.library_version !== 3 ||
+      report.similarity_status !== "measured" || info.sampling_mismatch !== false) return "";
+  const zh = state.lang === "zh", s = info.broad_shift;
+  if (report.verdict === "SUSPICIOUS_MODIFIED" && info.retest_detail?.same_samples === true) {
+    const labels = {
+      tasks: ["长题证据不足","Incomplete long tasks"],
+      routing: ["请分时复测","Repeat at a different time"],
+      counts: ["核对分词计数","Check token counts"],
+      peer_direction: ["同厂商参考方向不稳定","Unstable comparison with peers"],
+      sensitive: ["删题复算不稳定","Sensitive to prompt removal"],
+      borderline: ["需独立样本","Fresh sample needed"],
+    };
+    const reasons = info.retest_detail.reasons;
+    if (!compact || !Array.isArray(reasons) || !reasons.length ||
+        !reasons.every(k => typeof k === "string" && Object.hasOwn(labels, k))) return "";
+    return `<small class="sibling-brief">${reasons.map(k => labels[k][zh ? 0 : 1]).join(" · ")}</small>`;
+  }
+  if (report.verdict !== "FAKE_SPOOFED" || s?.same_samples !== true ||
+      s.original_verdict !== "SUSPICIOUS_MODIFIED" || ![11,12].includes(s.tokenizer_items) ||
+      s.hard_counts !== 4 || info.prompt_shift?.triggered !== false || info.within_provider?.triggered ||
+      !Number.isInteger(s.varying_prompts) || s.varying_prompts < 8 || s.varying_prompts > 18) return "";
+  const tests=[s.overall_p, s.choice_p, s.other_p, s.varying_p, s.worst_deletion_p, s.two_deletion_p, info.prompt_shift.six_bound];
+  const limits=[0.001,0.001,0.001,0.001,0.05,0.01,0.01];
+  if (!tests.every((v,i) => Number.isFinite(v) && v > 0 && v <= limits[i])) return "";
+  const title = zh ? "每组去掉任意两题后仍有偏移" : "Differences persist after removing two prompts";
+  if (compact) return `<small class="sibling-brief">${title}</small>`;
+  const p = s.two_deletion_p.toPrecision(3);
+  const text = zh
+    ? `72 次复算中最大的 p 值为 ${p}。实际核对了 ${s.tokenizer_items}/12 项分词增量和 4 道完整难题的输入计数，没有补算缺失项。`
+    : `The largest p-value across 72 checks was ${p}. The scan verified ${s.tokenizer_items}/12 tokenizer deltas and input counts from four completed hard tasks. Missing counts were left missing.`;
+  return `<section class="sibling-panel broad-shift"><strong>${title}</strong>
+    <p class="card-hint">${text}</p>
+    <p class="card-hint">${zh ? "计数只用于检查可比性。复核使用同批样本，无法确认实际型号。" : "Counts only check comparability. These checks reuse one sample and cannot establish identity."}</p></section>`;
+}
+
+function withinProviderPanel(report, compact = false) {
+  const info = report.reference_info;
+  const check = info?.within_provider;
+  if (report.mode !== "registry" || report.verdict !== "FAKE_SPOOFED" ||
+      report.similarity_status !== "measured" || info?.library_version !== 3 ||
+      check?.original_verdict !== "SUSPICIOUS_MODIFIED" || check.same_samples !== true ||
+      check.triggered !== true || info.prompt_shift?.triggered !== false || info.directional_shift ||
+      info.sampling_mismatch !== false || !Number.isInteger(check.varying_prompts) ||
+      check.varying_prompts < 6 || check.varying_prompts > 18) return "";
+  const tests = [check.overall_p, check.choice_p, check.other_p, check.worst_deletion_p, check.varying_p];
+  const limits = [0.001, 0.01, 0.01, 0.05, 0.01];
+  if (!tests.every((v,i) => Number.isFinite(v) && v > 0 && v <= limits[i])) return "";
+  const zh = state.lang === "zh";
+  const title = zh ? "同厂商复核 · 两组回答均有偏移" : "Both groups differ from the claimed model";
+  if (compact) return `<small class="sibling-brief">${title}</small>`;
+  const [all, choices, other, worst, varying] = tests.map(v => v.toPrecision(3));
+  const details = zh
+    ? `总变差距离的精确检验 p 值为全卷 ${all}、数字与选择题 ${choices}、其余短答 ${other}。逐题删除后的最大分组 p 值为 ${worst}，仅保留回答有变化的 ${check.varying_prompts} 道题后为 ${varying}。`
+    : `Exact total variation tests gave p = ${all} overall, ${choices} for numbers and choices, and ${other} elsewhere. The largest group p after omitting one prompt was ${worst}. The ${check.varying_prompts} prompts with varied answers gave p = ${varying}.`;
+  return `<section class="sibling-panel within-provider"><strong>${title}</strong>
+    <p class="card-hint">${details}</p>
+    <p class="card-hint">${zh ? "复算使用同批样本。p 值不能解释为换模概率，无法据此确定实际型号。" : "These checks reuse one sample. The p-values cannot establish a substitution probability or identify the model."}</p></section>`;
+}
+
+function directionalPanel(report, compact = false) {
+  const s = report.reference_info?.directional_shift;
+  if (report.mode !== "registry" || report.verdict !== "FAKE_SPOOFED" ||
+      report.similarity_status !== "measured" || s?.same_samples !== true ||
+      s.original_verdict !== "SUSPICIOUS_MODIFIED") return "";
+  const k = s.rivals, n = s.varying_prompts;
+  const values = [s.toward_p, s.choice_p, s.other_p, s.varying_p, s.reverse_p, s.alternative_p];
+  if (!Number.isInteger(k) || k < 1 || k > 3 || !Number.isInteger(n) || n < 3 || n > 18 ||
+      !values.every(x => Number.isFinite(x) && x > 0 && x <= 1) ||
+      s.toward_p > 0.001/k || Math.max(s.choice_p, s.other_p, s.varying_p) > 0.05/k ||
+      Math.min(s.reverse_p, s.alternative_p) < 0.05) return "";
+  const zh = state.lang === "zh";
+  const title = zh ? "两组短答偏向同一份参考" : "Both groups favor one alternative";
+  if (compact) return `<small class="sibling-brief">${title}</small>`;
+  const [p, a, b, v] = values.map(x => x.toPrecision(4));
+  const detail = zh
+    ? `另外 ${k} 份同厂商参考中有一份符合条件。整体方向检验 p = ${p}，数字与选择题 ${a}，其余题目 ${b}。只保留回答有变化的 ${n} 道题后 p = ${v}。`
+    : `One of ${k} same-provider alternatives passed. Directional p = ${p}. Numbers and choices ${a}, other prompts ${b}. The ${n} prompts with varied replies gave p = ${v}.`;
+  return `<section class="sibling-panel directional-shift"><strong>${title}</strong>
+    <p class="card-hint">${detail}</p>
+    <p class="card-hint">${zh ? "复算使用同一批样本，无法确认实际型号。" : "This reuses the same sample and cannot establish identity."}</p></section>`;
+}
+
+function promptShiftPanel(report, compact = false) {
+  const s = report.reference_info?.prompt_shift;
+  if (report.mode !== "registry" || s?.same_samples !== true ||
+      report.similarity_status !== "measured" || s.original_verdict !== "SUSPICIOUS_MODIFIED") return "";
+  const values = [s.choice_bound, s.other_bound, s.six_bound, s.varying_bound];
+  if (!values.every(x => Number.isFinite(x) && x > 0 && x <= 1)) return "";
+  const alert = values[0] <= 0.01 && values[1] <= 0.01 && values[2] <= 0.05 && values[3] <= 0.05;
+  if (s.triggered !== alert || report.verdict !== (alert ? "FAKE_SPOOFED" : "SUSPICIOUS_MODIFIED")) return "";
+  const zh = state.lang === "zh";
+  const label = alert ? (zh ? "两组短答均明显偏移" : "Both prompt groups shifted")
+    : (zh ? "分组复核后仍建议复测" : "Retest still advised");
+  if (compact) return alert ? `<small class="sibling-brief">${label}</small>` : "";
+  const [a, b, c, d] = values.map(x => x.toPrecision(4));
+  const detail = zh
+    ? `校正后 p 值上界为数字与选择题 ${a}、其余题目 ${b}、全卷至少六题偏移 ${c}、忽略全相同回答后 ${d}。四项分别须不超过 0.01、0.01、0.05、0.05。`
+    : `Adjusted p-value bounds for numbers and choices ${a}, other prompts ${b}, six or more shifts ${c}, excluding unanimous answers ${d}. Limits are 0.01, 0.01, 0.05 and 0.05 respectively.`;
+  return `<section class="sibling-panel prompt-shift"><strong>${label}</strong>
+    <p class="card-hint">${detail}</p>
+    <p class="card-hint">${zh ? "复算使用相同的 180 对短答，不能确定实际型号。" : "The same 180 answer pairs are reused. They cannot establish identity."}</p></section>`;
+}
+
+function claimCheckPanel(report, compact = false) {
+  const info = report.reference_info;
+  const s = info?.claim_check, c = info?.count_conflict;
+  if (report.mode !== "registry" || report.similarity_status !== "sampling_mismatch" ||
+      info?.sampling_mismatch !== true || info.library_version !== 3 || s?.same_samples !== true ||
+      c?.library_version !== 3 || info.cross_provider || !["INCONCLUSIVE","SUSPICIOUS_MODIFIED"].includes(s.original_verdict)) return "";
+  const zh = state.lang === "zh";
+  if (s.reason !== "claim_conflict") {
+    const notes = {
+      tasks: ["长题证据不足", "Incomplete long tasks"],
+      counts: ["分词计数不完整", "Incomplete token counts"],
+      settings: ["请核对推理设置", "Check reasoning settings"],
+      insufficient_support: ["短答证据不足以排除声明", "Short answers do not rule out the claim"],
+    };
+    if (!compact || report.verdict !== s.original_verdict || !Object.hasOwn(notes, s.reason)) return "";
+    return `<small class="sibling-brief">${notes[s.reason][zh ? 0 : 1]}</small>`;
+  }
+  const gaps = [s.choice_js_gap, s.other_js_gap, s.choice_tv_gap, s.other_tv_gap];
+  if (report.verdict !== "FAKE_SPOOFED" || c.common !== 12 || c.matching_references !== 4 ||
+      !gaps.every(v => Number.isFinite(v) && v >= 0.06 && v <= 1) ||
+      ![s.minimum_js_lead, s.minimum_tv_lead].every(v => Number.isFinite(v) && v > 0 && v <= 1) ||
+      !Number.isInteger(s.varying_prompts) || s.varying_prompts < 6 || s.varying_prompts > 18) return "";
+  const title = zh ? "两组短答均偏离声明厂商" : "Both groups differ from the declared provider";
+  if (compact) return `<small class="sibling-brief">${title}</small>`;
+  const [a,b,c1,d] = gaps.map(v => v.toPrecision(3));
+  const text = zh
+    ? `数字与选择题、其余题目的 JS 散度差分别为 ${a}、${b}，总变差距离差分别为 ${c1}、${d}。两项都使用同一批回答。`
+    : `Gaps for numbers and choices, then the remaining prompts, were ${a} and ${b} by JS divergence and ${c1} and ${d} by total variation. Both measures reuse the same answers.`;
+  return `<section class="sibling-panel claim-check"><strong>${title}</strong>
+    <p class="card-hint">${text}</p>
+    <p class="card-hint">${zh ? "距离差不能解读为换模概率，也无法据此确定实际厂商或型号。" : "The gaps cannot establish identity or a probability of substitution."}</p></section>`;
+}
+
+function crossProviderPanel(report, compact = false) {
+  const info = report.reference_info;
+  const s = info?.cross_provider, c = info?.count_conflict, first = info?.family_review;
+  if (report.mode !== "registry" || report.verdict !== "FAKE_SPOOFED" ||
+      report.similarity_status !== "sampling_mismatch" || info?.sampling_mismatch !== true ||
+      info.library_version !== 3 || s?.same_samples !== true ||
+      s.original_verdict !== "SUSPICIOUS_MODIFIED" || first?.original_verdict !== "INCONCLUSIVE" ||
+      first.stable_prompts !== 18 || first.matched_family !== s.matched_family ||
+      !["openai", "anthropic", "google"].includes(s.matched_family) ||
+      c?.matched_family !== s.matched_family || c.common !== 12 || c.matching_references !== 4 ||
+      !Number.isInteger(s.varying_prompts) || s.varying_prompts < 6 || s.varying_prompts > 18) return "";
+  const gaps = [s.choice_gap, s.other_gap, s.minimum_drop_gap, s.minimum_varying_gap];
+  if (!gaps.every(n => Number.isFinite(n) && n > 0 && n <= 1) ||
+      Math.min(s.choice_gap, s.other_gap) < 0.06) return "";
+  const zh = state.lang === "zh";
+  const title = zh ? "跨厂商差异 · 两组短答与分词一致" : "Both groups support the token-count warning";
+  if (compact) return `<small class="sibling-brief">${title}</small>`;
+  const [a, b] = gaps.map(n => n.toPrecision(3));
+  const text = zh
+    ? `数字与选择题的平均距离领先 ${a}，其余短答领先 ${b}。只保留回答有变化的 ${s.varying_prompts} 道题，两组仍指向同一厂商。距离差不代表概率。`
+    : `Mean distance gaps were ${a} for numbers and choices and ${b} for the other prompts. Both groups still favored one provider using only the ${s.varying_prompts} prompts with varied replies. Gaps are not probabilities.`;
+  return `<section class="sibling-panel cross-provider"><strong>${title}</strong>
+    <p class="card-hint">${text}</p>
+    <p class="card-hint">${zh ? "推理设置不同，无法比较相似度或确认实际型号。请对齐设置后独立复测。" : "Reasoning settings differ. Similarity and identity are unavailable. Retest independently with matched settings."}</p></section>`;
+}
+
+function reviewBadge(report) {
+  if (report.mode !== "registry" || report.verdict !== "SUSPICIOUS_MODIFIED") return "";
+  const info = report.reference_info;
+  const cross = info?.family_review;
+  const meter = info?.metering_review;
+  const zh = state.lang === "zh";
+  let label;
+  if (cross?.original_verdict === "INCONCLUSIVE" && cross.same_samples === true &&
+      cross.stable_prompts === 18 && report.similarity_status === "sampling_mismatch") {
+    label = zh ? "跨厂商差异，优先复测" : "Retest cross-provider differences";
+  } else if (meter?.original_verdict === "FAKE_SPOOFED" && meter.same_samples === true &&
+             meter.stable_prompts === 18 && report.similarity_status === "measured") {
+    label = zh ? "短答与分词计数有分歧" : "Answers and token counts disagree";
+  }
+  return label ? `<small class="sibling-brief">${label}</small>` : "";
+}
+
 function siblingPanel(report, compact = false) {
   const check = report.reference_info?.sibling_check;
   if (report.mode !== "registry" || !check?.claim || !check?.other) return "";
@@ -657,8 +975,20 @@ function siblingPanel(report, compact = false) {
     incomplete: ["需要完整的标准档短答", "Complete standard samples required"],
   };
   if (!Object.hasOwn(notes,reason)) return "";
-  const label = escapeHtml(notes[reason][zh ? 0 : 1]);
+  const retest = report.reference_info?.sibling_retest;
+  const supported = check.available && reason === "other" &&
+    ["SUSPICIOUS_MODIFIED", "FAKE_SPOOFED"].includes(report.verdict) &&
+    retest?.alternative === other && retest?.same_samples === true &&
+    retest?.stable_prompts === 18 && Number.isFinite(retest.alternative_p) &&
+    retest.alternative_p >= 0.05 && retest.alternative_p <= 1;
+  const label = escapeHtml(supported
+    ? (zh ? `建议优先对照 ${other} 复测` : `Retest against ${other} first`)
+    : notes[reason][zh ? 0 : 1]);
   if (compact) return `<small class="sibling-brief">${label}</small>`;
+  const extra = supported ? `<p class="card-hint">${zh
+    ? "同一批样本与另一款基准未见明显差异。逐一移除任意一道短答题后仍支持该方向。实际型号可能未入库。"
+    : "The same sample passed the alternative comparison. The direction held after dropping each short prompt. The actual model may be outside the library."}
+    ${zh ? "另一款的短答检验" : "Alternative short-answer test"} p = ${retest.alternative_p.toPrecision(4)}</p>` : "";
   const details = check.available ? `
     <p class="card-hint">${zh
       ? "渠道设置也可能造成差异。请保留原有告警，核对版本和采样配置后再复测。仅比较两款型号，不能确认身份或排除少量分流。"
@@ -672,23 +1002,28 @@ function siblingPanel(report, compact = false) {
     </details>` : "";
   return `<section class="sibling-panel">
     <div>${zh ? "同族型号复核" : "Sibling comparison"} · <code>${escapeHtml(claim)}</code> / <code>${escapeHtml(other)}</code></div>
-    <strong>${label}</strong>${details}</section>`;
+    <strong>${label}</strong>${extra}${details}</section>`;
 }
 
-function renderReport(report, containerId, jobId) {
+function renderReport(report, containerId, jobId, scroll = true) {
   const el = document.getElementById(containerId);
   el.classList.remove("hidden");
 
   const summary = state.lang === "zh" ? report.summary_zh : report.summary_en;
   const zh = state.lang === "zh";
   const decision = report.identification;
-  const title = report.mode === "identify"
-    ? (zh ? "库内候选分析" : "Attribution only")
+  const pair = report.mode === "identify" && report.reference_info?.signed_pair;
+  const title = pair
+    ? (zh ? "限定两款的短答候选 · " : "Short-answer candidate within this pair · ") +
+      (pair.candidate || (zh ? "证据不足" : "Inconclusive"))
+    : report.mode === "identify" ? (zh ? "库内候选分析" : "Attribution only")
     : verdictText(report.verdict);
   const refId = report.reference_info?.model_id;
   const metricLabel = hasMeasuredSimilarity(report)
-    ? (zh ? "相似度" : "Similarity")
-    : (zh ? "证据不足" : "Insufficient");
+    ? (pair ? (zh ? "库内最高相似度" : "Top library score") : (zh ? "相似度" : "Similarity"))
+    : report.similarity_status === "sampling_mismatch"
+      ? (zh ? "设置不可比" : "Settings differ")
+      : (zh ? "证据不足" : "Insufficient");
   const stats = report.layers?.find((l) => l.name === "single_token")?.details;
   const sideRates = stats?.target_valid_rate != null && stats?.ref_valid_rate != null
     ? ` (${zh ? "目标有效率" : "target valid"} ${(Number(stats.target_valid_rate) * 100).toFixed(1)}% · ${zh ? "基准有效率" : "ref valid"} ${(Number(stats.ref_valid_rate) * 100).toFixed(1)}%)`
@@ -768,7 +1103,9 @@ function renderReport(report, containerId, jobId) {
     report.closest_models && report.closest_models.length
       ? `<div class="card" style="margin-bottom:0">
           <h3 class="card-title">🔎 ${state.lang === "zh" ? "库内模型相似度排名" : "Model similarity"}</h3>
-          ${decision && !decision.model_id
+          ${pair
+            ? `<p class="card-hint">${zh ? "本次双型号比较只适用于所选范围。排名第一不能确认身份。" : "The pair result applies to two models only. Rank alone cannot establish identity."}</p>`
+            : decision && !decision.model_id
             ? `<p class="card-hint">${zh ? "本次未给出具体型号。下列排名只比较库内样本，真实版本可能未入库。" : "No model ID assigned. The ranking only compares enrolled samples. The actual version may be missing."}</p>`
             : ""}
           ${report.closest_models
@@ -1008,6 +1345,15 @@ function renderReport(report, containerId, jobId) {
         </div>
       </div>
     </div>
+    ${pairCoverage(report)}
+    ${reasoningPanel(report)}
+    ${taskRoutingPanel(report)}
+    ${claimCheckPanel(report)}
+    ${crossProviderPanel(report)}
+    ${retestPanel(report)}
+    ${withinProviderPanel(report)}
+    ${directionalPanel(report)}
+    ${promptShiftPanel(report)}
     ${siblingPanel(report)}
     ${diagHtml}
     ${redFlagsHtml}
@@ -1023,7 +1369,11 @@ function renderReport(report, containerId, jobId) {
       ${exportLinks}
     </div>
   `;
-  el.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (report.reference_info?.reasoning_check || report.reference_info?.pair_review || report.reference_info?.pair_coverage) {
+    const panel = el.querySelector?.(".verdict-banner");
+    if (panel) pairReports.set(panel, { report, containerId, jobId });
+  }
+  if (scroll) el.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function clearReportArea(containerId, errId) {
@@ -1112,7 +1462,8 @@ function streamJob(jobId, prefix, onDone, subtitleText) {
     const evt = JSON.parse(ev.data);
     if (evt.type === "progress") {
       const ratio = evt.total > 0 ? Math.min(0.99, evt.done / evt.total) : 0.05;
-      txt.textContent = evt.message || "处理中...";
+      txt.textContent = (evt.stage === "reasoning" && state.lang === "en")
+        ? "Checking model usage…" : evt.message || "处理中...";
       if (evt.pause_seconds > 0) {
         const until = performance.now() + Number(evt.pause_seconds) * 1000;
         const tick = () => {
@@ -1249,6 +1600,11 @@ function historyModeLabel(item) {
   const zh = state.lang === "zh";
   if (item.mode === "demo") return zh ? "模拟" : "Demo";
   if (item.mode === "identify") {
+    if (item.pair_review === true) return zh ? "溯源 · 证据有分歧" : "Attribution · Evidence differs";
+    if (item.task_usage_review === true) return zh ? "溯源 · 长题与用量待复测" : "Attribution · Retest tasks and usage";
+    if (item.total_output_check) return zh ? "溯源 · 输出用量复核" : "Attribution · Total output usage";
+    if (item.reasoning_check) return zh ? "溯源 · 推理用量复核" : "Attribution · Reasoning usage";
+    if (item.signed_pair) return zh ? "溯源 · 双型号短答" : "Attribution · Short-answer pair";
     if (item.identification?.recheck_siblings) return zh ? "溯源 · 逐题复核" : "Attribution · Recheck";
     return zh ? "溯源" : "Attribution";
   }
@@ -1302,8 +1658,10 @@ function renderHistoryTable() {
             <td style="white-space:nowrap;font-size:0.78rem;color:var(--text-muted)">${escapeHtml(formatDateTime(it.created_at))}</td>
             <td><code>${escapeHtml(it.claimed_model)}</code></td>
             <td style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.78rem;color:var(--text-muted)" title="${escapeHtml(it.target_base_url)}">${escapeHtml(it.target_base_url)}</td>
-            <td style="font-size:0.78rem">${historyModeLabel(it)}</td>
-            <td>${it.mode === "identify" ? "候选分析" : verdictBadgeShort(it.verdict)}</td>
+            <td style="font-size:0.78rem">${historyModeLabel(it)}${it.reasoning_review === true
+              ? `<small class="task-routing-note">${state.lang === "zh" ? "单题建议复测" : "Retest one question"}</small>` : ""}</td>
+            <td>${it.mode === "identify" ? "候选分析" : verdictBadgeShort(it.verdict)}${taskRoutingBadge(it.task_status)
+              ? `<small class="task-routing-note">${taskRoutingBadge(it.task_status)}</small>` : ""}</td>
             <td>${it.identification && it.identification.level !== "unknown" ? escapeHtml(it.identification.family) : "—"}</td>
             <td>${similarityLabel(it)}</td>
             <td style="white-space:nowrap">${Number(it.duration_s || 0).toFixed(1)}s</td>
@@ -1706,6 +2064,11 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("langToggle").addEventListener("click", () => {
     state.lang = state.lang === "zh" ? "en" : "zh";
     applyLang();
+    document.querySelectorAll(".verdict-banner").forEach((panel) => {
+      const saved = pairReports.get(panel);
+      if (saved) renderReport(saved.report, saved.containerId, saved.jobId, false);
+    });
+    if (state.history.length) renderHistoryTable();
   });
 
   document.querySelectorAll('input[name="vMode"]').forEach((r) => {
@@ -1914,12 +2277,25 @@ document.addEventListener("DOMContentLoaded", () => {
   // Identify form
   const identifyDepth = document.getElementById("iDepth");
   const recheck = document.getElementById("iRecheck");
+  const pair = document.getElementById("iPair");
+  const usage = document.getElementById("iReasoning");
+  const iProvider = document.getElementById("iProvider");
   const syncRecheck = () => {
-    recheck.disabled = identifyDepth.value === "quick";
+    const supported = identifyDepth.value === "standard" && iProvider.value !== "chat_completions";
+    pair.disabled = !supported;
+    if (!supported) pair.checked = false;
+    document.getElementById("iPairOption").classList.toggle("hidden", !supported);
+    syncPairHint();
+    recheck.disabled = identifyDepth.value === "quick" || pair.checked;
     if (recheck.disabled) recheck.checked = false;
     document.getElementById("iRecheckOption").classList.toggle("hidden", recheck.disabled);
   };
   identifyDepth.addEventListener("change", syncRecheck);
+  pair.addEventListener("change", syncRecheck);
+  iProvider.addEventListener("change", () => {
+    if (usage) usage.checked = false;
+    syncRecheck();
+  });
   syncRecheck();
   document.getElementById("identifyForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1938,7 +2314,11 @@ document.addEventListener("DOMContentLoaded", () => {
           ...targetProtocol(document.getElementById("iProvider").value),
           target_model: targetModel,
           depth: identifyDepth.value,
-          recheck_siblings: identifyDepth.value !== "quick" && recheck.checked,
+          recheck_siblings: !pair.checked && identifyDepth.value !== "quick" && recheck.checked,
+          signed_pair: !pair.disabled && pair.checked,
+          ...(usage && !usage.disabled && usage.checked && pair.checked
+            ? (["anthropic","gemini"].includes(iProvider.value) ? {usage_check:true} : {reasoning_check:true})
+            : {}),
         }),
       });
       const data = await res.json();

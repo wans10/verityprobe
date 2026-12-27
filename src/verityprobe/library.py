@@ -27,6 +27,7 @@ from verityprobe.public_registry import _identity, _metrics, _quality, _require,
 from verityprobe.registry import _compute_profile_sha256, enrollment_id
 from verityprobe.stats import compute_self_split_half_jsd
 from verityprobe.task_coverage import task_coverage
+from verityprobe.task_panel import GROUPS, usable_ids, validate_panel
 
 PUBLIC_KEY = bytes.fromhex("eae83445f4485371406a828c58b90b234772d827e92fc4827433e3f5a62024bd")
 BUNDLED = Path(__file__).parent / "data" / "library-v1.json"
@@ -182,7 +183,8 @@ def validate_for_signing(payload: dict) -> None:
 
 
 def _parse_payload(data: dict, *, legacy: bool) -> Release:
-    _require(set(data) == {"format", "version", "pack", "released", "profiles"}, "metadata")
+    fields = {"format", "version", "pack", "released", "profiles"}
+    _require(set(data) in (fields, fields | {"task_panels"}), "metadata")
     _require(
         type(data["format"]) is int and data["format"] == 1 and data["pack"] == PROBE_PACK_VERSION,
         "format",
@@ -194,15 +196,40 @@ def _parse_payload(data: dict, *, legacy: bool) -> Release:
     )
     _require(isinstance(data["profiles"], list) and 1 <= len(data["profiles"]) <= 100, "size")
     profiles = tuple(_profile(row, released, data["version"]) for row in data["profiles"])
-    if not legacy and not all(
-        task_coverage(p)["sufficient"] for p in profiles
-    ):
+    if not legacy and not all(task_coverage(p)["sufficient"] for p in profiles):
         raise LibraryError("insufficient_tasks")
     _require(len({p.model_id.casefold() for p in profiles}) == len(profiles), "duplicate model")
     _require(len({p.profile_id.casefold() for p in profiles}) == len(profiles), "duplicate ID")
     _require(
         len({canonical(v["rows"]) for v in data["profiles"]}) == len(profiles), "duplicate answers"
     )
+    if "task_panels" in data:
+        panels = data["task_panels"]
+        _require(data["version"] >= 3 and isinstance(panels, dict) and panels, "task_panels")
+        _require(panels.keys() <= {p.model_id for p in profiles}, "task_models")
+        for p, row in zip(profiles, data["profiles"], strict=True):
+            if p.model_id not in panels:
+                continue
+            panel = panels[p.model_id]
+            validate_panel(row, panel)
+            peers = [q for q in profiles if q.family == p.family and q is not p]
+            _require(
+                len(peers) == 1
+                and peers[0].model_id in panels
+                and peers[0].sampling_settings == p.sampling_settings,
+                "task_pair",
+            )
+            p._task_panel = panel
+        for p in profiles:
+            if p._task_panel:
+                peer = next(q for q in profiles if q is not p and q.family == p.family)
+                _require(
+                    all(
+                        len(usable_ids(p._task_panel, peer._task_panel, k)) >= n
+                        for k, (_, n) in GROUPS.items()
+                    ),
+                    "task_overlap",
+                )
     return Release(data["version"], data["released"], profiles)
 
 

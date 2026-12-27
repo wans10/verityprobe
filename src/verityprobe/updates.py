@@ -21,7 +21,11 @@ from verityprobe.library import (
     decode_release,
 )
 
-ORIGIN = "https://raw.githubusercontent.com/wans10/verityprobe/fingerprints/library-v1.json"
+# The original signed file stays available for calibrated V2 pair comparisons.
+EXPANDED_BUNDLE = BUNDLED.with_name("library-expanded-v1.json")
+CURRENT_BUNDLE = EXPANDED_BUNDLE
+_BASE = "https://raw.githubusercontent.com/wans10/verityprobe/fingerprints/"
+ORIGIN = _BASE + CURRENT_BUNDLE.name
 INTERVAL = 86400
 
 
@@ -43,7 +47,7 @@ async def fetch_release(transport=None) -> bytes:
 
 
 class LibraryStore:
-    def __init__(self, root: Path | None = None, bundled: Path = BUNDLED):
+    def __init__(self, root: Path | None = None, bundled: Path = CURRENT_BUNDLE):
         self.path = (root or DEFAULT_HOME) / "library.sqlite3"
         self.bundled = bundled
 
@@ -71,15 +75,19 @@ class LibraryStore:
         built = decode_release(self.bundled.read_bytes())
         available = {built.version: built}
         selected, enabled, checked, error = None, 1, 0, ""
-        # A previous client may have pinned release 1. Its built-in bytes were
-        # never stored in SQLite. Honor that choice across an application upgrade.
-        if self.bundled == BUNDLED and built.version > 1:
-            try:
-                previous_bundle = decode_release(LEGACY_BUNDLE.read_bytes())
-                if previous_bundle.version == 1:
-                    available[1] = previous_bundle
-            except (OSError, LibraryError):
-                error = "corrupt_cache"
+        # Bundled snapshots are never written to the database. Keep earlier
+        # pins and offline rollback working after upgrading the package.
+        if self.bundled in (BUNDLED, EXPANDED_BUNDLE):
+            for number, path in ((1, LEGACY_BUNDLE), (2, BUNDLED)):
+                if number >= built.version:
+                    continue
+                try:
+                    previous_bundle = decode_release(path.read_bytes())
+                    if previous_bundle.version != number:
+                        raise LibraryError("version_conflict")
+                    available[number] = previous_bundle
+                except (OSError, LibraryError):
+                    error = "corrupt_cache"
         high = built.version
         if db is not None:
             settings = db.execute(

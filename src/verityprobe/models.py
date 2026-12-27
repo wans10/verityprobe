@@ -6,7 +6,14 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
 
-from pydantic import BaseModel, Field, computed_field, field_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    computed_field,
+    field_serializer,
+    model_validator,
+)
 
 OpenAIAPIMode = Literal["auto", "chat_completions", "responses"]
 ProviderType = Literal["openai", "anthropic", "gemini", "xai", "openai_compat", "mock"]
@@ -206,6 +213,9 @@ class ProtocolDNA(BaseModel):
 class FingerprintProfile(BaseModel):
     """Public, secret-free statistical fingerprint of a model."""
 
+    # Only the signed release loader attaches this. Personal JSON cannot supply it.
+    _task_panel: dict | None = PrivateAttr(default=None)
+
     schema_version: str = "1.0"
     profile_id: str
     provider: ProviderType
@@ -355,6 +365,8 @@ class VerificationReport(BaseModel):
             ):
                 return "insufficient_tasks"
             return "unavailable"
+        elif self.mode == "registry" and self.reference_info.get("sampling_mismatch"):
+            return "sampling_mismatch"
         return "measured" if self.composite_similarity is not None else "unavailable"
 
     @field_serializer("composite_similarity")

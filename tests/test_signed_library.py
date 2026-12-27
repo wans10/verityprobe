@@ -64,7 +64,7 @@ def test_release_quality_and_no_retained_text():
 def test_offline_registry_distinct_from_private_files(tmp_path, monkeypatch):
     monkeypatch.setattr(updates, "DEFAULT_HOME", tmp_path)
     monkeypatch.setattr("verityprobe.registry.USER_FINGERPRINTS_DIR", tmp_path / "private")
-    assert len(FingerprintRegistry().reference_profiles()) == 6
+    assert len(FingerprintRegistry().reference_profiles()) == 12
     assert not FingerprintRegistry(user_dir=tmp_path).list_profiles()
     assert not list(tmp_path.iterdir())
 
@@ -272,7 +272,7 @@ async def test_real_registry_route_needs_only_target_key(monkeypatch, tmp_path):
     monkeypatch.setattr(engine, "collect_fingerprint", sample)
     r = await engine.verify_against_registry(ep)
     assert r.reference_info["profile_id"] == base.profile_id and r.similarity_status == "measured"
-    assert r.reference_info["library_version"] == decode_release(BUNDLED.read_bytes()).version
+    assert r.reference_info["library_version"] == decode_release(updates.CURRENT_BUNDLE.read_bytes()).version
     assert r.layers[0].details["n_permutations"] == 9999
     assert rank_candidate_models(base, refs)[1][0].model_id == base.model_id
     assert compare_single_token_profiles(base.single_token, base.single_token)["permutation_p"] == 1
@@ -378,7 +378,8 @@ def test_default_registry_shows_read_only_signed_profiles(tmp_path, monkeypatch)
     monkeypatch.setattr("verityprobe.registry.USER_FINGERPRINTS_DIR", tmp_path / "private")
     with TestClient(web.app) as client:
         rows = client.get("/api/profiles").json()["profiles"]
-        assert len([r for r in rows if r["distributed"] and r["health"]["usable"]]) == 6
+        assert len([r for r in rows if r["distributed"] and r["health"]["usable"]]) == 12
+        assert sum(r["pair_reference"] for r in rows) == 6
         pid = next(r["profile_id"] for r in rows if r["distributed"])
         assert client.delete(f"/api/profiles/{pid}").status_code == 404
         assert client.get(f"/api/profiles/{pid}/public").status_code == 404

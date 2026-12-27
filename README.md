@@ -4,7 +4,7 @@ Compare an LLM relay with a direct provider endpoint, then look for candidate fa
 
 **[Live demo · 在线预览](https://wans10.github.io/verityprobe/)** · Try batch verification with simulated data. No API key required.
 
-[中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
+[Get started](#quick-start) · [0.3.0 release notes](CHANGELOG.md) · [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
 
 We thank [LLM Hub](https://www.llmhub.com.cn/) for providing access to language models.
 
@@ -18,19 +18,21 @@ A relay can rewrite self-descriptions, model IDs and usage fields. VerityProbe r
 | Family | Compares enrolled Qwen, Kimi, GLM, Doubao, DeepSeek, OpenAI, Anthropic and other references | Requires at least two comparable families. Sparse samples, unstable counts or close alternatives can yield unknown. |
 | Model ID | Compares distinct enrolled versions within the leading family | Returns a candidate only with enough observations and separation. A missing version, rolling alias or deployment name can still lead to a wrong ID. |
 
+**[P0 priorities](ROADMAP.md)**　Cross-provider substitution, same-provider tier downgrades and version swaps share the highest priority. Each evaluation will report detections, false alarms, misses and inconclusive results separately. The [12 priority models](examples/p0-models.json) include four per provider. All twelve have bundled V3 references. Use `uv run python -m benchmarks.substitution_plan --priority` to list coverage gaps offline.
+
 ## Check a relay with its key alone
 
 Select **Local registry** or **Server registry** in the verification workspace. Enter the target URL, protocol and model ID. If the target has an alias, enter a reference ID below. A standard check plans 203 probes plus preflight, negotiation and retries. Target calls may incur charges. Live A/B also requires direct provider credentials.
 
-| Direct source in release 2 | Reference IDs |
+| Direct source in release 3 | Reference IDs |
 |---|---|
-| OpenAI | `gpt-6-luna`, `gpt-6.3-astra` |
-| Anthropic | `claude-haiku-5-5`, `claude-opus-5-6` |
-| Google | `gemini-4-hydrogen`, `gemini-4-carbon` |
+| OpenAI | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna` |
+| Anthropic | `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-haiku-5-5` |
+| Google | `gemini-4-carbon`, `gemini-4-neon`, `gemini-helium`, `gemini-4-hydrogen` |
 
 The client bundles a [signed snapshot](https://github.com/wans10/verityprobe/tree/fingerprints). Maintainers sampled 18 prompts ten times per model. The signature authenticates the maintainer's data. Providers do not certify these results. The snapshot excludes reply text, keys, proxy samples and private archives. Common answers may be guessed from the per-prompt codes. Personal profiles remain separate. For the same family and ID, references with known task shortfalls take lower priority. Prompt coverage, usable counts and recency break ties. Reports identify the release when used for verification.
 
-**VerityProbe 0.2.0 includes signed library release 2.** The new Opus 5.6 reference has 6 complete behavior replies out of 6. The previous release had 2 and remains available for drift screening after rollback. With native Claude Messages, each Opus 5.6 behavior task now allows up to 1,024 output tokens, up from 220. Actual usage may increase.
+**Using V3.** Clients starting with `0.3.0` bundle twelve references. Run `verityprobe library status` to see the active release and count. Use `verityprobe library unpin` to restore the newest local release after a rollback. Older clients keep receiving V2 through `library-v1.json`. Upgrade the client to use the separate `library-expanded-v1.json` feed. Both files use format 1. Offline rollback steps from V3 to V2 and then V1. The original V1 Opus profile supports drift screening only.
 
 Standard and deep enrollment requires an inventory of outcomes and at least 3 complete behavior replies and 2 complete hard replies. Incorrect answers still provide evidence. Truncation, service notices, failed requests and empty replies are excluded. The client skips aggregate writing style when the two sides completed different tasks. A perfect score on the remaining layers cannot prove identity.
 
@@ -45,13 +47,89 @@ Replace the URL and supply the target key via `VERITYPROBE_RELAY_KEY`. Other lib
 
 A first-place ranking measures relative similarity. When a rival family's decoding settings prevent comparison, a compatible leader can receive an auxiliary family hint only after tokenizer, leave-one-prompt-out and settings-masked checks. Formal attribution remains unknown. Channel differences, system prompts and caching can also shift responses.
 
+**Token count conflicts.** Signed registry verification can flag a metering discrepancy when at least 10 input deltas all match two or more references from one other family and strongly disagree with every rival family. References must cover the same observed payloads in one signed release. The check skips unstable data and discrepancies consistent with a fixed offset and small fluctuations. A gateway can recalculate usage. Counts alone cannot establish identity. See `reference_info.count_conflict` in JSON.
+
+**Cross-provider screening in `0.3.0`.** A V3 retest can become a possible substitution warning if both nine-prompt groups consistently favor the same other provider and all 12 token deltas match its four signed references. Removing any prompt or all unanimous prompts must preserve the lead in each group. The check reuses the scan. Reasoning settings still differ, so the score stays unavailable and identity remains unknown. Verify gateway metering and protocol conversion, then repeat with matched settings. JSON retains the intermediate decision under `reference_info.cross_provider.original_verdict`.
+
+**Checking the declared provider in `0.3.0`.** With incompatible reasoning settings, V3 can flag a large, stable difference from all four references of the claimed provider even when two alternatives are close. Both groups of nine prompts must agree under Jensen–Shannon divergence and total variation. Changing the nearest provider after a single deletion blocks this additional warning. All twelve tokenizer deltas, complete short-answer sampling and sufficient long-task evidence are required. The checks reuse one sample. They cannot establish the replacement provider or a model ID. Look for `reference_info.claim_check` in the [report](benchmarks/family_review.md).
+
+**When to retest.** With a full signed V2 or V3 panel, a strong short-answer preference that survives dropping each prompt and agrees with the counts can turn an inconclusive settings mismatch into a retest. The score stays unavailable. If answers favor the declared model while counts favor another family, a substitution warning that depends on counts can also become a retest. See [criteria and limitations](benchmarks/family_review.md). The original verdict is recorded under `reference_info.family_review` or `reference_info.metering_review`. No extra requests are made.
+
+**Shifts across prompt groups.** Standard registry checks can flag suspected substitution when many prompts differ even though the tokenizer matches. Both fixed groups must show substantial changes, as must the overall set. The check uses the original 180 answers, preserves identity and confidence, and makes no additional requests. Check the original verdict and adjusted bounds under `reference_info.prompt_shift`. A separate precision check near the retest cutoff may suggest a repeat using fresh observations. See `reference_info.boundary_recheck` and [method and limitations](benchmarks/prompt_shift.md).
+
+**Same-provider shifts.** Several small changes may point toward the same alternative. A standard registry retest can become a suspected substitution when both prompt groups favor one other reference, the preference survives removing prompts with identical replies on every draw, and all other checks pass. This reuses existing answers and leaves identification unchanged. See `reference_info.directional_shift` and the [eligibility criteria](benchmarks/directional_shift.md).
+
+**Checking a claim when several versions are close.** In `0.3.0` a remaining V3 retest can be checked against the declared profile by combining total variation distances within two fixed groups. The difference must survive every single-prompt deletion. At least one other reference from the same provider must be closer on both groups. This reuses existing observations and cannot determine the replacement ID. See `reference_info.within_provider` and the [method and limitations](benchmarks/within_provider.md). To inspect planned version pairs without model calls, run `uv run --offline python -m benchmarks.substitution_plan --versions`.
+
+**Retest details in `0.3.0`.** A V3 standard scan can explain missing long tasks, incomplete usage, routing alerts and sensitivity to individual prompts. For unusually broad shifts, a supplementary check requires 11 or 12 matching tokenizer deltas and matching input deltas for four completed hard tasks. Both prompt groups must still differ after any two prompts are omitted from either group. Missing values stay missing. See [evidence requirements](benchmarks/within_provider.md) and `reference_info.broad_shift` or `reference_info.retest_detail`. This check never requests another scan.
+
+**Routing alert precision.** Standard registry verification checks the sensitivity of a directional, rare-answer or joint alert when the verdict calls for a retest, both sets have 180 valid short answers, recorded settings are comparable and no instability was detected. It reruns the same comparisons with 49,999 permutations instead of 999. The report keeps the original warning and records whether the alert recurs under `reference_info.routing_precision`. No additional model calls are made. The repeated calculation uses the same observations.
+
 ### Match signed request settings
 
 For a standard registry check, select **Use signed request settings** or add `--match-settings` to the verification command. This is off by default. Supply the exact reference ID for aliases. Use Responses or auto mode for OpenAI, Messages for Claude, and native Gemini for Google.
 
-This option uses signed references only. It matches reasoning effort, temperature handling, and a 256-token output limit for short answers and tokenizer probes. **Token usage can increase.** A batch validates all IDs and protocols before scheduling work and shares one snapshot. Failed preflight stops the check without switching protocols or dropping reasoning settings. Target URL, credentials and requested model name stay unchanged. The client cannot enforce upstream behavior or reconstruct historical long-task budgets.
+This option uses signed references only. It matches reasoning effort, temperature handling, and a 256-token output limit for short answers and tokenizer probes. **Token usage can increase.** A batch validates all IDs and protocols before scheduling work and shares one snapshot. Failed preflight stops the check without switching protocols or dropping reasoning settings. Target URL, credentials and requested model name stay unchanged. For the six V3 additions (Sol, Terra, Fable, Sonnet, Neon and Helium), matched settings allow up to 1,024 output tokens per longer task. Truncation does not increase the limit. The client cannot enforce upstream behavior.
 
-Release 2 uses Responses with low reasoning effort for both Luna and Astra. For a same-family comparison, enable signed settings and select the native protocol. The two OpenAI references in release 1 used different reasoning settings.
+All four OpenAI references in V3 use Responses with low reasoning effort. For a same-family comparison, enable signed settings and select the native protocol. The two OpenAI references in release 1 used different reasoning settings.
+
+### Check routing on longer tasks
+
+Live A/B, registry checks and attribution with a comparable reference can show a **Task routing** panel. It reuses the existing responses and separates behavior prompts from hard tasks. JSON reports store `reference_info.task_routing`. Batch summaries include `task_routing`.
+
+A **retest** flag can escalate a previously clear check. Check input counts, templates, versions and settings before drawing conclusions. A **weak clue** alone leaves the verdict unchanged. **Origin unconfirmed** cannot rule out routing to a different model. Shared tokenizers, rewritten labels and missing usage can hide a switch.
+
+V2 and V3 have per-task input counts for hard tasks only. Live A/B also compares behavior input counts when available. It needs direct provider access and bills both sides. See the [offline count experiment and limitations](benchmarks/task_routing.md).
+
+**Repeated task comparisons are experimental.** The V3 expansion includes no optional `task_panels` data. When both signed references include task panels, standard `--signed-pair` scans will reuse complete answers without adding probes. A weak clue requires at least two stable score differences favoring the alternative. Style alone cannot trigger it. This keeps ordinary attribution unchanged. See [offline checks and limitations](benchmarks/task_panels.md).
+
+### Experimental short-answer candidates within a pair
+
+Only use this when the target is known to be one of two versions. In the registry tab choose a native protocol, Standard and **Compare short answers from two signed references**. The deployment name may be an alias. Leave this off for ordinary attribution. This option cannot be combined with the experimental prompt recheck.
+
+```bash
+uv run verityprobe identify --base-url https://relay.example --model relay-alias --provider anthropic --depth standard --signed-pair
+```
+
+- With V3, ordinary attribution compares all twelve references. The explicit pair check retains the verified, unchanged V2 controls and records both versions.
+- Signed library release 2 pairs Haiku and Opus over Claude Messages, Hydrogen and Carbon over native Gemini, and Luna and Astra over OpenAI Responses. The protocol sets the pair before sampling. It cannot authenticate the provider.
+- Uses only the signed snapshot. Allow 203 probes plus preflight and retries. Short answers and tokenizer probes allow 256 output tokens. Claude behavior and hard tasks allow 1,024 each. Truncation does not automatically increase these limits. **Usage may increase.**
+- JSON reports keep a conditional short-answer candidate or null in `reference_info.signed_pair.candidate`. The ordinary decision stays in `identification.model_id`. Both use the same answers. This mode changes request settings and excludes personal references.
+- The result cannot identify which model served longer tasks. Partial routing and unlisted versions can mislead it. See [experimental limitations](benchmarks/pair_id.md).
+
+**When the evidence differs**　After a V2 short-answer candidate is available, `reference_info.pair_review` flags a split across comparable longer tasks, at least two longer tasks favoring the alternative, or an opposing overall result from the optional reasoning check. The report recommends an independent retest. This step reuses the collected data, sends no requests and leaves confidence and candidate IDs unchanged. A missing notice cannot rule out mixed routing.
+
+### Optional model usage check
+
+In registry attribution, select Standard and the matching protocol. Enable the signed pair and opt in to the model usage check. All three protocols support `identify --signed-pair --usage-check` and the Web API booleans `signed_pair=true` and `usage_check=true`. The existing `--reasoning-check` and `reasoning_check=true` remain OpenAI-only. The two options are mutually exclusive and off by default.
+
+**Combined check**　When the optional usage check is enabled, `reference_info.pair_consistency` summarizes evidence from that run. At least ten shared tokenizer deltas must all match the two signed references. This only checks comparability. Alignment also requires a supported short-answer candidate, every extra vote in agreement and no other task warnings. A single dissent warrants review. An opposing overall direction indicates conflicting evidence. Incomplete or flat counts cannot confirm a candidate. This summary makes no extra requests and leaves the ordinary model ID, scores and verdict unchanged.
+
+**Routing limits**　For a complete V2 signed pair, `reference_info.pair_coverage` compares the two references. It reports how many prompts have identical answer counts and how few answers must change to match the other histogram on the most and least similar halves of the panel. These figures cannot estimate live traffic shares. For an optional native check, a single opposing longer task plus four complete counts outside the candidate range can warrant a targeted retest even when a flat series prevents identification. The combined status remains `limited`. See [offline checks](benchmarks/pair_id.md).
+
+| Protocol and candidate pair | Measurement | Maximum extra requests | Extra token stop |
+|---|---|---:|---:|
+| OpenAI Responses · Luna / Astra | Reasoning counts across four task types | 12 | 20,000 |
+| Anthropic Messages · Haiku / Opus | Total output for priority queues | 4 | 10,000 |
+| Gemini generateContent · Hydrogen / Carbon | Total output for order reconciliation | 4 | 10,000 |
+
+**Extra charges are possible.** The 203 base probes, preflight and any base retries are separate. Only a short-answer candidate enables extra calls. Each extra request allows 2,048 output tokens without retries. The final call can overshoot the cumulative input plus output stop.
+
+Claude and Gemini require the verified V2 references and matching private `native-usage-ranges.json`. Use `dist/` in a source checkout or set `VERITYPROBE_NATIVE_RANGES` to an absolute read-only path on installations and servers. Distributions omit this file. An explicit request with an invalid configuration stops before preflight. Ordinary signed-pair comparisons remain available.
+
+Native checks require four complete integers with distinctively aligned output counts, at least two different counts and unanimous direction. Missing usage, truncation, input shifts, invalid answers and ambiguous ranges stop the panel. Flat counts on the target or the matching reference, or conflicting directions, yield no decision. Correctness is descriptive. Reasoning counts are never added on top of total output. A single task type cannot prove identity. See `reference_info.reasoning_check` with `metric=total_output`. These diagnostics leave scores, candidate IDs and the main verdict unchanged.
+
+#### OpenAI reasoning detail
+
+This experiment requires the signed V2 Luna / Astra pair and a matching private range file. In the registry attribution form select OpenAI Responses, Standard, the signed pair and the model usage check. The CLI equivalent adds `--reasoning-check` to `identify --signed-pair`. It defaults to off. If configuration is missing, an explicit request stops before preflight. If no short-answer candidate emerges, the extra probes are skipped.
+
+**Additional charges are possible.** The check sends up to 12 extra requests after the 203 regular probes, with no retries and a 2,048-token output limit per request. Extra sampling stops after 20,000 reported input and output tokens. The last request may exceed the threshold. Base preflight and retries are separate.
+
+`reference_info.reasoning_check` describes agreement with the existing candidate. It does not change the verdict, ranked candidates or model ID. When the panel agrees overall but one question favors the other model, the report names the question and suggests an independent retest with the same settings. Normal variation can cause this. The notice sends no requests. Usage can be rewritten and minority routing can go undetected. See [requirements and limitations](benchmarks/task_panels.md).
+
+If the reasoning check encounters a network failure, the report identifies the affected question, failure category and known token usage. See `reference_info.reasoning_check.failure` for the attempt number and HTTP status when available. An unmetered request may still incur charges. The check stops without retrying or assigning a direction from partial data. Normal scan retry policies are unchanged.
+
+The private file is excluded from the distribution. Source checkouts can read `dist/reasoning-ranges.json`. For installations and servers, set `VERITYPROBE_REASONING_RANGES` to the absolute path of the reviewed file. Mount it separately and read-only in a container. Keep it out of images, public uploads and archives.
 
 ### Comparing two models in the same family
 
@@ -62,13 +140,15 @@ Select a **standard** registry check with an exact reference ID. When one signed
 
 Expand the report for the statistics. JSON reports include `reference_info.sibling_check` and batch exports include `sibling_check`. This compares the two references only. See the [split experiments and limitations](benchmarks/sibling_direction.md).
 
+**Retest against the alternative first.** This prompt requires strong disagreement with the declaration, a direction that survives removing each short prompt in turn, and a clean comparison with the alternative reference. Both comparisons reuse the same responses. No extra model calls are made. The original retest or suspected-substitution verdict stays unchanged. This cannot establish a downgrade. See `reference_info.sibling_retest` in JSON. Batch exports include `sibling_retest`, `routing_precision` and `count_conflict`. See [retest criteria and offline tests](benchmarks/sibling_retest.md).
+
 ## Quick start
 
-Use Python 3.11+ from the repository root. On macOS you can also open `start_mac.command`.
+Extract the ZIP and enter the VerityProbe directory. These commands use uv and Python 3.11+. With uv installed on macOS you can also open `start_mac.command`. If you installed the wheel, run `verityprobe web` directly. Check the app version with `verityprobe --version` and the reference library with `verityprobe library status`.
 
 ```bash
-uv sync --extra dev
-uv run verityprobe web
+uv sync --locked
+uv run --locked verityprobe web
 ```
 
 The default address is `http://127.0.0.1:8765`. Run an offline demo without credentials in the UI or CLI.
@@ -248,6 +328,8 @@ Open the registry and expand **Probe quality**, or run `uv run verityprobe probe
 Given seven answers from one model, how often is the next answer new? Compare a held-out response from that model with one from a different family. If these rates are 10% and 60%, the gap is 50 percentage points. A prompt that almost always produces new answers from both sources has little value by this measure.
 
 Each prompt needs at least two families and each included model needs at least eight valid answers with 80% coverage. A quick scan alone is too small. The gap describes the current library. It did not consistently predict higher detection rates than fixed focused sampling. See the [method and held-out comparisons](benchmarks/probe_quality.md).
+
+Run `verityprobe probe-lab --examples` to try bilingual [rule-switching tasks](benchmarks/rule_pairs.md) for Claude and Gemini. Use `--demo` to simulate screening and validation on fresh inputs. Add `--stops` to see how truncation removes affected comparisons. Ring updates now use one round. These offline exercises have no established identification accuracy and do not affect scan verdicts or request counts.
 
 **Long-form style experiment.** On six fixed prompts from EQ-Bench, the current style distance ranked the matching label first in 34 of 55 comparisons. An experimental measure reached 49, falling to 33 when the query used six different topics. The analysis used 4,437 public English writing samples across both cohorts. The new measure stays offline. See [topic changes, absent IDs and mixed routing](benchmarks/writing_style.md).
 

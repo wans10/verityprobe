@@ -37,8 +37,8 @@ const workbench = (() => {
     baseline: ["对照基准", "Reference"],
     match_settings: ["按签名基准发送请求（标准档）", "Use signed request settings (standard)"],
     match_detail: [
-      "仅用签名库。请选相同协议。对齐推理与温度，短答和分词每次最多 256 个输出 Token，费用可能增加。接口拒绝参数时不自动切换。",
-      "Use the same protocol as the signed reference. Matches reasoning and temperature. Short answers and tokenizer probes allow 256 output tokens and may cost more. No parameter fallback.",
+      "仅用签名库。请选相同协议。对齐推理与温度，短答和分词每次最多 256 个输出 Token，V3 新增六款的行为题和难题每题最多 1,024 个输出 Token，费用可能增加。接口拒绝参数时不自动切换。",
+      "Use the same protocol as the signed reference. Matches reasoning and temperature. Short answers and tokenizer probes allow 256 output tokens. Long tasks for the six new V3 models allow 1,024 tokens each. Costs may increase. No parameter fallback.",
     ],
     ref_model: ["对照模型 ID（可选）", "Reference model ID (optional)"],
     direct_key: ["官方 API Key", "Official API key"],
@@ -401,7 +401,7 @@ const workbench = (() => {
       const label = r?.mode === "demo" ? t("模拟演示", "Demo") + " · " + (name || "") : r?.target_base_url;
       const target = `<strong>${escapeHtml(r?.claimed_model || name || "—")}</strong><small>${escapeHtml(label || "")}</small>`;
       let verdict;
-      if (r) verdict = verdictBadgeShort(r.verdict) + siblingPanel(r, true);
+      if (r) verdict = verdictBadgeShort(r.verdict) + taskRoutingPanel(r, true) + crossProviderPanel(r, true) + withinProviderPanel(r, true) + directionalPanel(r, true) + promptShiftPanel(r, true) + (retestPanel(r, true) || claimCheckPanel(r, true) || reviewBadge(r) || siblingPanel(r, true));
       else if (error) verdict = `<span class="fail">${escapeHtml(error)}</span>`;
       else if (status === "queued") verdict = t("等待执行", "Queued");
       else
@@ -600,6 +600,22 @@ const workbench = (() => {
       reference: r?.reference_info?.model_id,
       library_version: r?.reference_info?.library_version,
       sibling_check: r?.reference_info?.sibling_check,
+      sibling_retest: r?.reference_info?.sibling_retest,
+      routing_precision: r?.reference_info?.routing_precision,
+      count_conflict: r?.reference_info?.count_conflict,
+      family_review: r?.reference_info?.family_review,
+      cross_provider: r?.reference_info?.cross_provider,
+      claim_check: r?.reference_info?.claim_check,
+      sampling_mismatch: r?.reference_info?.sampling_mismatch,
+      metering_review: r?.reference_info?.metering_review,
+      prompt_shift: r?.reference_info?.prompt_shift,
+      directional_shift: r?.reference_info?.directional_shift,
+      within_provider: r?.reference_info?.within_provider,
+      broad_shift: r?.reference_info?.broad_shift,
+      retest_detail: r?.reference_info?.retest_detail,
+      boundary_recheck: r?.reference_info?.boundary_recheck,
+      similarity_status: r?.similarity_status,
+      task_routing: r?.reference_info?.task_routing,
       matched_settings: r?.reference_info?.matched_settings,
       verdict: r?.verdict,
       similarity: r && hasMeasuredSimilarity(r) ? r.composite_similarity : null,

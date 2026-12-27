@@ -11,10 +11,15 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, TypeVar
 
+from verityprobe import native_usage, reasoning
 from verityprobe.bursts import Rounds, burst_test
-from verityprobe.coded import CodedRow, align, coded
+from verityprobe.coded import CodedRow, align, coded, signed_version
 from verityprobe.config import find_secret_value, infer_family_from_model_name, sanitize_payload
+from verityprobe.count_conflict import attach_count_conflict
+from verityprobe.cross_provider import attach_cross_provider
+from verityprobe.directional_shift import attach_directional_shift
 from verityprobe.family_hint import with_family_hint
+from verityprobe.family_review import attach_family_review, metering_review
 from verityprobe.models import (
     PROBE_PACK_VERSION,
     EndpointConfig,
@@ -32,6 +37,9 @@ from verityprobe.models import (
     TokenizerProfile,
     VerificationReport,
 )
+from verityprobe.pair_coverage import describe_overlap, reference_overlap
+from verityprobe.pair_id import pair_candidate, pair_summary, select_pair
+from verityprobe.pair_review import attach_pair_consistency, attach_pair_review
 from verityprobe.probes.behavior_checks import check_behavior, exclusion_reason
 from verityprobe.probes.behavioral import (
     BEHAVIORAL_PROBES,
@@ -52,6 +60,7 @@ from verityprobe.probes.tokenizer import (
     compute_local_tiktoken_profile,
 )
 from verityprobe.profile_health import profile_health
+from verityprobe.prompt_shift import attach_prompt_shift
 from verityprobe.providers import (
     MOCK_PERSONAS,
     MockLLMBackend,
@@ -69,13 +78,16 @@ from verityprobe.routing import (
     followup_probes,
     historical_answers,
     pooled_history_check,
+    precision_note,
     recorded_decoding,
+    registry_precision,
     routing_test,
     select_contrast,
     within_scan_drift,
 )
 from verityprobe.schedule import MAX_SPLIT_DELAY, SplitSchedule, reference_guard, window_quality
 from verityprobe.sibling import identification_comparison, sibling_check
+from verityprobe.sibling_retest import attach_sibling_retest, sibling_retest
 from verityprobe.stats import (
     assess_identification,
     compare_hard_probe_profiles,
@@ -91,6 +103,8 @@ from verityprobe.stats import (
     select_references,
 )
 from verityprobe.task_coverage import MIN_BEHAVIOR, MIN_HARD, task_coverage
+from verityprobe.task_routing import TaskObservations, attach_task_routing, task_routing
+from verityprobe.within_provider import attach_retest_detail, attach_within_provider
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 _T = TypeVar("_T")
@@ -234,6 +248,7 @@ class VerityProbeEngine:
         ordered_answers: Rounds | None = None,
         schedule: SplitSchedule | None = None,
         focused: bool = False,
+        capture_panel: bool = False,
     ) -> tuple[FingerprintProfile, dict[str, Any]]:
         """Collect short answers, usage, style and task results without querying identity."""
         t_start = time.perf_counter()
@@ -260,6 +275,7 @@ class VerityProbeEngine:
 
         sem = asyncio.Semaphore(self.concurrency)
         all_responses: list[LLMResponse] = []
+        task_observations = TaskObservations(capture_panel=capture_panel)
         total_prompt_tokens = 0
         total_completion_tokens = 0
         error_count = 0
@@ -348,6 +364,7 @@ class VerityProbeEngine:
                 excluded[probe_id] = reason
             else:
                 beh_outputs[probe_id] = resp.text
+                task_observations.add("behavior", probe_id, resp)
             _emit(
                 progress_cb,
                 {
@@ -390,6 +407,7 @@ class VerityProbeEngine:
             if reason := exclusion_reason(resp):
                 excluded[hp_id] = reason
             else:
+                task_observations.add("hard", hp_id, resp)
                 hard_results[hp_id] = evaluate_hard_probe(
                     hp_id,
                     resp.text,
@@ -457,6 +475,7 @@ class VerityProbeEngine:
                 ans = normalize_single_token_answer(probe_id, resp.text)
                 if ans:
                     st_counts[probe_id][ans] = st_counts[probe_id].get(ans, 0) + 1
+                    task_observations.add("short", probe_id, resp)
                     st_raw_records.append((probe_id, raw_key, ans))
                 else:
                     st_errors[probe_id] += 1
@@ -591,6 +610,8 @@ class VerityProbeEngine:
             "duration_s": round(time.perf_counter() - t_start, 2),
         }
         if not protocol_dna.constant_template_suspect:
+            if not tokenizer_only and followup_ids is None:
+                stats["_task_observations"] = task_observations.summary()
             stats["within_scan"] = within_scan_drift(rounds, spaced=schedule is not None)
             if ordered_answers is not None:
                 # Separate transient buffer. Never put ordered answers into stats or profiles.
@@ -803,6 +824,8 @@ class VerityProbeEngine:
             collect(target_endpoint, "中转站", target_order),
             collect(official_endpoint, "官方对照", reference_order, official_models),
         )
+        t_observed = t_stats.pop("_task_observations", None)
+        o_observed = o_stats.pop("_task_observations", None)
         # Resolve opaque frequency keys only against these independently observed answers.
         coded_snapshot = candidates
         candidates = [align(p, target_fp, official_fp) for p in candidates]
@@ -1001,6 +1024,11 @@ class VerityProbeEngine:
             api_tail=api_tail_cmp,
             reference_info=ref_info,
         )
+        attach_task_routing(report, task_routing(
+            target_fp, official_fp, candidates, observed=t_observed, reference_observed=o_observed,
+            stable=bool(st_cmp.get("sufficient_data")) and not sampling_mismatch
+            and not ref_info["unstable_answers"] and not _defer_attribution(st_cmp, verdict),
+        ))
         return _sanitize_report(report, target_endpoint, official_endpoint)
 
     async def verify_against_registry(
@@ -1014,11 +1042,22 @@ class VerityProbeEngine:
         mode_label: str = "registry",
         match_settings: bool = False,
         recheck_siblings: bool = False,
+        signed_pair: bool = False,
+        reasoning_check: bool = False,
+        usage_check: bool = False,
     ) -> VerificationReport:
         """Verify against an exact enrolled ID, or run identity attribution alone."""
         claimed = claimed_model or target_endpoint.model
         t0 = time.perf_counter()
         identify_only = mode_label == "identify"
+        if type(usage_check) is not bool or (usage_check and (reasoning_check or signed_pair is not True)):
+            raise ReferenceSettingsError("用量复核需要签名双型号比较，不能重复启用复核。")
+        if type(reasoning_check) is not bool or (reasoning_check and signed_pair is not True):
+            raise ReferenceSettingsError("推理用量复核需同时开启标准档签名库双型号比较。")
+        if type(signed_pair) is not bool or (
+            signed_pair and (not identify_only or depth != "standard" or recheck_siblings)
+        ):
+            raise ReferenceSettingsError("签名库双型号比较仅限标准档溯源，不能同时开启逐题复核。")
         if type(match_settings) is not bool or (match_settings and (depth != "standard" or mode_label != "registry")):
             raise ReferenceSettingsError("对齐签名参数仅适用于标准档指纹库核验。")
         if type(recheck_siblings) is not bool or (
@@ -1026,8 +1065,12 @@ class VerityProbeEngine:
         ):
             raise ValueError("逐题复核仅适用于标准或深度溯源识别")
         snapshot = candidate_profiles if candidate_profiles is not None else self.registry.reference_profiles()
+        pair = select_pair(target_endpoint, snapshot) if signed_pair else None
+        ranges = reasoning.require_ranges(pair) if reasoning_check else None
+        if usage_check:
+            ranges = native_usage.prepare(pair, target_endpoint)
         candidates = select_references(
-            [p for p in snapshot if coded(p)] if match_settings else snapshot,
+            [p for p in snapshot if coded(p)] if match_settings or signed_pair else snapshot,
             probe_pack_version=PROBE_PACK_VERSION,
             simulated=target_endpoint.provider == "mock" or target_endpoint.base_url.startswith("mock://"),
         )
@@ -1063,7 +1106,12 @@ class VerityProbeEngine:
                 probe_stats={"total_calls": 0, "depth": depth, "duration_s": 0.0},
                 reference_info={"type": "identify" if identify_only else "none", "candidates_compared": 0},
             )
-        scope = self.client.use_reference(target_endpoint, ref) if match_settings else nullcontext(target_endpoint)
+        if pair:
+            scope = self.client.use_reference(target_endpoint, pair[0], pair=True)
+        elif match_settings:
+            scope = self.client.use_reference(target_endpoint, ref)
+        else:
+            scope = nullcontext(target_endpoint)
         with scope as scan_endpoint:
             if not match_settings and ref and ref.model_id != target_endpoint.model:
                 self.client.configure_alias(target_endpoint, ref)
@@ -1080,11 +1128,18 @@ class VerityProbeEngine:
                     duration_s=time.perf_counter() - t0,
                 )
 
+            def on_initial(event):
+                _emit(progress_cb, {**event, "total": event["total"] + reasoning.LIMIT})
+
             target_fp, t_stats = await self.collect_fingerprint(
-                scan_endpoint, depth=depth, label="目标接口", progress_cb=progress_cb,
+                scan_endpoint, depth=depth, label="目标接口",
+                progress_cb=on_initial if ranges else progress_cb,
                 tokenizer_only=ref is None and len(families) < 2,
+                capture_panel=bool(pair and all(p._task_panel for p in pair)),
             )
-        if match_settings and target_fp.sampling_settings != ref.sampling_settings:
+        t_observed = t_stats.pop("_task_observations", None)
+        controls = pair[0] if pair else ref if match_settings else None
+        if controls is not None and target_fp.sampling_settings != controls.sampling_settings:
             raise ReferenceSettingsError("最终采样设置与签名基准不符，停止判定。")
         closest_families, closest_models = rank_candidate_models(target_fp, candidates)
         # A raw personal profile may contain alternatives absent from the query.
@@ -1117,8 +1172,37 @@ class VerityProbeEngine:
             if closest_models and closest_models[0].sufficient_data:
                 comp_sim = closest_models[0].composite_similarity
             ref_info["type"] = "identify"
-            comparison = identification_comparison(target_fp, candidates, closest_models, decision)
-            if comparison:
+            if pair:
+                # Reuse the same observations for the ordinary verification checks
+                # against the leader. Never pick the pair from the observed scores.
+                leader = next((p for p in pair if closest_models and p.profile_id == closest_models[0].profile_id), None)
+                clean = False
+                if leader and not t_stats.get("within_scan", {}).get("suspect"):
+                    short, tok, style, hard, tail = _compare_layers(
+                        target_fp, align(leader, target_fp), candidates, registry=True
+                    )
+                    checked = fuse_verification_verdict(
+                        short, tok, style, target_fp.protocol_dna, hard, tail,
+                        sampling_mismatch=_sampling_differs(target_fp, leader),
+                    )[0]
+                    clean = checked == "VERIFIED_GENUINE"
+                evidence = pair_candidate(target_fp, candidates, pair, closest_models, decision, clean=clean)
+                ref_info["signed_pair"] = evidence
+                ref_info["matched_settings"] = True
+                ref_info["library_version"] = next(iter(pair[0].single_token.values()))._release_version
+                summary_zh, summary_en = pair_summary(evidence, decision)
+                # A fixed V2 pair must not shrink the ordinary ranking to its six-model seed.
+                if signed_version(candidates[0]) == 3 and ref_info["library_version"] == 2:
+                    ref_info["identification_library_version"] = 3
+                    summary_zh += " 常规溯源使用 V3 全部 12 款，双型号复核使用 V2 固定对照。"
+                    summary_en += " Ordinary attribution uses all 12 V3 references. Pair checks use the fixed V2 controls."
+                if overlap := reference_overlap(*pair):
+                    ref_info["pair_coverage"] = {
+                        **overlap,
+                        "summary_zh": describe_overlap(overlap),
+                        "summary_en": describe_overlap(overlap, english=True),
+                    }
+            elif comparison := identification_comparison(target_fp, candidates, closest_models, decision):
                 ref_info["family_comparison"] = comparison
                 ref_info["library_version"] = comparison["library_version"]
                 near, far = comparison["closer"], comparison["alternative"]
@@ -1137,12 +1221,41 @@ class VerityProbeEngine:
                 st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp,
                 sampling_mismatch=ref_sampling_mismatch,
             )
+            # Confirm the strong warning needs the count layer before considering
+            # any disagreement. Retain the original measurements and red flags.
+            if (verdict == "FAKE_SPOOFED" and coded(ref) and not ref_sampling_mismatch
+                    and not _defer_attribution(st_cmp, "SUSPICIOUS_MODIFIED")
+                    and any(s.name == "tokenizer" and s.status == "fail" for s in layers)):
+                without_counts = fuse_verification_verdict(
+                    st_cmp, {}, style_cmp, target_fp.protocol_dna, hard_cmp, api_tail_cmp,
+                )[0]
+                if without_counts != "FAKE_SPOOFED" and (
+                    conflict := metering_review(target_fp, ref, candidates, st_cmp)
+                ):
+                    ref_info["metering_review"] = {**conflict, "without_counts": without_counts}
+                    verdict, confidence = "SUSPICIOUS_MODIFIED", 0.0
+                    summary_zh = (
+                        "短答有偏移，但逐一移除任意一道题后，仍最接近声明型号。"
+                        "分词计数指向其他厂商，两项证据有分歧。建议核对网关计量并用独立样本复测，暂不判断换模。"
+                    )
+                    summary_en = (
+                        "Short answers shifted but still favor the claim after dropping each prompt. "
+                        "Token counts point to a different provider. Check gateway metering and "
+                        "retest independently before inferring substitution."
+                    )
             if _defer_attribution(st_cmp, verdict):
                 decision = assess_identification(
                     closest_models, distribution_shift=True,
                     mixed_backend=target_fp.protocol_dna.mixed_backend_suspect,
                     sampling_mismatch=ref_sampling_mismatch,
                 )
+            if verdict == "SUSPICIOUS_MODIFIED" and not ref_sampling_mismatch:
+                precision = registry_precision(target_fp, ref, candidates, st_cmp)
+                if precision is not None:
+                    ref_info["routing_precision"] = precision
+                    zh, en = precision_note(precision)
+                    summary_zh += zh
+                    summary_en += en
             ref_tasks = task_coverage(ref)
             ref_info["tasks"] = ref_tasks
             if ref_tasks["limited"]:
@@ -1197,6 +1310,38 @@ class VerityProbeEngine:
                     ))
                     ref_info["type"] = "local_tokenizer"
 
+        if ranges and pair:
+            initial = t_stats["total_calls"]
+            native = isinstance(ranges, native_usage.Panel)
+            limit = native_usage.LIMIT if native else reasoning.LIMIT
+            label = "输出用量复核" if native else "推理用量复核"
+
+            def extra_progress(count):
+                _emit(progress_cb, {
+                    "stage": "reasoning", "target": "目标接口", "done": initial + count,
+                    "total": initial + limit,
+                    "message": f"{label} ({count}/{limit})",
+                })
+
+            candidate = ref_info["signed_pair"]["candidate"]
+            with self.client.use_reference(target_endpoint, pair[0], pair=True) as metered:
+                check_usage = native_usage.check if native else reasoning.check
+                info = await check_usage(self.client, metered, candidate, ranges, extra_progress)
+            info["summary_zh"] = reasoning.describe(info)
+            info["summary_en"] = reasoning.describe(info, english=True)
+            ref_info["reasoning_check"] = info
+            # This extra diagnostic never participates in ranking, scoring or attribution.
+            t_stats["reasoning_calls"] = info["requests"]
+            t_stats["total_calls"] += info["requests"]
+            for key, field in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens")):
+                t_stats[key] = t_stats.get(key, 0) + info[field]
+            t_stats["error_count"] += int(info["reason"] in ("request", "malformed"))
+            t_stats["duration_s"] = round(time.perf_counter() - t0, 2)
+            _emit(progress_cb, {
+                "stage": "reasoning", "target": "目标接口", "done": t_stats["total_calls"],
+                "total": t_stats["total_calls"], "message": info["summary_zh"],
+            })
+
         report = VerificationReport(
             report_id=f"rep_{uuid.uuid4().hex[:10]}",
             mode=mode_label,  # type: ignore[arg-type]
@@ -1234,6 +1379,53 @@ class VerityProbeEngine:
             api_tail=api_tail_cmp,
             reference_info=ref_info,
         )
+        anchor = ref
+        stable = bool(st_cmp.get("sufficient_data")) and not _defer_attribution(st_cmp, verdict)
+        if identify_only and closest_models:
+            # The long answers may themselves have caused a refusal. Still show
+            # the task comparison against a well supported short-answer leader.
+            top = closest_models[0]
+            if (top.sufficient_data and top.permutation_p is not None and 0.05 <= top.permutation_p <= 1
+                and not top.conflicting_model_id and not top.sampling_mismatch
+                and top.reference_gap not in ("settings", "controls", "tokenizer")
+                and top.answer_overlap is not None and top.answer_overlap >= 0.5):
+                anchor = next((p for p in candidates if p.profile_id == top.profile_id
+                               and (not pair or p.family == pair[0].family)), None)
+                stable = not t_stats.get("within_scan", {}).get("suspect")
+        if anchor is not None:
+            task_refs = candidates
+            if pair and ref_info.get("identification_library_version") == 3:
+                paired_anchor = next((p for p in pair if p.profile_id == anchor.profile_id), None)
+                if paired_anchor is not None:
+                    anchor, task_refs = paired_anchor, list(pair)
+            attach_task_routing(report, task_routing(
+                target_fp, anchor, task_refs, observed=t_observed,
+                check=ref_info.get("sibling_check"), stable=stable,
+            ))
+        if ref is not None and coded(ref):
+            attach_count_conflict(report, target_fp, ref, candidates)
+            attach_family_review(report, target_fp, ref, candidates)
+            if not _defer_attribution(st_cmp, "SUSPICIOUS_MODIFIED"):
+                attach_cross_provider(report, target_fp, ref, candidates)
+            if ref_info.get("sibling_check", {}).get("reason") == "other":
+                lead = sibling_retest(
+                    target_fp, ref, candidates, st_cmp, verdict,
+                    compare=_compare_layers, observed=t_observed,
+                )
+                attach_sibling_retest(report, lead)
+        if ref is not None:
+            attach_prompt_shift(report, target_fp, ref)
+            attach_directional_shift(
+                report, target_fp, ref, candidates, compare=_compare_layers, observed=t_observed,
+            )
+            unstable = _defer_attribution(st_cmp, "SUSPICIOUS_MODIFIED")
+            if not unstable:
+                attach_within_provider(report, target_fp, ref, candidates)
+            attach_retest_detail(report, target_fp, ref, candidates, unstable=unstable)
+        if pair:
+            attach_pair_review(report)
+            if ranges is not None:
+                attach_pair_consistency(report, target_fp, pair)
         return _sanitize_report(report, target_endpoint)
 
     async def identify(
@@ -1244,12 +1436,16 @@ class VerityProbeEngine:
         progress_cb: ProgressCallback | None = None,
         candidate_profiles: list[FingerprintProfile] | None = None,
         recheck_siblings: bool = False,
+        signed_pair: bool = False,
+        reasoning_check: bool = False,
+        usage_check: bool = False,
     ) -> VerificationReport:
         """Rank enrolled references and explicitly abstain on ambiguous identity."""
         return await self.verify_against_registry(
             target_endpoint, depth=depth, progress_cb=progress_cb,
             candidate_profiles=candidate_profiles, mode_label="identify",
-            recheck_siblings=recheck_siblings,
+            recheck_siblings=recheck_siblings, signed_pair=signed_pair, reasoning_check=reasoning_check,
+            usage_check=usage_check,
         )
 
     async def build_demo_candidates(self, depth: ScanDepth = "standard") -> list[FingerprintProfile]:
