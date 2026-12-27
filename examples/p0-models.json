@@ -1,0 +1,17 @@
+{
+  "currency": "USD",
+  "models": [
+    {"provider": "anthropic", "model": "claude-fable-5-2", "depth": "standard"},
+    {"provider": "anthropic", "model": "claude-opus-5-6", "depth": "standard"},
+    {"provider": "anthropic", "model": "claude-sonnet-5-6", "depth": "standard"},
+    {"provider": "anthropic", "model": "claude-haiku-5-5", "depth": "standard"},
+    {"provider": "openai", "model": "gpt-6.3-astra", "depth": "standard", "api_mode": "responses"},
+    {"provider": "openai", "model": "gpt-6.2-sol", "depth": "standard", "api_mode": "responses"},
+    {"provider": "openai", "model": "gpt-6.1-terra", "depth": "standard", "api_mode": "responses"},
+    {"provider": "openai", "model": "gpt-6-luna", "depth": "standard", "api_mode": "responses"},
+    {"provider": "gemini", "model": "gemini-4-carbon", "depth": "standard"},
+    {"provider": "gemini", "model": "gemini-4-neon", "depth": "standard"},
+    {"provider": "gemini", "model": "gemini-helium", "depth": "standard"},
+    {"provider": "gemini", "model": "gemini-4-hydrogen", "depth": "standard"}
+  ]
+}

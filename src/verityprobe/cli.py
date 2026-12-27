@@ -18,6 +18,7 @@ from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
+from verityprobe import __version__
 from verityprobe.config import PROVIDER_PRESETS, get_provider_type, resolve_provider_key
 from verityprobe.engine import VerityProbeEngine
 from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
@@ -35,12 +36,15 @@ from verityprobe.public_registry import SubmissionError, audit_public, prepare_p
 from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import (
     behavior_table,
+    directional_evidence,
     model_ranking_note,
+    prompt_shift_evidence,
     report_to_json,
     report_to_markdown,
     short_answer_evidence,
     sibling_evidence,
     similarity_text,
+    task_evidence,
 )
 from verityprobe.routing import ContrastError
 from verityprobe.schedule import MAX_SPLIT_DELAY
@@ -48,7 +52,7 @@ from verityprobe.stats import probe_quality_report
 
 app = typer.Typer(
     name="verityprobe",
-    help="VerityProbe — 黑盒 LLM API 模型真伪鉴定与指纹溯源工具",
+    help="VerityProbe — 黑盒 LLM API 一致性核验与指纹溯源工具",
     no_args_is_help=True,
 )
 console = Console()
@@ -68,6 +72,21 @@ _VERDICT_ZH = {
 }
 
 
+def _show_version(value: bool) -> None:
+    if value:
+        typer.echo(f"VerityProbe {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: bool = typer.Option(
+        False, "--version", callback=_show_version, is_eager=True, help="显示程序版本并退出"
+    ),
+) -> None:
+    """VerityProbe — 黑盒 LLM API 一致性核验与指纹溯源工具。"""
+
+
 def _render_report(report: VerificationReport) -> None:
     color = _VERDICT_COLORS.get(report.verdict, "white")
     title = "库内候选分析" if report.mode == "identify" else _VERDICT_ZH[report.verdict]
@@ -78,12 +97,27 @@ def _render_report(report: VerificationReport) -> None:
         f"{report.summary_zh}"
     )
     console.print(Panel(body, title=title, border_style=color.replace("bold ", "")))
+    if pair := report.reference_info.get("signed_pair"):
+        console.print("限定两款的短答候选 · " + (pair.get("candidate") or "证据不足"), markup=False)
     if ref_id := report.reference_info.get("model_id"):
         console.print(f"对照模型 {ref_id}", markup=False)
     if version := report.reference_info.get("library_version"):
         console.print(f"签名参考库 v{version}", markup=False)
     if report.reference_info.get("matched_settings"):
         console.print("已按签名基准设置请求参数", markup=False)
+    if coverage := report.reference_info.get("pair_coverage"):
+        console.print("短答分流盲区 · " + coverage["summary_zh"], markup=False)
+    if joint := report.reference_info.get("pair_consistency"):
+        console.print("联合复核 · " + joint["summary_zh"], markup=False)
+    if usage := report.reference_info.get("reasoning_check"):
+        label = "输出用量复核" if usage.get("metric") == "total_output" else "推理用量复核"
+        console.print(label + " · " + usage["summary_zh"], markup=False)
+    if task := task_evidence(report):
+        console.print("长题分流复核 · " + task, markup=False)
+    if direction := directional_evidence(report):
+        console.print("同厂商偏移方向 · " + direction, markup=False)
+    if shift := prompt_shift_evidence(report):
+        console.print("分组短答复核 · " + shift, markup=False)
     if sibling := sibling_evidence(report):
         console.print("同族型号复核 · " + sibling, markup=False)
     if report.identification and report.mode != "identify":
@@ -208,6 +242,30 @@ def web(
         web_app.state.check_updates = previous
 
 
+@app.command("probe-lab")
+def probe_lab(
+    demo: bool = typer.Option(False, "--demo", help="使用模拟回答演练初筛和盲测"),
+    stops: bool = typer.Option(False, "--stops", help="离线模拟无效题型提前停发"),
+    examples: bool = typer.Option(False, "--examples", help="展示公开练习题及答案，不使用盲测题"),
+) -> None:
+    """离线查看候选题与实验计划，不联网、不调用模型、不修改指纹库。"""
+    from verityprobe.blind_trial import plan, rehearsal, stop_demo
+    from verityprobe.probes.rule_pairs import KINDS, generate
+
+    output = plan()
+    if stops:
+        output["synthetic_stops"] = stop_demo()
+    if demo:
+        output["synthetic_only"] = rehearsal()
+    if examples:
+        output["practice_only"] = [
+            {"kind": item.kind, "language": item.language, "prompts": item.prompts, "answers": item.answers}
+            for kind in KINDS
+            for item in (generate(kind, "practice", 0), generate(kind, "practice", 1))
+        ]
+    typer.echo(json.dumps(output, ensure_ascii=False, indent=2))
+
+
 @app.command("library")
 def manage_library(
     action: str = typer.Argument("status", help="status / update / rollback / unpin / enable / disable"),
@@ -254,7 +312,7 @@ def verify(
     model: str = typer.Option(..., "--model", help="中转站宣称的模型 ID"),
     provider: str = typer.Option("openai_compat", help="中转站协议: openai_compat | anthropic | gemini"),
     match_settings: bool = typer.Option(
-        False, "--match-settings", help="标准档直接采用签名基准参数，短答与分词上限 256，可能增加用量"
+        False, "--match-settings", help="标准档直接采用签名基准参数，短答与分词上限 256，V3 新增六款长题上限 1024，可能增加用量"
     ),
     official_provider: str | None = typer.Option(None, "--official-provider", help="官方提供商（启用实时 A/B 对照）"),
     official_api_mode: OpenAIAPIMode = typer.Option("auto", "--official-api-mode", help="官方 OpenAI 接口模式"),
@@ -512,6 +570,18 @@ def identify(
     provider: str = typer.Option("openai_compat", help="协议类型: openai_compat | anthropic | gemini"),
     depth: ScanDepth = typer.Option("standard", help="扫描深度: quick | standard | deep"),
     json_out: Path | None = typer.Option(None, "--json-out", help="导出 JSON 报告路径"),
+    signed_pair: bool = typer.Option(
+        False, "--signed-pair",
+        help="标准档实验功能，仅在该协议两份签名基准中给出短答候选，不判定长题来源。短答和分词上限 256，Claude 长题初始上限 1024，可能增加费用。",
+    ),
+    usage_check: bool = typer.Option(
+        False, "--usage-check",
+        help="已配置私有范围的签名双型号复核。可能额外收费。OpenAI 最多 12 次，累计 20,000 Token 停发。Claude、Gemini 最多 4 次，累计 10,000 Token 停发。每次上限 2,048 输出 Token，末次可略超，不重试。",
+    ),
+    reasoning_check: bool = typer.Option(
+        False, "--reasoning-check",
+        help="仅限已配置私有范围的 Luna / Astra 签名双型号溯源。可能额外收费，最多追加 12 次请求，每次上限 2,048 输出 Token。累计 20,000 Token 停发，末次可略超。",
+    ),
     recheck_siblings: bool = typer.Option(
         False, "--recheck-siblings",
         help="实验性逐题复核，仅标准或深度溯源。不增加请求，真实版本缺失时可能增加误认",
@@ -530,7 +600,16 @@ def identify(
         provider=provider,  # type: ignore[arg-type]
     )
     engine = VerityProbeEngine()
-    report = asyncio.run(engine.identify(ep, depth=depth, recheck_siblings=recheck_siblings))
+    try:
+        options = {"signed_pair": True} if signed_pair else {}
+        if usage_check:
+            options["usage_check"] = True
+        if reasoning_check:
+            options["reasoning_check"] = True
+        report = asyncio.run(engine.identify(ep, depth=depth, recheck_siblings=recheck_siblings, **options))
+    except ReferenceSettingsError as exc:
+        hint = "--usage-check" if usage_check else "--reasoning-check" if reasoning_check else "--signed-pair"
+        raise typer.BadParameter(str(exc), param_hint=hint) from exc
     _render_report(report)
     _save_report_if_requested(report, json_out, None)
 

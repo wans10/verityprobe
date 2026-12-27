@@ -26,3 +26,5 @@ compose.override.yml
 web-password
 signing.key
 library.sqlite3*
+reasoning-ranges.json
+native-usage-ranges.json

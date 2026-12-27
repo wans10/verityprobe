@@ -55,6 +55,18 @@ def coded(p: FingerprintProfile) -> bool:
     return any(isinstance(d, CodedRow) for d in p.single_token.values())
 
 
+def signed_version(p: FingerprintProfile) -> int | None:
+    """Read a single in-memory release marker without trusting serialized metadata."""
+    versions = {
+        row._release_version if isinstance(row, CodedRow) else None
+        for row in p.single_token.values()
+    }
+    if len(versions) != 1:
+        return None
+    v = versions.pop()
+    return v if type(v) is int and v > 0 else None
+
+
 def align_rows(rows, *observations):
     """Match only words already observed on this probe. Leave unmatched codes opaque."""
     if not any(isinstance(d, CodedRow) for d in rows.values()):

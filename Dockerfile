@@ -12,7 +12,8 @@ COPY README.md LICENSE ./
 COPY src/ ./src/
 COPY fingerprints/official/ ./fingerprints/official/
 RUN --mount=type=cache,id=verityprobe-uv-v1,target=/root/.cache/uv uv sync --locked --no-dev --no-editable && \
-    verityprobe audit-public fingerprints/official --json
+    verityprobe audit-public fingerprints/official --json && \
+    VERITYPROBE_OFFLINE=1 verityprobe library status | python -c 'import json,sys; s=json.load(sys.stdin); sys.exit((s["version"],s["count"],s["error"])!=(3,12,""))'
 
 FROM base AS runtime
 RUN groupadd --gid 10001 verityprobe && \

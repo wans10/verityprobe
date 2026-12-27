@@ -763,6 +763,20 @@
                 <input id="iApiKey" type="password" placeholder="sk-..." autocomplete="off" />
               </div>
             </div>
+            <div id="iPairOption">
+              <label class="card-hint">
+                <input id="iPair" type="checkbox" autocomplete="off" aria-describedby="iPairHint" />
+                <span data-i18n="pair_option">仅比较该协议下两款型号的短答（实验）</span>
+              </label>
+              <div class="tip" id="iPairHint" hidden aria-live="polite"></div>
+              <div id="iReasoningOption" hidden>
+                <label class="card-hint">
+                  <input id="iReasoning" type="checkbox" autocomplete="off" disabled aria-describedby="iReasoningHint" />
+                  <span data-i18n="reasoning_option">模型用量复核（实验，可能额外收费）</span>
+                </label>
+                <p class="tip" id="iReasoningHint"></p>
+              </div>
+            </div>
             <label class="card-hint" id="iRecheckOption">
               <input id="iRecheck" type="checkbox" autocomplete="off" />
               <span data-i18n="recheck_hint">实验性逐题复核（不增加请求。真实版本未入库时，可能更容易误认相近版本）</span>

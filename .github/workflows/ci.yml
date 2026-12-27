@@ -13,11 +13,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - name: Install dependencies
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
       - name: Lint
         run: uv run ruff check src tests benchmarks scripts
       - name: Audit public fingerprint submissions
         run: uv run verityprobe audit-public fingerprints/official --json
+      - name: Check the staged experiment offline
+        run: |
+          uv run --locked --offline python -m benchmarks.rule_pair_audit
+          uv run --locked --offline verityprobe probe-lab --stops
       - name: Run tests
         run: uv run pytest -v
       - name: Build sdist and wheel
@@ -33,7 +37,23 @@ jobs:
 
           required = {
               "verityprobe/task_coverage.py",
+              "verityprobe/count_conflict.py",
+              "verityprobe/family_review.py",
+              "verityprobe/cross_provider.py",
+              "verityprobe/prompt_shift.py",
+              "verityprobe/directional_shift.py",
+              "verityprobe/within_provider.py",
+              "verityprobe/sibling_retest.py",
+              "verityprobe/pair_id.py",
+              "verityprobe/pair_coverage.py",
+              "verityprobe/reasoning.py",
+              "verityprobe/native_usage.py",
+              "verityprobe/probes/reasoning_tasks.py",
+              "verityprobe/probes/rule_pairs.py",
+              "verityprobe/blind_trial.py",
+              "verityprobe/task_routing.py",
               "verityprobe/data/library-v1.json",
+              "verityprobe/data/library-expanded-v1.json",
               "verityprobe/data/release-1.json",
               "verityprobe/web/static/app.js",
               "verityprobe/web/static/favicon.svg",
@@ -46,14 +66,28 @@ jobs:
               "verityprobe/" + p.as_posix(): p.read_bytes()
               for p in Path("fingerprints/official").glob("*/*.json")
           }
-          for whl in (*Path("dist-ci").glob("*.whl"), *Path("dist-from-sdist/out").glob("*.whl")):
+          direct, = Path("dist-ci").glob("*.whl")
+          rebuilt, = Path("dist-from-sdist/out").glob("*.whl")
+          assert direct.name == rebuilt.name
+          with zipfile.ZipFile(direct) as a, zipfile.ZipFile(rebuilt) as b:
+              assert sorted(a.namelist()) == sorted(b.namelist())
+              assert all(a.read(k) == b.read(k) for k in a.namelist())
+          for whl in (direct, rebuilt):
               with zipfile.ZipFile(whl) as zf:
                   names = zf.namelist()
                   assert len(names) == len(set(names)), f"Duplicate entries in {whl}"
+                  assert not any(n.endswith(("reasoning-ranges.json", "native-usage-ranges.json")) for n in names)
                   bundled = {n: zf.read(n) for n in names if n.startswith("verityprobe/fingerprints/")}
                   assert bundled == official, "Packaged reference files differ from reviewed data"
-                  for library in ("verityprobe/data/library-v1.json", "verityprobe/data/release-1.json"):
-                      assert zf.read(library) == (Path("src") / library).read_bytes()
+                  signed = {
+                      path.relative_to("src").as_posix(): path.read_bytes()
+                      for path in Path("src/verityprobe/data").glob("*.json")
+                  }
+                  assert set(signed) <= {
+                      "verityprobe/data/library-v1.json", "verityprobe/data/release-1.json",
+                      "verityprobe/data/library-expanded-v1.json",
+                  }
+                  assert {p: zf.read(p) for p in names if p.startswith("verityprobe/data/")} == signed
                   missing = required - set(names)
                   assert not missing, f"Missing static assets in {whl}: {missing}"
           print("Wheel verification passed for direct and sdist builds.")

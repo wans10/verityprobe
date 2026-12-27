@@ -24,7 +24,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
-from verityprobe import __version__
+from verityprobe import __version__, native_usage, reasoning
 from verityprobe.coded import coded
 from verityprobe.config import (
     PROVIDER_PRESETS,
@@ -49,6 +49,7 @@ from verityprobe.models import (
     ScanDepth,
     VerificationReport,
 )
+from verityprobe.pair_id import pair_snapshot, select_pair
 from verityprobe.probes.single_token import DEPTH_CONFIG
 from verityprobe.profile_health import profile_health
 from verityprobe.providers import ReferenceSettingsError, UnifiedLLMClient, reference_controls
@@ -245,6 +246,9 @@ class IdentifyJobRequest(BaseModel):
     target_provider: Literal["openai_compat", "anthropic", "gemini", "mock"] = "openai_compat"
     depth: ScanDepth = "standard"
     recheck_siblings: bool = Field(default=False, strict=True)
+    signed_pair: bool = Field(default=False, strict=True)
+    reasoning_check: bool = Field(default=False, strict=True)
+    usage_check: bool = Field(default=False, strict=True)
 
 
 class DemoRequest(BaseModel):
@@ -342,8 +346,13 @@ async def library_action(action: Literal["update", "enable", "disable", "rollbac
 @app.get("/api/profiles")
 async def list_profiles() -> dict[str, Any]:
     profiles = _get_registry().list_profiles()
+    pair_ids = {p.profile_id for p in pair_snapshot(profiles) if coded(p)}
     return {
         "probe_quality": probe_quality_report(profiles),
+        "reasoning_available": _reasoning_available(profiles),
+        "native_usage_available": {
+            provider: _native_usage_available(profiles, provider) for provider in native_usage.MODELS
+        },
         "profiles": [
             {
                 "profile_id": p.profile_id,
@@ -354,6 +363,7 @@ async def list_profiles() -> dict[str, Any]:
                 "depth": p.depth,
                 "source": p.source,
                 "distributed": coded(p),
+                "pair_reference": coded(p) and p.profile_id in pair_ids,
                 "created_at": p.created_at,
                 "probe_count": len(p.single_token),
                 "has_tokenizer": p.tokenizer.available,
@@ -451,6 +461,24 @@ async def run_demo(req: DemoRequest) -> dict[str, Any]:
     }
     _prune_jobs()
     return {"job_id": job_id, "report": report.model_dump()}
+
+
+def _reasoning_available(profiles: list[FingerprintProfile]) -> bool:
+    pair = [p for p in pair_snapshot(profiles) if p.provider == "openai" and coded(p)]
+    try:
+        reasoning.require_ranges(pair)
+    except ReferenceSettingsError:
+        return False
+    return True
+
+
+def _native_usage_available(profiles: list[FingerprintProfile], provider: str) -> bool:
+    try:
+        endpoint = EndpointConfig(provider=provider, model="alias", base_url="https://example.invalid")
+        native_usage.prepare(select_pair(endpoint, profiles), endpoint)
+    except ReferenceSettingsError:
+        return False
+    return True
 
 
 def _signed_profiles() -> list[FingerprintProfile]:
@@ -828,6 +856,32 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
     if req.recheck_siblings and req.depth == "quick":
         raise HTTPException(status_code=400, detail="逐题复核仅适用于标准或深度溯源识别")
     _check_target(req.target_base_url, req.target_provider)
+    options = {}
+    if req.usage_check and (req.reasoning_check or not req.signed_pair):
+        raise HTTPException(400, "用量复核需要签名双型号比较，不能重复启用复核。")
+    if req.reasoning_check and not req.signed_pair:
+        raise HTTPException(400, "推理用量复核需同时开启签名库双型号比较。")
+    if req.signed_pair:
+        if req.depth != "standard" or req.recheck_siblings:
+            raise HTTPException(400, "签名库双型号比较仅限标准档，不能同时开启逐题复核。")
+        snapshot = _signed_profiles()
+        try:
+            endpoint = EndpointConfig(
+                base_url=req.target_base_url.strip(), model=req.target_model.strip(),
+                provider=req.target_provider, api_mode=req.target_api_mode,
+            )
+            pair = select_pair(endpoint, snapshot)
+            if req.usage_check:
+                native_usage.prepare(pair, endpoint)
+            elif req.reasoning_check:
+                reasoning.require_ranges(pair)
+        except ReferenceSettingsError as exc:
+            raise HTTPException(400, str(exc)) from None
+        options = {"candidate_profiles": snapshot, "signed_pair": True}
+        if req.usage_check:
+            options["usage_check"] = True
+        elif req.reasoning_check:
+            options["reasoning_check"] = True
     _check_capacity()
     job_id, _ = _create_job("identify")
 
@@ -846,6 +900,7 @@ async def start_identify_job(req: IdentifyJobRequest) -> dict[str, Any]:
                     ep,
                     depth=req.depth,
                     recheck_siblings=req.recheck_siblings,
+                    **options,
                     progress_cb=lambda evt: _push_progress(job_id, evt),
                 )
             with contextlib.suppress(Exception):

@@ -39,6 +39,25 @@ def similarity_text(report: VerificationReport) -> str:
     return f"不适用（{reasons[status]}）"
 
 
+def task_evidence(report: VerificationReport, *, english: bool = False) -> str:
+    info = report.reference_info.get("task_routing")
+    if not isinstance(info, dict):
+        return ""
+    labels = {
+        "review": ("建议复测", "Review"),
+        "clue": ("弱线索", "Weak clue"),
+        "limited": ("无法确认来源", "Origin unconfirmed"),
+    }
+    status = info.get("status")
+    text = info.get("summary_en" if english else "summary_zh")
+    if not isinstance(status, str) or status not in labels or not isinstance(text, str):
+        return ""
+    refs = [info.get(k) for k in ("reference", "alternative") if info.get(k)]
+    context = " / ".join(str(v) for v in refs)
+    label = labels[status][int(english)]
+    return f"{label} · {context} · {text}"
+
+
 def sibling_evidence(report: VerificationReport) -> str:
     check = report.reference_info.get("sibling_check")
     if report.mode != "registry" or not isinstance(check, dict):
@@ -70,7 +89,83 @@ def sibling_evidence(report: VerificationReport) -> str:
             f"各方向阈值 {check['threshold']:.4g}。"
             "仅比较这两份统计，不能确认身份或排除少量分流。"
         )
+    retest = report.reference_info.get("sibling_retest")
+    if (
+        isinstance(retest, dict) and reason == "other" and check.get("available")
+        and report.verdict in ("FAKE_SPOOFED", "SUSPICIOUS_MODIFIED")
+        and retest.get("alternative") == other and retest.get("same_samples") is True
+        and retest.get("stable_prompts") == 18
+        and type(p := retest.get("alternative_p")) in (float, int) and 0.05 <= p <= 1
+    ):
+        text += f" 同批样本与另一款基准的短答检验 p = {p:.4g}，18 次逐题移除均支持该方向。"
     return text
+
+
+def directional_evidence(report: VerificationReport, *, english: bool = False) -> str:
+    info = report.reference_info.get("directional_shift")
+    if (
+        report.mode != "registry" or report.verdict != "FAKE_SPOOFED"
+        or report.similarity_status != "measured" or not isinstance(info, dict)
+        or info.get("original_verdict") != "SUSPICIOUS_MODIFIED"
+        or info.get("same_samples") is not True
+    ):
+        return ""
+    k, n = info.get("rivals"), info.get("varying_prompts")
+    if type(k) is not int or not 1 <= k <= 3 or type(n) is not int or not 3 <= n <= 18:
+        return ""
+    ps = [info.get(key) for key in (
+        "toward_p", "choice_p", "other_p", "varying_p", "reverse_p", "alternative_p"
+    )]
+    if any(type(p) not in (int, float) or not 0 < p <= 1 for p in ps):
+        return ""
+    main, choices, other, varying, reverse, alternative = ps
+    if main > 0.001 / k or max(choices, other, varying) > 0.05 / k or min(reverse, alternative) < 0.05:
+        return ""
+    if english:
+        return (
+            f"One of {k} other references passed. Directional p = {main:.4g}. "
+            f"Numbers and choices {choices:.4g}, other prompts {other:.4g}. "
+            f"Keeping only the {n} prompts with varied replies gave p = {varying:.4g}. "
+            "These checks reuse the same sample and cannot establish identity."
+        )
+    return (
+        f"另外 {k} 份同厂商参考中仅一份符合条件。整体方向检验 p = {main:.4g}，"
+        f"数字与选择题 {choices:.4g}，其余题目 {other:.4g}。"
+        f"只保留回答有变化的 {n} 道题后 p = {varying:.4g}。复用同一批样本，不能确认身份。"
+    )
+
+
+def prompt_shift_evidence(report: VerificationReport, *, english: bool = False) -> str:
+    """Summarize only complete, consistent measurements from registry verification."""
+    info = report.reference_info.get("prompt_shift")
+    if (
+        report.mode != "registry" or not isinstance(info, dict)
+        or info.get("same_samples") is not True or info.get("original_verdict") != "SUSPICIOUS_MODIFIED"
+        or report.similarity_status != "measured"
+    ):
+        return ""
+    values = [info.get(k) for k in ("choice_bound", "other_bound", "six_bound", "varying_bound")]
+    if any(type(x) not in (int, float) or not 0 < x <= 1 for x in values):
+        return ""
+    left, right, total, varying = values
+    triggered = left <= 0.01 and right <= 0.01 and total <= 0.05 and varying <= 0.05
+    if info.get("triggered") is not triggered or report.verdict != (
+        "FAKE_SPOOFED" if triggered else "SUSPICIOUS_MODIFIED"
+    ):
+        return ""
+    if english:
+        result = "Both groups and the overall check passed the alert thresholds." if triggered else "Retest still advised."
+        return (
+            f"{result} Adjusted p-value bounds for numbers and choices {left:.4g}, "
+            f"other prompts {right:.4g}, six or more shifts overall {total:.4g}, "
+            f"and the check excluding unanimous answers {varying:.4g}. "
+            "These checks reuse the same answers."
+        )
+    result = "两组和整体均达到告警条件" if triggered else "保留复测建议"
+    return (
+        f"{result}。校正后 p 值上界分别为数字与选择题 {left:.4g}、其余题目 {right:.4g}、"
+        f"全卷至少六题偏移 {total:.4g}、忽略全相同回答后 {varying:.4g}。复算使用同一批回答。"
+    )
 
 
 def short_answer_evidence(report: VerificationReport) -> str:
@@ -97,6 +192,8 @@ def short_answer_evidence(report: VerificationReport) -> str:
 
 
 def model_ranking_note(report: VerificationReport) -> str:
+    if report.reference_info.get("signed_pair"):
+        return "限定两款的候选仅在该范围内成立。常规溯源单独判定，排名第一不代表身份已确认。"
     if report.identification and report.identification.model_id is None:
         return "本次未给出具体型号。下表仅按库内相似度排序，真实版本可能未入库。"
     return ""
@@ -142,6 +239,9 @@ def report_to_markdown(report: VerificationReport) -> str:
         "",
     ]
 
+    if pair := report.reference_info.get("signed_pair"):
+        candidate = pair.get("candidate") or "证据不足 / Inconclusive"
+        lines.extend([f"限定两款的短答候选 / Conditional pair candidate (short answers) `{candidate}`", ""])
     if ref_id := report.reference_info.get("model_id"):
         lines.extend([f"对照模型 `{ref_id}`", ""])
     if version := report.reference_info.get("library_version"):
@@ -151,6 +251,26 @@ def report_to_markdown(report: VerificationReport) -> str:
 
     if report.reference_info.get("matched_settings"):
         lines.extend(["已按签名基准设置请求参数 / Applied signed request settings", ""])
+    if coverage := report.reference_info.get("pair_coverage"):
+        lines.extend(["## 短答分流盲区 / Short-answer routing limits", "",
+                      coverage["summary_zh"], "", coverage["summary_en"], ""])
+    if joint := report.reference_info.get("pair_consistency"):
+        lines.extend(["## 联合复核 / Combined check", "", joint["summary_zh"], "",
+                      joint["summary_en"], ""])
+    if usage := report.reference_info.get("reasoning_check"):
+        heading = ("## 输出用量复核 / Total output usage" if usage.get("metric") == "total_output"
+                   else "## 推理用量复核 / Reasoning usage")
+        lines.extend([heading, "", usage["summary_zh"], "",
+                      usage["summary_en"], ""])
+    if task := task_evidence(report):
+        lines.extend(["## 长题分流复核 / Task routing", "", task, "", task_evidence(report, english=True), "",
+                      "短答候选不代表长题来源。 / Short answers cannot establish who served longer tasks.", ""])
+    if direction := directional_evidence(report):
+        lines.extend(["## 同厂商偏移方向 / Same-provider shift", "", direction, "",
+                      directional_evidence(report, english=True), ""])
+    if shift := prompt_shift_evidence(report):
+        lines.extend(["## 分组短答复核 / Prompt groups", "", shift, "",
+                      prompt_shift_evidence(report, english=True), ""])
     if sibling := sibling_evidence(report):
         lines.extend(["## 同族型号复核", "", sibling, ""])
 
