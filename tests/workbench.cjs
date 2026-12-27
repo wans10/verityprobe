@@ -34,8 +34,8 @@ const read = (id) => ({
 const names = ["genuine_gpt", "gpt_as_deepseek", "claude_as_kimi", "partial_spoof_25pct"];
 let jobs = new Map(),
   yes = true;
-async function visit(browser, width = 1440, server = false) {
-  const p = await browser.newPage({ viewport: { width, height: 970 }, serviceWorkers: "block" });
+async function visit(browser, width = 1440, server = false, expanded = false) {
+  const p = await browser.newPage({ viewport: { width, height: 970 }, serviceWorkers: "block", offline: true });
   const library = { version: 1, count: 6, released: "2026-12-24", automatic: !server, offline: server };
   if (server) Object.assign(library, { version: 2, previous: 1 });
   p.setDefaultTimeout(10000);
@@ -74,6 +74,14 @@ async function visit(browser, width = 1440, server = false) {
       return json(library);
     }
     if (path === "/api/history") return json({ items: [] });
+    if (path === "/api/profiles" && expanded) {
+      const entries = JSON.parse(fs.readFileSync("examples/p0-models.json")).models;
+      return json({ profiles: entries.reverse().map(({ model, provider }) => ({
+        profile_id: "test_" + model, model_id: model, provider, distributed: true,
+        family: provider === "gemini" ? "google" : provider, depth: "standard", source: "official",
+        health: { usable: true, valid: 180, planned: 180, age_days: 1, zh: "短答可用", en: "Usable" },
+      })) });
+    }
     if (path === "/api/profiles") return json({
       profiles: [{
         profile_id: "dist_test_opus", model_id: "claude-opus-5-6", family: "anthropic",
@@ -244,6 +252,7 @@ async function visit(browser, width = 1440, server = false) {
     const mobile = await visit(browser, 390);
 
     for (const width of [390, 1440]) {
+      await checkTargetFields(browser, width);
       const pairPage = await visit(browser, width);
       await checkSignedPair(pairPage);
       const meterPage = await visit(browser, width);
@@ -409,6 +418,8 @@ async function visit(browser, width = 1440, server = false) {
     const remote = await visit(browser, 390, true);
     await remote.waitForSelector("body.server-mode");
     assert.match(await remote.innerText(".page-head p"), /relay.example/);
+    assert.equal(await remote.locator(".base-presets:visible").count(), 0);
+    assert.equal(await remote.locator(".base-presets option:not(:disabled)").count(), 0);
     await remote.click('[data-tab="registry"]');
     await remote.click('[data-library="rollback"]');
     await remote.waitForSelector('[data-library="unpin"]:enabled');
@@ -438,6 +449,100 @@ async function visit(browser, width = 1440, server = false) {
   console.error(e.stack);
   process.exitCode = 1;
 });
+
+async function checkTargetFields(browser, width) {
+  const p = await visit(browser, width, false, true);
+  const picker = (id) => p.locator('select[data-for="' + id + '"]');
+  const choose = (id, value) => picker(id).selectOption(value);
+  const bases = ["https://api.llmhub.com.cn", "https://api.omninodetech.com"];
+  await p.waitForSelector('#singleTarget .model-presets');
+  assert.equal(await p.inputValue("#vBaseUrl"), "");
+  assert.deepEqual(await picker("vBaseUrl").locator("option").evaluateAll(
+    list => list.map(o => o.value).filter(Boolean)), bases);
+  const entries = JSON.parse(fs.readFileSync("examples/p0-models.json")).models;
+  assert.deepEqual(await picker("vModel").locator("optgroup").evaluateAll(
+    list => list.map(g => [g.label, [...g.children].map(o => o.value)])),
+    [["OpenAI", "openai"], ["Anthropic", "anthropic"], ["Google", "gemini"]].map(
+      ([title, vendor]) => [title, entries.filter(e => e.provider === vendor).map(e => e.model)]));
+  await choose("vBaseUrl", bases[0]);
+  await p.fill("#vApiKey", "fake-key");
+  await p.fill("#vBaseUrl", bases[0] + "/v1");
+  assert.equal(await p.inputValue("#vApiKey"), "fake-key");
+  await p.fill("#vOffKey", "fake-official");
+  await p.click("#officialCredentials .reveal");
+  await choose("vModel", "gemini-4-neon");
+  assert.equal(await p.inputValue("#vOffKey"), "");
+  assert.equal(await p.getAttribute("#vOffKey", "type"), "password");
+  for (const {provider, model} of entries) {
+    await choose("vModel", model);
+    const suffix = provider === "openai" ? "/v1/responses" : provider === "anthropic"
+      ? "/v1/messages" : "/v1beta/models/" + model + ":generateContent";
+    assert.equal(await p.inputValue("#vOffPreset"), provider);
+    assert.equal(await p.innerText("#singleTarget .route-line code"), bases[0] + suffix);
+  }
+  await p.fill("#vModel", "custom-alias");
+  await p.selectOption("#vProvider", "chat_completions");
+  await choose("vOffModel", "gpt-6-luna");
+  await p.click("#langToggle");
+  assert.equal(await p.inputValue("#vProvider"), "chat_completions");
+  assert.equal(await p.inputValue("#vModel"), "custom-alias");
+  assert.equal(await p.inputValue("#vApiKey"), "fake-key");
+  await choose("vBaseUrl", bases[1]);
+  assert.equal(await p.inputValue("#vApiKey"), "");
+  await p.fill("#vApiKey", "fake-key");
+  await p.fill("#vBaseUrl", "");
+  assert.equal(await p.inputValue("#vApiKey"), "");
+  await p.fill("#vBaseUrl", "other.example/tenant/v1beta");
+  await p.press("#vBaseUrl", "Tab");
+  assert.equal(await p.inputValue("#vBaseUrl"), "https://other.example/tenant/v1beta");
+  assert.doesNotMatch(await p.innerText("#singleTarget .route-line"), /tenant/);
+  await p.fill("#vBaseUrl", "https://bad.example/?key=never-echo");
+  assert.equal(await p.evaluate(() => document.querySelector("#vBaseUrl").checkValidity()), false);
+  assert.doesNotMatch(await p.innerText("#verifyForm"), /never-echo/);
+  await p.click("#resetTargets");
+  await p.click('input[name="layout"][value="models"]');
+  await p.click("#addTarget");
+  await p.fill("#vBaseUrl", "https://custom.example/v1beta");
+  const models = ["gpt-6.3-astra", "claude-opus-5-6", "gemini-4-carbon"];
+  const row = (kind, index) => p.locator("#" + kind + "Rows .target-row").nth(index);
+  for (const [i, name] of models.entries()) {
+    await row("model", i).locator(".model-presets").first().selectOption(name);
+    assert.equal(await row("model", i).locator('[data-input="protocol"]').inputValue(),
+      ["responses", "anthropic", "gemini"][i]);
+  }
+  assert.equal(await p.locator('#providerKeys input:visible').count(), 3);
+  assert.deepEqual(await p.locator("#modelRows .route-line code").allTextContents(),
+    ["/v1/responses", "/v1/messages", "/v1beta/models/gemini-4-carbon:generateContent"]
+      .map(suffix => "https://custom.example" + suffix));
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await p.click('input[name="layout"][value="endpoints"]');
+  await choose("sharedModelId", "gemini-4-carbon");
+  await p.click("#addTarget");
+  const endpoint = i => row("endpoint", i);
+  for (const [i, url] of bases.entries()) {
+    await endpoint(i).locator(".base-presets").selectOption(url);
+    await endpoint(i).locator('[data-input="key"]').fill("test-" + i);
+  }
+  await endpoint(2).locator('[data-input="url"]').fill("https://third.example/v1");
+  assert.equal(await endpoint(2).locator('[data-input="protocol"]').inputValue(), "gemini");
+  assert.match(await endpoint(2).innerText(".route-line"), /third.example\/v1beta\/models/);
+  await endpoint(0).locator(".base-presets").selectOption(bases[1]);
+  assert.equal(await endpoint(0).locator('[data-input="key"]').inputValue(), "");
+  assert.equal(await endpoint(1).locator('[data-input="key"]').inputValue(), "test-1");
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await p.click('[data-tab="registry"]');
+  await choose("iBaseUrl", bases[0]);
+  await choose("iModel", "claude-opus-5-6");
+  await p.fill("#iApiKey", "fake");
+  await choose("iBaseUrl", bases[1]);
+  assert.equal(await p.inputValue("#iApiKey"), "");
+  assert.equal(await p.innerText("#identifyPath code"), bases[1] + "/v1/messages");
+  await p.click('[data-tab="enroll"]');
+  await p.selectOption("#ePreset", "gemini");
+  assert.equal(await picker("eModel").locator("optgroup option").count(), 4);
+  await p.close();
+  console.log("Verified twelve models, native routes, aliases, presets and key isolation at", width);
+}
 
 async function tests(p, mobile) {
   const eq = async (sel, v) => assert.equal(await p.locator(sel).textContent(), v);

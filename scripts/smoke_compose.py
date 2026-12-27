@@ -44,8 +44,8 @@ api('/',401,authenticated=False)
 api('/api/history',401,authenticated=False)
 api('/api/library',401,authenticated=False)
 api('/api/library/update',401,{},authenticated=False)
-assert b'workbench.js' in api('/')
-for name in ('app.js','workbench.js','styles.css','workbench.css','favicon.svg'):
+assert b'workbench.js' in api('/') and b'targets.js' in api('/')
+for name in ('app.js','targets.js','workbench.js','styles.css','workbench.css','favicon.svg'):
     assert api('/static/'+name)==(STATIC_DIR/name).read_bytes()
 assert json.loads(api('/api/presets'))['server'] is True
 def library(action,version,count):

@@ -372,6 +372,7 @@ async function loadPresets() {
   const res = await fetch("/api/presets");
   const data = await res.json();
   state.server = data.server === true;
+  state.relayHosts = data.relay_hosts || [];
   if (state.server) {
     const allowed = (data.relay_hosts || []).join(", ");
     const zh = {
@@ -579,6 +580,10 @@ async function loadProfiles() {
   const res = await fetch("/api/profiles");
   const data = await res.json();
   state.profiles = data.profiles || [];
+  if (typeof targetFields !== "undefined") {
+    state.profiles.sort((a, b) => targetFields.rank(a.model_id) - targetFields.rank(b.model_id));
+    targetFields.reload();
+  }
   state.reasoningAvailable = data.reasoning_available === true;
   state.nativeUsage = data.native_usage_available || {};
   syncPairHint();
@@ -2214,6 +2219,7 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Fetch failed");
+      if (presetId !== document.getElementById("ePreset").value) return;
       const dl = document.getElementById("eModelList");
       dl.innerHTML = (data.models || []).map((m) => `<option value="${escapeHtml(m)}"></option>`).join("");
       resultBox.className = "alert alert-ok";

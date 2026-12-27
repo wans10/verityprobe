@@ -4,7 +4,7 @@ Compare an LLM relay with a direct provider endpoint, then look for candidate fa
 
 **[Live demo · 在线预览](https://wans10.github.io/verityprobe/)** · Try batch verification with simulated data. No API key required.
 
-[Get started](#quick-start) · [0.3.0 release notes](CHANGELOG.md) · [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
+[Get started](#quick-start) · [0.3.1 release notes](CHANGELOG.md) · [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
 
 We thank [LLM Hub](https://www.llmhub.com.cn/) for providing access to language models.
 
@@ -167,6 +167,10 @@ From the repository root, run `docker compose up -d --build --wait`. Open `http:
 Set `VERITYPROBE_RELAY_HOSTS` in the project `.env` to a comma-separated list of exact relay DNS names and recreate the container. Only preset official hosts and approved public HTTPS destinations on port 443 are allowed. Server mode disables saving keys in the UI and ignores local provider keys in `.env` and `keys.json`. Enter one-time keys or mount provider secrets, e.g. `OPENAI_API_KEY_FILE`. History, fingerprints, enrollment checkpoints and the generated password persist in the private named volume. In-flight verification jobs do not survive restarts. Avoid deleting the volume. See [deployment notes in Chinese](DEPLOYMENT_ZH.md).
 
 ### Compare several targets
+
+Enter a relay root URL or choose `https://api.llmhub.com.cn` or `https://api.omninodetech.com` from **Presets**. The server shows only approved presets. The address starts empty. Changing sites clears the target key. Key fields stay disabled in the public demo.
+
+**Models** lists the supported IDs from the active signed library by provider and project-defined product tier. Picking an ID sets the protocol and, when the reference ID is blank, the matching provider. You can still type an alias and choose the protocol and reference manually. OpenAI uses Responses, Claude uses Messages, and Gemini uses `/v1beta/models/…:generateContent`. The client replaces a trailing `/v1` or `/v1beta` for each protocol. The preview hides custom path prefixes and unknown Gemini aliases.
 
 In the verification workspace choose **Multiple models** to share a target URL and key while setting each model's protocol, reference ID, and live provider independently. Official credentials are grouped by provider. Choose **Multiple APIs** to use one model ID and reference across URLs with separate keys and protocols. Enter credentials in the key fields. Batch URLs cannot contain user info, a query or a fragment.
 
