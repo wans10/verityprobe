@@ -52,7 +52,12 @@ from verityprobe.models import (
 from verityprobe.pair_id import pair_snapshot, select_pair
 from verityprobe.probes.single_token import DEPTH_CONFIG
 from verityprobe.profile_health import profile_health
-from verityprobe.providers import ReferenceSettingsError, UnifiedLLMClient, reference_controls
+from verityprobe.providers import (
+    ReferenceSettingsError,
+    UnifiedLLMClient,
+    api_prefix,
+    reference_controls,
+)
 from verityprobe.public_registry import SubmissionError, prepare_public, public_bytes
 from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import report_to_json, report_to_markdown
@@ -656,7 +661,8 @@ def _batch_address(req: VerifyJobRequest) -> tuple[str, str, int | None, str]:
         port = url.port
         if port is None:
             port = {"http": 80, "https": 443}.get(url.scheme)
-        return url.scheme, url.hostname, port, url.path.rstrip("/")
+        path = url.path.rstrip("/") if url.scheme == "mock" else api_prefix(url.path)
+        return url.scheme, url.hostname, port, path
     except ValueError:
         raise HTTPException(400, "请使用有效的接口地址，密钥应单独填写") from None
 

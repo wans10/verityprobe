@@ -4,7 +4,7 @@
 
 **[在线预览](https://wans10.github.io/verityprobe/)** · 使用模拟数据体验批量核验，无需 API 密钥。
 
-[快速开始](#快速开始) · [0.3.0 版本说明](CHANGELOG.md) · [English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
+[快速开始](#快速开始) · [0.3.1 版本说明](CHANGELOG.md) · [English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
 
 感谢 [LLM Hub](https://www.llmhub.com.cn/) 为 VerityProbe 提供模型支持。
 
@@ -168,6 +168,10 @@ uv run verityprobe demo --scenario genuine_gpt
 已有本地启动方式保持不变。使用 Docker 时，可双击 macOS 的 `start_docker.command`，或在项目根目录执行 `docker compose up -d --build --wait`。默认只映射主机回环地址，使用独立卷和管理员登录。远程使用请走 SSH 隧道。首次登录、允许的中转域名、账户密钥和升级方法见[单用户部署说明](DEPLOYMENT_ZH.md)。
 
 ### 批量核验多个模型或地址
+
+输入中转站根地址即可。也可从「预设」选择 `https://api.llmhub.com.cn` 或 `https://api.omninodetech.com`。服务器只显示管理员已允许的预设。地址默认留空，切换站点需要重填密钥。在线演示中的密钥框始终禁用。
+
+点击「型号」可从当前签名库按厂商选择型号，顺序按项目设定的产品档位排列。选择后会填入对应协议，留空对照 ID 时还会匹配官方厂商。也可以手动填写别名并指定协议和对照 ID。OpenAI 默认选用 Responses，Claude 使用 Messages，Gemini 使用 `/v1beta/models/…:generateContent`。地址末尾已有 `/v1` 或 `/v1beta` 时会按协议替换。预览会隐藏自定义路径前缀和未知的 Gemini 别名。
 
 在「核验工作台」选择一种检测方式。第一次使用可点「模拟演示」里的「对比四组模拟结果」，无需密钥。
 

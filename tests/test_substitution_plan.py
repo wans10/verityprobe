@@ -116,14 +116,34 @@ def test_priority_preview_is_standard_and_uses_responses(tmp_path):
 @pytest.mark.parametrize(
     "entry", parse_plan(PRIORITY_FILE.read_bytes()).models, ids=lambda entry: entry.model
 )
-async def test_priority_model_request_uses_native_contract(entry):
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        None, "", "/v1/", "/v1beta", "/v1/responses", "/v1/chat/completions/",
+        "/v1/messages", "/v1beta/models/other:generateContent", "/v1beta/models",
+        "/v1/v1beta/",
+    ],
+)
+async def test_priority_model_request_uses_native_contract(entry, suffix):
     requests = []
+    prefix = "" if suffix is None else "/tenant"
+    base_url = "https://offline.invalid"
+    if suffix is not None:
+        base_url += f":8443{prefix}{suffix}?variant=blue#local"
 
     def serve(request):
         requests.append(request)
+        assert request.url.host == "offline.invalid" and request.url.port == (None if suffix is None else 8443)
+        assert request.url.query == (b"" if suffix is None else b"variant=blue") and not request.url.fragment
+        if request.method == "GET":
+            version = "v1beta" if entry.provider == "gemini" else "v1"
+            assert request.url.path == f"{prefix}/{version}/models"
+            return httpx.Response(200, json={
+                "data": [{"id": entry.model}], "models": [{"name": f"models/{entry.model}"}],
+            })
         payload = json.loads(request.content)
         if entry.provider == "gemini":
-            assert request.url.path == f"/v1beta/models/{entry.model}:generateContent"
+            assert request.url.path == f"{prefix}/v1beta/models/{entry.model}:generateContent"
             cfg = payload["generationConfig"]
             assert cfg["thinkingConfig"] == {"thinkingLevel": "low"}
             assert cfg["maxOutputTokens"] == 256 and "temperature" not in cfg
@@ -131,11 +151,11 @@ async def test_priority_model_request_uses_native_contract(entry):
                 "candidates": [{"content": {"parts": [{"text": "7"}]}, "finishReason": "STOP"}]
             }
         elif entry.provider == "anthropic":
-            assert request.url.path == "/v1/messages"
+            assert request.url.path == f"{prefix}/v1/messages"
             assert payload["model"] == entry.model and "temperature" not in payload
             reply = {"content": [{"type": "text", "text": "7"}], "stop_reason": "end_turn"}
         else:
-            assert request.url.path == "/v1/responses"
+            assert request.url.path == f"{prefix}/v1/responses"
             assert payload["model"] == entry.model and payload["store"] is False
             reply = {"output_text": "7", "status": "completed"}
         return httpx.Response(200, json=reply)
@@ -144,11 +164,12 @@ async def test_priority_model_request_uses_native_contract(entry):
         provider=entry.provider,
         model=entry.model,
         api_mode=entry.api_mode,
-        base_url="https://offline.invalid",
+        base_url=base_url,
     )
     async with UnifiedLLMClient(transport=httpx.MockTransport(serve)) as client:
+        assert await client.list_models(ep) == {entry.model}
         result = await client.complete(ep, "Return one digit")
-    assert not result.raw_error and result.text == "7" and len(requests) == 1
+    assert not result.raw_error and result.text == "7" and len(requests) == 2
 
 
 def test_helium_does_not_match_unrelated_aliases():
@@ -197,3 +218,37 @@ def test_version_pairs_only_apply_to_expected_provider():
     assert plan(providers)["p0"]["version_swap"] == 2
     assert plan(dict.fromkeys(providers, "test"))["p0"]["version_swap"] == 0
     assert plan(providers, versions=())["p0"]["version_swap"] == 0
+
+
+def test_ui_and_client_agree_on_batch_addresses_and_model_order():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    from verityprobe.providers import api_prefix
+
+    if not shutil.which("node"):
+        pytest.skip("Node.js required for UI checks")
+    paths = [
+        "", "/a/b", "/v1", "/V1beta/", "/v1beta//v1", "/edge/v1/messages",
+        "/v1/chat/completions", "/v1/responses", "/v1beta/models/x:generateContent/",
+        "/v3", "/v4", "/compatible-mode/v1", "/gateway/v1beta/models", "/gateway/v10",
+    ]
+    names = parse_plan(PRIORITY_FILE.read_bytes()).models
+    ordered = [
+        entry.model
+        for provider in ["openai", "anthropic", "gemini"]
+        for entry in names if entry.provider == provider
+    ]
+    script = Path(__file__).parents[1] / "src/verityprobe/web/static/targets.js"
+    check = """
+const { paths, models } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const assert = require("node:assert/strict");
+for (const [input, expected] of paths) assert.equal(targetFields.prefix(input), expected);
+models.forEach((name, i) => assert.equal(targetFields.rank(name), i));
+"""
+    subprocess.run(
+        ["node", "-e", script.read_text() + check],
+        input=json.dumps({"paths": [(p, api_prefix(p)) for p in paths], "models": ordered}),
+        text=True, check=True,
+    )

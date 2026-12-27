@@ -1,3 +1,11 @@
+# VerityProbe 0.3.1
+
+- 工作台支持自定义地址、两个可选预设和按厂商分组的型号菜单。地址默认留空，可以手动指定模型别名、对照 ID 和协议。切换地址的来源或官方厂商时会清除相应密钥。
+- 修复同一地址混用 OpenAI、Claude 和 Gemini 时出现的重复版本路径。多址同模型核验会在启动前拦截指向同一网关的重复地址。
+- 本次保留原有的 V3 签名基准、识别规则和采样预算。升级前请等运行中的任务结束。源码版更新后运行 `uv sync --locked`，Wheel 用户可运行 `python -m pip install ./verityprobe-0.3.1-py3-none-any.whl`。
+
+Version 0.3.1 adds optional presets and grouped model menus while retaining free-form IDs. Switching destinations clears the associated credential. Mixed-protocol batches now replace pasted API suffixes and reject duplicate relay addresses before starting work. The V3 references, scoring rules and sampling budgets are unchanged.
+
 # VerityProbe 0.3.0
 
 [中文说明](README_ZH.md) · [English guide](README.md) · [单用户服务器部署](DEPLOYMENT_ZH.md)

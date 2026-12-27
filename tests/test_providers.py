@@ -312,3 +312,11 @@ def test_openai_endpoint_url_normalizes_full_resource_paths():
         _openai_endpoint_url("https://api.openai.com", "chat/completions")
         == "https://api.openai.com/v1/chat/completions"
     )
+
+
+def test_openai_gateway_mount_paths_are_not_reversioned():
+    from verityprobe.providers import _openai_endpoint_url
+
+    for mount in ("/edge/v3", "/v4", "/compatible-mode/v1", "/compatible-mode/custom", "/compatible-mode/custom/v1"):
+        base = "https://example.invalid:8443" + mount
+        assert _openai_endpoint_url(base + "/chat/completions", "responses") == base + "/responses"

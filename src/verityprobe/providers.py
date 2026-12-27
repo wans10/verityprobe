@@ -533,33 +533,38 @@ class MockLLMBackend:
 # ---------------------------------------------------------------------------
 
 
+_API_RESOURCE = re.compile(
+    r"/(?:chat/completions|completions|responses|messages|models(?:/[^/]+:generateContent)?)$",
+    re.IGNORECASE,
+)
+
+
+def api_prefix(path: str) -> str:
+    """Return the gateway path shared by different protocols on one relay."""
+    base = path.rstrip("/")
+    # Keep accepting pasted OpenAI endpoints with a duplicated resource.
+    for _ in range(2):
+        base = _API_RESOURCE.sub("", base).rstrip("/")
+    segments = base.split("/")
+    while segments and segments[-1].lower() in ("v1", "v1beta", ""):
+        segments.pop()
+    return "/".join(segments)
+
+
 def _join_url(base_url: str, path: str) -> str:
-    base = base_url.rstrip("/")
-    for version in ("/v1", "/v1beta"):
-        if base.endswith(version) and path.startswith(version + "/"):
-            return base + path[len(version):]
-    if path.startswith("/"):
-        return f"{base}{path}"
-    return f"{base}/{path}"
-
-
-_OPENAI_RESOURCE_SUFFIXES = ("/chat/completions", "/completions", "/responses", "/models")
+    """Replace the protocol suffix only. Never append a path to the query string."""
+    parts = urlsplit(base_url)
+    prefix = api_prefix(parts.path)
+    return urlunsplit((parts.scheme, parts.netloc, f"{prefix}/{path.lstrip('/')}", parts.query, ""))
 
 
 def _openai_endpoint_url(base_url: str, resource: str) -> str:
     parts = urlsplit(base_url)
-    base = parts.path.rstrip("/")
-    for _ in range(2):
-        lower = base.lower()
-        stripped = False
-        for suffix in _OPENAI_RESOURCE_SUFFIXES:
-            if lower.endswith(suffix):
-                base = base[: -len(suffix)].rstrip("/")
-                stripped = True
-                break
-        if not stripped:
-            break
-    if not base.endswith(("/v1", "/v3", "/v4")) and "/compatible-mode/" not in base:
+    base = api_prefix(parts.path)
+    # Some OpenAI-compatible gateways use their own version or mount point.
+    custom = base.endswith(("/v3", "/v4")) or "/compatible-mode/" in base
+    explicit_version = parts.path[len(base):].lstrip("/").split("/", 1)[0].lower()
+    if not custom or explicit_version in ("v1", "v1beta"):
         base += "/v1"
     path = f"{base}/{resource.lstrip('/')}"
     return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))

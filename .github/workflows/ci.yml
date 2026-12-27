@@ -61,6 +61,7 @@ jobs:
               "verityprobe/web/static/styles.css",
               "verityprobe/web/static/workbench.css",
               "verityprobe/web/static/workbench.js",
+              "verityprobe/web/static/targets.js",
           }
           official = {
               "verityprobe/" + p.as_posix(): p.read_bytes()

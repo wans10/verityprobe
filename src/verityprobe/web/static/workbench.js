@@ -100,7 +100,7 @@ const workbench = (() => {
         ${
           model
             ? inputField(id + "model", "model", "", "text", "", "required")
-            : inputField(id + "url", "url", "", "url", "https://api.example.com/v1", "required")
+            : inputField(id + "url", "url", "", "url", "https://", "required")
         }
         ${model ? "" : inputField(id + "key", "key", "", "password", "")}
         ${selectField(id + "protocol", "protocol", "", "vProvider")}
@@ -112,6 +112,7 @@ const workbench = (() => {
         }
       </div>`;
     $(model ? "modelRows" : "endpointRows").append(row);
+    targetFields.addRow(row, model);
     return row;
   }
 
@@ -171,6 +172,7 @@ const workbench = (() => {
 
   function presets() {
     if (!ready) return;
+    targetFields.reload();
     for (const row of rowsOf("models")) {
       const select = field(row, "preset");
       const value = select.value || "openai";
@@ -309,6 +311,7 @@ const workbench = (() => {
         btn.getAttribute("aria-pressed") === "true" ? t("隐藏密钥", "Hide key") : t("显示密钥", "Show key"),
       );
     }
+    targetFields.routes();
     estimate();
   }
 
@@ -336,7 +339,7 @@ const workbench = (() => {
         );
       }
       if (!target_model) throw Error(t("请填写模型 ID。", "Enter the model ID."));
-      const unique = models ? target_model : url.href.replace(/\/+$/, "");
+      const unique = models ? target_model : url.origin + targetFields.prefix(url.pathname);
       if (seen.has(unique))
         throw Error(t(`第 ${i + 1} 项重复，请检查模型或地址。`, `Duplicate target in row ${i + 1}.`));
       seen.add(unique);
@@ -643,6 +646,7 @@ const workbench = (() => {
       online === null ? "" : online ? t("服务已连接", "Connected") : t("服务未连接", "Disconnected");
     $("serviceHealth").classList.toggle("offline", online === false);
     refresh();
+    targetFields.reload();
     compare();
   }
 
@@ -759,28 +763,10 @@ const workbench = (() => {
 
     ready = true;
     const form = $("verifyForm");
-    // Retain a typed credential only while the destination origin stays the same.
-    const origins = new WeakMap();
+    targetFields.setup();
     form.addEventListener("input", ({ target }) => {
-      if (target.matches('#vModel, #sharedModelId, #vOffModel, [data-input="model"], [data-input="ref"]')) {
+      if (target.matches('#vModel, #sharedModelId, #vOffModel, [data-input="model"], [data-input="ref"]'))
         estimate();
-        return;
-      }
-      if (target.type !== "url") return;
-      const key = target.id === "vBaseUrl" ? $("vApiKey") : field(target.closest(".target-row"), "key");
-      let origin;
-      try {
-        origin = new URL(target.value.trim()).origin;
-      } catch {
-        return;
-      }
-      if (origins.has(target) && origins.get(target) !== origin && key.value) {
-        key.value = "";
-        key.type = "password";
-        key.nextElementSibling.setAttribute("aria-pressed", "false");
-        key.placeholder = t("地址已变更，请重新输入密钥", "New host. Re-enter the key.");
-      }
-      origins.set(target, origin);
     });
     const updateDepth = () => {
       $("vDepth").value = form.elements.depthPick.value;
@@ -788,7 +774,7 @@ const workbench = (() => {
     };
     form.addEventListener("change", (e) => {
       if (e.target.name === "depthPick") updateDepth();
-      if (e.target.id === "vOffPreset") $("vOffKey").value = "";
+      if (e.target.id === "vOffPreset") targetFields.clearKey($("vOffKey"));
       if (e.target.name === "layout" || e.target.name === "vMode") $("verifyError").classList.add("hidden");
       refresh();
     });
@@ -810,7 +796,6 @@ const workbench = (() => {
       }
     });
     $("resetTargets").onclick = () => {
-      origins.delete($("vBaseUrl"));
       form.reset();
       for (const button of form.querySelectorAll(".reveal")) {
         button.previousElementSibling.type = "password";

@@ -154,7 +154,7 @@
                         <input
                           type="url"
                           id="vBaseUrl"
-                          placeholder="https://api.example.com/v1"
+                          placeholder="https://"
                           autocomplete="off"
                           spellcheck="false"
                           required
@@ -686,7 +686,7 @@
             <div class="field-row align-end">
               <div class="field">
                 <label for="eModel" data-i18n="lbl_model_id">官方模型 ID</label>
-                <input id="eModel" type="text" list="eModelList" placeholder="先点右侧“拉取模型列表”或直接输入" required />
+                <input id="eModel" type="text" list="eModelList" placeholder="选择或输入模型 ID" required />
                 <datalist id="eModelList"></datalist>
               </div>
               <button id="fetchModelsBtn" type="button" class="btn btn-secondary">拉取官方模型列表</button>
@@ -745,7 +745,7 @@
               <div class="field-row">
                 <div class="field">
                   <label for="iBaseUrl">接口 Base URL</label>
-                  <input id="iBaseUrl" type="url" placeholder="https://api.example-relay.com/v1" required />
+                  <input id="iBaseUrl" type="url" placeholder="https://" required />
                 </div>
                 <div class="field field-sm">
                   <label for="iProvider" data-i18n="lbl_protocol">接口协议</label>
@@ -884,6 +884,7 @@
   </div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/targets.js"></script>
   <script src="/static/workbench.js"></script>
 </body>
 </html>
