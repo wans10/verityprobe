@@ -69,3 +69,50 @@ select:disabled, button:disabled, fieldset:disabled label { cursor:default; }
   .preview-pill::before { display:none; }
 }
 
+
+/* The preview never receives credentials or downloads a reference. */
+footer { flex-wrap: wrap; }
+footer #notice { margin-right: auto; }
+footer a, .jump a { color: var(--accent); text-underline-offset: 3px; }
+.jump { margin-top: 14px; justify-content: space-between; }
+.jump a { display: inline-flex; align-items: center; text-decoration: none; }
+.jump a:hover, footer a:hover { text-decoration: underline; }
+.library-head .tip { margin: 10px 0 16px; }
+.library-head .section-head { flex-wrap: wrap; }
+.personal-title { font-size: 18px; margin: 28px 0 0; }
+.mock-list .section-head { flex-wrap: wrap; }
+.mock-list .section-head h2 { overflow-wrap: anywhere; }
+.mock-list .quiet-btn { margin-top: 14px; }
+.offline-lab .tip { margin: 10px 0 14px; line-height: 1.65; }
+.offline-lab .tip:last-child { margin-bottom: 0; }
+.offline-lab .field { margin: 12px 0; }
+.stop-metrics { display: grid; grid-template-columns: 1fr 1fr; margin: 16px 0 12px; }
+.stop-metrics strong { display:block; font-size: 21px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.stop-metrics small { font-size: 12px; color: var(--text-muted); }
+.stop-metrics div:nth-child(2) { border-left: 1px solid var(--border); padding-left: 18px; }
+.stop-metrics div:first-child strong { color:var(--accent); }
+.stop-dots { display: grid; grid-template-columns: repeat(16, 1fr); gap: 4px; }
+.stop-dots i { height: 9px; background: #e2e9ee; border-radius: 2px; }
+.stop-dots .used { background:#078272; }
+.comparison .sibling-brief { display: block; max-width: 240px; margin-top: 6px; line-height: 1.5; }
+#details { max-height: 90vh; max-height: 90dvh; overflow-y: auto; }
+#details .reasoning-evidence { margin: 12px 0; }
+#details .reasoning-evidence p { font-size: 13px; line-height: 1.6; }
+#details .reasoning-evidence small { display: block; font-size: 12px; }
+@media(max-width:580px) {
+  .app-shell { padding-bottom: 24px; }
+  .page-head { gap: 8px; }
+  .page-head .btn { padding: 9px 10px; }
+  .library-head .section-head h2 { font-size:16px; }
+  .mock-list { gap:12px; }
+  footer #notice { flex-basis: 100%; }
+  footer { justify-content:flex-start; }
+  .comparison .sibling-brief { max-width: 100%; }
+}
+
+@media (min-width: 1060px) {
+  .mock-list { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+.mock-list .card { display: flex; flex-direction: column; align-items: stretch; }
+.mock-list .quiet-btn { margin-top: auto; padding-top: 12px; }
+.jump a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
