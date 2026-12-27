@@ -1,8 +1,1062 @@
-// Public model names with simulated results. All session data resets on reload.
+// VerityProbe 0.3.0 UI. Only rendering and form logic are shared with the installed app.
+// All examples are simulated by this static page. No backend, credentials or persistence.
 "use strict";
 (() => {
-  const $ = (id) => document.getElementById(id);
-  const icon = (name) => `<svg class="ico" aria-hidden="true"><use href="#ic-${name}"></use></svg>`;
+const state = {
+  lang: "zh",
+  presets: [],
+  server: false,
+  profiles: [],
+  reasoningAvailable: false,
+  nativeUsage: {},
+  probeQuality: null,
+  history: [],
+  historyFilter: "all",
+  hideDemoHistory: false,
+  lastJobId: null,
+};
+
+const STAGE_ORDER = ["preflight", "tokenizer", "stylometry", "hard_probes", "single_token", "reasoning"];
+const GAUGE_ARC_LEN = 374;
+
+const I18N = {
+  zh: {
+    subtitle: "黑盒 LLM API 核验 · 家族识别 · 模型 ID 比对",
+    privacy_pill: "🔒 本地运行 · 官方密钥仅用于直连",
+    tab_verify: "模型核验",
+    tab_enroll: "指纹采集",
+    tab_registry: "指纹库",
+    tab_history: "检测历史",
+    hist_title: "检测历史",
+    hist_desc: "报告保存在本机，可回看与导出。分享前请检查地址与诊断信息。",
+    demo_title: "✨ 还没有填 Key？一键试跑模拟演示",
+    demo_desc: "四组模拟数据，仅演示流程，不计入参考库。",
+    demo_gpt_ds: "DeepSeek 冒充 GPT",
+    demo_claude_kimi: "Kimi 冒充 Claude",
+    demo_partial: "模拟 25% 混合路由",
+    demo_genuine: "模拟同一模型",
+    verify_form_title: "检测中转站接口",
+    verify_form_hint: "中转站可使用别名。请核对官方对照 ID，尽量固定版本和采样设置。",
+    lbl_base_url: "中转站 API 地址 (Base URL)",
+    lbl_protocol: "接口协议",
+    openai_auto: "OpenAI 兼容（自动）", openai_api: "OpenAI 接口", auto_api: "自动（优先 Responses）",
+    lbl_claimed_model: "中转站模型名",
+    mode_ab_title: "官方实时对照",
+    mode_ab_desc: "同时调用待测与官方接口",
+    mode_reg_title: "本地指纹库",
+    mode_reg_desc: "使用已采集的同型号指纹",
+    lbl_off_provider: "官方厂商",
+    lbl_off_model: "对照模型 ID（可选）",
+    lbl_off_key: "官方 API Key（若已保存可留空）",
+    lbl_depth: "检测深度",
+    contrast_label: "预选替代指纹（实验性）",
+    contrast_off: "关闭",
+    contrast_hint: "仅在事先怀疑某个型号时，选择独立采集的其他家族指纹。选错可能漏报。报警不能确认替代型号。",
+    contrast_empty: "关闭 · 还没有相应深度的指纹",
+    split_label: "首轮短答分时采样",
+    split_off: "关闭 · 连续采样",
+    split_30: "分两批 · 间隔 30 秒",
+    split_60: "分两批 · 间隔 1 分钟",
+    split_300: "分两批 · 间隔 5 分钟",
+    split_900: "分两批 · 间隔 15 分钟",
+    split_hint: "适合排查不同时段的变化。两端一起等待，不增加首轮探针。关闭页面不会取消任务。",
+    focus_hint: "实验性集中采样（每端 12 题各 15 次，探针总数不变，无需历史指纹，可能漏掉其他题型的差异）",
+    burst_hint: "实验性短时集中检查（寻找集中出现的少见回答，不增加请求，缓存可能导致误报）",
+    pool_hint: "实验性历史合并检查（仅用独立采集、版本一致的可信指纹，旧数据可能增加误报）",
+    enrollment_hint: "实验性历史指纹加权（使用已录入的同型号指纹，不增加请求，可能增加误报）",
+    adaptive_hint: "边界结果自动复测（每端最多追加 100 次短答探针，可能产生费用）",
+    btn_start_verify: "开始鉴定",
+    why_title: "为什么问“你是谁”没用？",
+    why_p1: "系统提示词可以改写自我介绍，中转站也能修改响应字段。比较独立基准可以发现异常，但无法证明每次请求的底层身份。",
+    m1_title: "短答分布与置换检验",
+    m1_desc: "重复询问数字、颜色和成语等，再对比两端回答分布。共同题数和样本不足时保留未知。",
+    m2_title: "差分 Tokenizer 词表探针",
+    m2_desc: "用两次输入计数的差值抵消固定开销。动态模板、共享词表或重写用量都可能影响判断。",
+    m3_title: "风格与协议线索",
+    m3_desc: "响应模型名、ID 前缀和账号可见列表只提供线索，不能单独判假。",
+    m4_title: "长上下文与任务得分",
+    m4_desc: "比较长文本计数、逻辑题和结构化输出得分。异常时更换时段或长度复测。",
+    m5_title: "低频回答与计数波动",
+    m5_desc: "检查低频回答与同题计数波动。该层复用短答样本，不能据此估算换模比例。",
+    batch_title: "批量采集与续采",
+    batch_hint: "先核对计划，确认后才会使用本机已配置的官方密钥。请下载并保留计划文件，重启后载入同一份计划即可查看进度。",
+    batch_file: "载入已下载的计划 JSON", batch_review: "核对试算计划与进度",
+    batch_start: "开始或继续采集（会产生费用）", batch_pause: "当前型号完成后暂停",
+    batch_limit: "所有重试都计入请求上限。金额按试算规则控制，实际账单可能更高。暂停会等待当前型号完成，关闭网页不会暂停。修改型号、接口模式、顺序、币种或单价将创建新批次。",
+    plan_title: "批量采集试算",
+    plan_hint: "只在本机计算，不用密钥，不会启动采集。按优先顺序添加型号。单价可留空，统一使用同一币种。",
+    plan_add: "＋ 添加型号", plan_requests: "请求预算（可选）", plan_budget: "金额预算（可选）",
+    plan_currency: "币种（不换算汇率）", plan_preview: "只试算，不采集", plan_download: "下载计划 JSON",
+    plan_note: "请求数包含每个型号各一次预检和列表查询。费用按输入每个 UTF-8 字节一个 Token、输出用满初始额度试算，不含封装、协商、额外推理和重试。实际费用可能更高，试算不会限制真实扣费。",
+    enroll_title: "官方密钥管理",
+    enroll_desc: "主动保存的密钥存于本机 ~/.verityprobe/keys.json（权限 0600，明文）。采集时仅向对应厂商发送。",
+    enroll_action_title: "一键采集官方基准指纹",
+    lbl_provider: "官方厂商",
+    lbl_model_id: "官方模型 ID",
+    profile_quality_hint: "短答质量按该档位的计划次数计算。满 30 天提醒复核，不自动重采。历史版本只保存在本机，不参与识别。",
+    reg_title: "本地与官方指纹库",
+    reg_desc: "导出的指纹用于复核和共享。提交前请检查模型 ID、采集来源和输出片段。",
+    reasoning_option: "模型用量复核（实验，可能额外收费）",
+    pair_option: "仅比较该协议下两款型号的短答（实验）",
+    recheck_hint: "实验性逐题复核（不增加请求。真实版本未入库时，可能更容易误认相近版本）",
+    identify_title: "候选家族与模型 ID",
+    identify_desc: "比较 Qwen、Kimi、GLM、Doubao、DeepSeek 等已录入的家族。需要至少两个家族，同家族有多个版本才能进一步区分 ID。",
+  },
+  en: {
+    subtitle: "LLM API verification · Family and model comparison",
+    privacy_pill: "🔒 Local processing · Direct provider authentication",
+    tab_verify: "Verify",
+    tab_enroll: "Enrollment",
+    tab_registry: "Registry",
+    tab_history: "History",
+    hist_title: "History",
+    hist_desc: "Reports stay in local history. Review URLs and diagnostics before sharing.",
+    demo_title: "✨ No API key handy? Run an instant demo",
+    demo_desc: "Four synthetic scenarios. Demo profiles stay outside the registry.",
+    demo_gpt_ds: "DeepSeek posing as GPT",
+    demo_claude_kimi: "Kimi posing as Claude",
+    demo_partial: "Simulated 25% mixed routing",
+    demo_genuine: "Simulated same model",
+    verify_form_title: "Audit a Relay Endpoint",
+    verify_form_hint: "Check the reference ID and match versions and sampling settings when possible.",
+    lbl_base_url: "Relay API Base URL",
+    lbl_protocol: "Protocol",
+    openai_auto: "OpenAI compatible (auto)", openai_api: "OpenAI API", auto_api: "Auto (Responses first)",
+    lbl_claimed_model: "Relay model name",
+    mode_ab_title: "Live comparison",
+    mode_ab_desc: "Test against the official API.",
+    mode_reg_title: "Local registry",
+    mode_reg_desc: "Compare to an enrolled ID.",
+    lbl_off_provider: "Official Provider",
+    lbl_off_model: "Reference ID (optional)",
+    lbl_off_key: "Official API Key (Optional if saved)",
+    lbl_depth: "Scan Depth",
+    contrast_label: "Preselect an alternative fingerprint (experimental)",
+    contrast_off: "Off",
+    contrast_hint: "Only if you already suspect a particular model, select an independent enrollment from another family. A wrong choice can miss drift. Alerts cannot identify a substitute.",
+    contrast_empty: "Off · No enrollment at this depth",
+    split_label: "Space out the initial short answers",
+    split_off: "Off · Continuous sampling",
+    split_30: "Two batches · 30 seconds apart",
+    split_60: "Two batches · 1 minute apart",
+    split_300: "Two batches · 5 minutes apart",
+    split_900: "Two batches · 15 minutes apart",
+    split_hint: "Check for changes over time. Both endpoints pause together with no extra initial probes. Closing this page does not cancel the job.",
+    focus_hint: "Experimental focused sampling (12 prompts × 15 per side, same probe count, no enrollment needed, may miss other differences)",
+    burst_hint: "Experimental check for clusters of rare answers (no extra requests, caching can cause false alarms)",
+    pool_hint: "Experimental pooling with a trusted, independent enrollment of the same revision. Stale data can cause false alarms.",
+    enrollment_hint: "Experimental weighting from a matching enrollment (no extra requests, may increase false alarms)",
+    adaptive_hint: "Retest borderline results (up to 100 extra probes per endpoint, charges may apply)",
+    btn_start_verify: "Start Verification",
+    why_title: "Why asking 'Who are you?' fails",
+    why_p1: "Prompts and relays can rewrite an identity claim. Independent comparisons can detect drift but cannot prove identity.",
+    m1_title: "Short-answer permutation test",
+    m1_desc: "Compare repeated answers across prompts. Sparse samples stay inconclusive.",
+    m2_title: "Differential Tokenizer Probing",
+    m2_desc: "Subtract a baseline to remove constant overhead. Dynamic templates, shared vocabularies and rewritten usage can obscure differences.",
+    m3_title: "Style and protocol clues",
+    m3_desc: "Echoes, ID prefixes and account model lists are only diagnostic clues.",
+    m4_title: "Long context and task scores",
+    m4_desc: "Check long-context counts, logic and structured outputs. Retest anomalies at other lengths and times.",
+    m5_title: "Rare answers and token count changes",
+    m5_desc: "Inspect rare answers and varying counts for identical prompts. These reuse the short answers and cannot estimate a routing fraction.",
+    batch_title: "Batch enrollment and resume",
+    batch_hint: "Review the plan before using locally configured provider keys. Download the plan and reload the same file after restarting to check progress.",
+    batch_file: "Load a downloaded JSON plan", batch_review: "Review plan and progress",
+    batch_start: "Start or resume (charges apply)", batch_pause: "Pause after this model",
+    batch_limit: "All retries count against the request limit. Actual charges may exceed the scenario budget. Closing this tab does not pause a batch. Changing models, API modes, order, currency or rates creates a new batch.",
+    plan_title: "Plan a batch of enrollments",
+    plan_hint: "Preview locally without keys or model calls. Add models in priority order. Rates are optional. Use one currency for all entries.",
+    plan_add: "+ Add model", plan_requests: "Request budget (optional)", plan_budget: "Spending budget (optional)",
+    plan_currency: "Currency (no conversion)", plan_preview: "Preview only", plan_download: "Download plan JSON",
+    plan_note: "Includes one preflight and one catalog request per model. Assumes one input token per UTF-8 byte and full initial output limits. Excludes protocol overhead, negotiation, extra reasoning and retries. Actual costs can be higher. This preview cannot limit spending.",
+    enroll_title: "Official API Keys & Fingerprint Enrollment",
+    enroll_desc: "Saved keys are stored in plaintext at ~/.verityprobe/keys.json with mode 0600. Enrollment sends them to the selected provider.",
+    enroll_action_title: "Enroll an Official Reference Fingerprint",
+    lbl_provider: "Official Provider",
+    lbl_model_id: "Official Model ID",
+    profile_quality_hint: "Short-answer quality uses the planned sample size. Review reminders start after 30 days. No automatic requests. Local archives never enter rankings.",
+    reg_title: "Local & Official Fingerprint Registry",
+    reg_desc: "Review model IDs, provenance and output excerpts before sharing exported profiles.",
+    reasoning_option: "Model usage check (experimental, extra charges possible)",
+    pair_option: "Compare short answers from two signed references (experimental)",
+    recheck_hint: "Experimental prompt recheck (no extra requests, higher risk of a wrong ID if the actual revision is missing)",
+    identify_title: "Candidate families and model IDs",
+    identify_desc: "Compare at least two enrolled families. Distinguishing model IDs requires multiple versions in the same family.",
+  },
+};
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function syncPairHint() {
+  const box = document.getElementById("iPairHint");
+  const control = document.getElementById("iPair");
+  if (!box || !control) return;
+  const usage = document.getElementById("iReasoning");
+  if (usage) {
+    const provider = document.getElementById("iProvider").value;
+    const native = ["anthropic", "gemini"].includes(provider);
+    const supported = native ? typeof state.nativeUsage[provider] === "boolean"
+      : ["openai_compat", "responses"].includes(provider);
+    const visible = !control.disabled && control.checked && supported;
+    const available = native ? state.nativeUsage[provider] === true : state.reasoningAvailable;
+    document.getElementById("iReasoningOption").hidden = !visible;
+    usage.disabled = !visible || !available;
+    if (usage.disabled) usage.checked = false;
+    const zh = state.lang === "zh";
+    const task = provider === "anthropic"
+      ? (zh ? "Haiku / Opus · 优先队列" : "Haiku / Opus · Priority queue")
+      : (zh ? "Hydrogen / Carbon · 订单对账" : "Hydrogen / Carbon · Order reconciliation");
+    document.getElementById("iReasoningHint").textContent = available
+      ? native
+        ? (zh ? `${task}。比较总输出用量。短答有候选时最多追加 4 次请求，每次输出上限 2,048 Token，不重试。追加用量累计 10,000 Token 停发，末次可能略超。结果不改变型号判定。`
+          : `${task}. Compare total output only after a short-answer candidate. Up to 4 additional requests at 2,048 output tokens each. No retries. Stop at 10,000 tokens with possible final overrun. Attribution stays unchanged.`)
+        : (zh ? "仅限 Luna 与 Astra。短答有候选时，另发最多 12 次请求，每次输出上限 2,048 Token，不重试。追加用量累计 20,000 Token 停发，最后一次可能略超。结果不改变型号判定。"
+        : "Luna and Astra only. A short-answer candidate can trigger up to 12 additional requests at 2,048 output tokens each, without retries. Extra sampling stops at 20,000 tokens with possible final overrun. Attribution stays unchanged.")
+      : (zh ? "需要 V2 签名库和匹配的私有用量范围文件。未启用，不会追加请求。"
+        : "Requires signed V2 and matching private ranges. Disabled. No extra requests.");
+  }
+  box.hidden = !control.checked;
+  if (box.hidden) return;
+  const provider = document.getElementById("iProvider").value;
+  const family = {anthropic:"anthropic", gemini:"google"}[provider] || "openai";
+  const profiles = state.profiles.filter(p => p.distributed && p.family === family && p.pair_reference !== false);
+  const zh = state.lang === "zh";
+  if (profiles.length !== 2 || profiles.some(p => p.health?.tasks?.limited)) {
+    box.textContent = zh ? "找不到两份合格的签名基准，请先检查指纹库版本。"
+      : "Two eligible references are required. Check the signed library.";
+    return;
+  }
+  const names = profiles.map(p => p.model_id).sort().join(zh ? " 与 " : " and ");
+  const extra = family === "anthropic"
+    ? (zh ? "Claude 行为题和难题初始上限为 1,024 Token。" : "Claude behavior and hard tasks start at 1,024 tokens. ")
+    : "";
+  box.textContent = zh
+    ? `仅在 ${names} 两款中判断。扩展库仍使用原 V2 固定对照。标准档 203 次探针，预检和重试另计。按签名设置采样，短答与分词题上限为 256 Token。${extra}费用可能增加。长题可能走不同线路，真实型号也可能在库外。`
+    : `Choose only between ${names}. Expanded libraries retain the fixed V2 pair. Standard uses 203 probes plus preflight and retries. Signed settings allow 256 tokens for short answers and tokenizer probes. ${extra}Usage may increase. Longer tasks may be routed differently. Other models remain possible.`;
+}
+
+function syncOfficialModes() {
+  for (const [preset, id] of [["vOffPreset", "vOffApiMode"], ["ePreset", "eApiMode"]]) {
+    const enabled = document.getElementById(preset).value === "openai";
+    document.getElementById(id + "Field")?.classList.toggle("hidden", !enabled);
+    const mode = document.getElementById(id);
+    if (mode) mode.disabled = !enabled;
+  }
+}
+
+function renderContrastProfiles() {
+  const select = document.getElementById("vContrast");
+  const depth = document.getElementById("vDepth").value;
+  const previous = select.value;
+  const labels = I18N[state.lang];
+  const profiles = state.profiles.filter(p =>
+    p.profile_id && p.family !== "unknown" && p.provider !== "mock" && p.source !== "demo" &&
+    (p.depth === "deep" || (depth === "standard" && p.depth === "standard"))
+  );
+  select.disabled = depth === "quick" || !profiles.length;
+  document.getElementById("vContrastOption").classList.toggle("hidden", depth === "quick");
+  select.innerHTML = `<option value="">${profiles.length ? labels.contrast_off : labels.contrast_empty}</option>` +
+    profiles.map(p => `<option value="${escapeHtml(p.profile_id)}">${escapeHtml(p.model_id)} · ${escapeHtml(p.depth)} · ${escapeHtml(p.profile_id)}</option>`).join("");
+  select.value = !select.disabled && profiles.some(p => p.profile_id === previous) ? previous : "";
+}
+
+function verdictText(verdict) {
+  const map = {
+    VERIFIED_GENUINE: { zh: "✅ 未检出明显差异", en: "✅ No substantial difference detected" },
+    SUSPICIOUS_MODIFIED: { zh: "⚠️ 存在差异，建议复测", en: "⚠️ Differences detected. Retest." },
+    FAKE_SPOOFED: { zh: "🚨 明显偏离基准，疑似换模", en: "🚨 Suspected substitution" },
+    INCONCLUSIVE: { zh: "❓ 证据不足", en: "❓ INCONCLUSIVE" },
+  };
+  return (map[verdict] || { zh: verdict, en: verdict })[state.lang];
+}
+
+function hasMeasuredSimilarity(item) {
+  if (!Number.isFinite(item.composite_similarity)) return false;
+  if (item.similarity_status != null) return item.similarity_status === "measured";
+  // Legacy histories used zero for an empty registry. A real measured zero
+  // still belongs on the chart when a candidate was compared.
+  if (item.mode !== "identify") return item.verdict !== "INCONCLUSIVE";
+  if ((item.probe_stats?.total_calls ?? item.total_calls) === 0) return false;
+  return (item.identification?.compared_models ?? item.closest_models?.length ?? 0) > 0;
+}
+
+function similarityLabel(item) {
+  return hasMeasuredSimilarity(item) ? (item.composite_similarity * 100).toFixed(1) + "%" : "—";
+}
+
+function taskRoutingBadge(status) {
+  const zh = state.lang === "zh";
+  if (status === "review") return zh ? "长题建议复测" : "Retest longer tasks";
+  if (status === "clue") return zh ? "长题有弱线索" : "Weak task clue";
+  return "";
+}
+
+// Keep translations available only for as long as the result remains on screen.
+
+function renderReport(report, containerId, jobId, scroll = true) {
+  const el = document.getElementById(containerId);
+  el.classList.remove("hidden");
+
+  const summary = report.mode==="identify" ? t("此处仅演示候选排序，没有调用模型，不能据此确认身份。","Simulated ranking only. No model was queried or identified.") : describeSample(report);
+  const zh = state.lang === "zh";
+  const decision = report.identification;
+  const pair = report.mode === "identify" && report.reference_info?.signed_pair;
+  const title = pair
+    ? (zh ? "限定两款的短答候选 · " : "Short-answer candidate within this pair · ") +
+      (pair.candidate || (zh ? "证据不足" : "Inconclusive"))
+    : report.mode === "identify" ? (zh ? "库内候选分析" : "Attribution only")
+    : verdictText(report.verdict);
+  const refId = report.reference_info?.model_id;
+  const metricLabel = hasMeasuredSimilarity(report)
+    ? (pair ? (zh ? "库内最高相似度" : "Top library score") : (zh ? "相似度" : "Similarity"))
+    : report.similarity_status === "sampling_mismatch"
+      ? (zh ? "设置不可比" : "Settings differ")
+      : (zh ? "证据不足" : "Insufficient");
+  const stats = report.layers?.find((l) => l.name === "single_token")?.details;
+  const sideRates = stats?.target_valid_rate != null && stats?.ref_valid_rate != null
+    ? ` (${zh ? "目标有效率" : "target valid"} ${(Number(stats.target_valid_rate) * 100).toFixed(1)}% · ${zh ? "基准有效率" : "ref valid"} ${(Number(stats.ref_valid_rate) * 100).toFixed(1)}%)`
+    : "";
+  const permutation = stats?.permutation_p != null
+    ? ` · ${Number(stats.n_permutations)} ${zh ? "次置换检验" : "permutations"} · p = ${Number(stats.permutation_p).toPrecision(3)}`
+    : "";
+  const evidence = stats?.coverage != null && stats?.paired_answers != null
+    ? `<p class="card-hint">${zh ? "共同题数" : "Shared prompts"} ${Number(stats.num_probes)} ·
+        ${zh ? "有效回答对数" : "Paired answers"} ${Number(stats.paired_answers)} ·
+        ${zh ? "有效覆盖率" : "Coverage"} ${(Number(stats.coverage) * 100).toFixed(1)}%${sideRates}${permutation}</p>`
+    : "";
+  const demoBadge = report.simulation ? `<span class="demo-tag">模拟演示 / DEMO</span>` : "";
+
+  const redFlagsHtml =
+    report.red_flags && report.red_flags.length
+      ? `<div class="red-flag-box">
+          <h4>🚨 异常告警 (Red Flags)</h4>
+          <ul>${report.red_flags.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>
+        </div>`
+      : "";
+
+  const layerNames = {
+    single_token: state.lang === "zh" ? "短答分布 (JSD)" : "Short-answer distribution",
+    tokenizer: state.lang === "zh" ? "差分 Tokenizer 指纹" : "Differential Tokenizer",
+    hard_probes: state.lang === "zh" ? "高难度防分流探针" : "Hard Anti-Routing Probes",
+    api_tail: state.lang === "zh" ? "低频回答检查" : "Short-answer tails",
+    stylometry: state.lang === "zh" ? "写作风格与排版" : "Stylometry",
+  };
+  const statusLabels = {
+    pass: state.lang === "zh" ? "通过" : "PASS",
+    warn: state.lang === "zh" ? "警告" : "WARN",
+    fail: state.lang === "zh" ? "异常" : "FAIL",
+    skipped: state.lang === "zh" ? "跳过" : "SKIP",
+  };
+
+  const layersHtml =
+    report.layers && report.layers.length
+      ? `<div class="layer-grid">
+          ${report.layers
+            .map(
+              (l) => `
+            <div class="layer-card">
+              <div class="layer-head">
+                <strong>${escapeHtml(layerNames[l.name] || l.name)}</strong>
+                <span class="status-chip chip-${escapeHtml(l.status)}">${escapeHtml(statusLabels[l.status] || l.status)}</span>
+              </div>
+              <div class="layer-score-num">${l.available ? `${(l.score * 100).toFixed(1)}%` : "—"}</div>
+              <p class="layer-desc">${escapeHtml(state.lang === "zh" ? l.summary_zh : l.summary_en)}</p>
+            </div>
+          `
+            )
+            .join("")}
+        </div>`
+      : "";
+
+  const famHtml =
+    report.closest_families && report.closest_families.length
+      ? `<div class="card">
+          <h3 class="card-title">🎯 ${state.lang === "zh" ? "家族相似度排名" : "Family similarity"}</h3>
+          ${report.closest_families
+            .map((f, idx) => {
+              const pct = (f.best_similarity * 100).toFixed(1);
+              return `
+                <div class="bar-row">
+                  <span>#${idx + 1} ${escapeHtml(state.lang === "zh" ? f.label_zh : f.label_en)}</span>
+                  <div class="bar-track"><div class="bar-fill ${idx === 0 && decision?.family === f.family && f.family !== "unknown" ? "bar-fill-ok" : ""}" data-percent="${Math.max(2, f.best_similarity * 100)}"></div></div>
+                  <strong>${pct}%</strong>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>`
+      : "";
+
+  const modelHtml =
+    report.closest_models && report.closest_models.length
+      ? `<div class="card">
+          <h3 class="card-title">🔎 ${state.lang === "zh" ? "库内模型相似度排名" : "Model similarity"}</h3>
+          ${pair
+            ? `<p class="card-hint">${zh ? "本次双型号比较只适用于所选范围。排名第一不能确认身份。" : "The pair result applies to two models only. Rank alone cannot establish identity."}</p>`
+            : decision && !decision.model_id
+            ? `<p class="card-hint">${zh ? "本次未给出具体型号。下列排名只比较库内样本，真实版本可能未入库。" : "No model ID assigned. The ranking only compares enrolled samples. The actual version may be missing."}</p>`
+            : ""}
+          ${report.closest_models
+            .map((m, idx) => {
+              const pct = (m.composite_similarity * 100).toFixed(1);
+              return `
+                <div class="bar-row">
+                  <span>#${idx + 1} <code>${escapeHtml(m.model_id)}</code></span>
+                  <div class="bar-track"><div class="bar-fill" data-percent="${Math.max(2, m.composite_similarity * 100)}"></div></div>
+                  <strong>${pct}%</strong>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>`
+      : "";
+
+  const subgridHtml = famHtml || modelHtml ? `<div class="preview-ranks">${famHtml}${modelHtml}</div>` : "";
+  const ps = report.probe_stats;
+  const exportLinks = `<div class="preview-actions">
+    <button class="btn btn-secondary btn-sm" type="button" data-report="md">${t("导出 Markdown 报告","Export Markdown")}</button>
+    <button class="btn btn-ghost btn-sm" type="button" data-report="json">${t("导出 JSON","Export JSON")}</button>
+  </div>`;
+  el.innerHTML = `
+    <div class="verdict-banner verdict-${escapeHtml(report.verdict)}">
+      <div>
+        <h2 class="verdict-title">${demoBadge}${escapeHtml(title)}</h2>
+        <p class="verdict-summary">${escapeHtml(summary)}</p>
+        <div>
+          ${zh ? "请求模型" : "Requested model"} <code>${escapeHtml(report.claimed_model)}</code>
+          ${refId ? ` · ${zh ? "对照模型" : "Reference"} <code>${escapeHtml(refId)}</code>` : ""}
+          ${report.reference_info?.library_version ? ` · ${zh ? "模拟目录" : "Demo catalog"} v${escapeHtml(report.reference_info.library_version)}` : ""}
+          ${report.reference_info?.matched_settings ? ` · ${zh ? "已按签名基准设置请求" : "Signed request settings applied"}` : ""}
+          · <code>${escapeHtml(report.target_base_url)}</code><div class="route-line"><span>POST</span><code>${escapeHtml(report.simulated_request_url)}</code></div>
+        </div>
+        ${evidence}
+      </div>
+      <div class="verdict-metrics">
+        <div class="metric-pill">
+          <div class="metric-val">${similarityLabel(report)}</div>
+          <div class="metric-lbl">${metricLabel}</div>
+        </div>
+      </div>
+    </div>
+    ${redFlagsHtml}
+    ${layersHtml}
+    ${subgridHtml}
+    <div class="export-bar"><span>${t("模拟探针","Simulated probes")} ${ps.total_calls} · ${t("真实请求 0 次","0 real requests")}</span>${exportLinks}</div>`;
+  el.querySelectorAll("[data-percent]").forEach(node=>node.style.width = node.dataset.percent+"%");
+  activeReports.set(containerId, report);
+  el.querySelectorAll("[data-report]").forEach(button => {
+    button.onclick = () => exportReport(report, button.dataset.report);
+  });
+  if (scroll) el.scrollIntoView({block:"start"});
+}
+function formatElapsed(ms) {
+  const totalSec = ms / 1000;
+  const mins = Math.floor(totalSec / 60);
+  const secs = Math.floor(totalSec % 60);
+  const tenths = Math.floor((ms % 1000) / 100);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
+}
+
+function setGaugeProgress(prefix, ratio, done, total, stage) {
+  const pct = Math.max(0, Math.min(100, Math.round(ratio * 100)));
+  const pctEl = document.getElementById(`${prefix}ProgressPct`);
+  const bar = document.getElementById(`${prefix}ProgressBar`);
+  const arc = document.getElementById(`${prefix}GaugeArc`);
+  const dot = document.getElementById(`${prefix}GaugeDot`);
+  const cnt = document.getElementById(`${prefix}ProbeCount`);
+  if (pctEl) pctEl.textContent = `${pct}%`;
+  if (bar) bar.style.width = `${pct}%`;
+  if (arc) {
+    const offset = GAUGE_ARC_LEN * (1 - Math.max(0, Math.min(1, ratio)));
+    arc.style.strokeDashoffset = String(offset);
+  }
+  if (dot) {
+    const deg = -124 + Math.max(0, Math.min(1, ratio)) * 248;
+    dot.setAttribute("transform", `rotate(${deg.toFixed(1)} 120 112)`);
+  }
+  if (cnt && total > 0) cnt.textContent = `${done} / ${total}`;
+
+  const stagesWrap = document.getElementById(`${prefix}Stages`);
+  if (stagesWrap && stage) {
+    const activeIdx = STAGE_ORDER.indexOf(stage);
+    stagesWrap.querySelectorAll(".stage-pill").forEach((pill) => {
+      const idx = STAGE_ORDER.indexOf(pill.getAttribute("data-stage"));
+      pill.classList.toggle("active", idx === activeIdx);
+      pill.classList.toggle("done", activeIdx >= 0 && idx < activeIdx);
+    });
+  }
+}
+
+function verdictBadgeShort(verdict) {
+  const m = {
+    VERIFIED_GENUINE: { cls: "chip-pass", zh: "未见明显差异", en: "CONSISTENT" },
+    SUSPICIOUS_MODIFIED: { cls: "chip-warn", zh: "有差异，需复测", en: "RECHECK" },
+    FAKE_SPOOFED: { cls: "chip-fail", zh: "疑似换模", en: "POSSIBLE SUBSTITUTION" },
+    INCONCLUSIVE: { cls: "chip-skipped", zh: "证据不足", en: "INCONCLUSIVE" },
+  };
+  const item = m[verdict] || { cls: "chip-skipped", zh: verdict, en: verdict };
+  return `<span class="status-chip ${item.cls}">${escapeHtml(item[state.lang])}</span>`;
+}
+
+function formatDateTime(iso) {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 19).replace("T", " ");
+  return d.toLocaleString(state.lang === "zh" ? "zh-CN" : "en-US", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function renderHistoryChart(items) {
+  const wrap = document.getElementById("historyChartWrap");
+  const chart = document.getElementById("historyChart");
+  const comparable = items.filter(hasMeasuredSimilarity);
+  if (!comparable.length) {
+    wrap.classList.add("hidden");
+    chart.innerHTML = "";
+    return;
+  }
+  wrap.classList.remove("hidden");
+  const ordered = [...comparable].reverse(); // oldest -> newest
+  const W = 760;
+  const H = 140;
+  const padL = 36;
+  const padR = 18;
+  const padT = 16;
+  const padB = 24;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const colorOf = (v) =>
+    v === "VERIFIED_GENUINE" ? "#10b981" : v === "SUSPICIOUS_MODIFIED" ? "#f59e0b" : v === "FAKE_SPOOFED" ? "#ef4444" : "#94a3b8";
+
+  const pts = ordered.map((it, idx) => {
+    const x = ordered.length === 1 ? padL + plotW / 2 : padL + (idx / (ordered.length - 1)) * plotW;
+    const sim = Math.max(0, Math.min(1, it.composite_similarity));
+    const y = padT + (1 - sim) * plotH;
+    return { x, y, sim, it };
+  });
+
+  const gridLines = [0, 50, 100]
+    .map((pct) => {
+      const y = padT + (1 - pct / 100) * plotH;
+      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(148,163,184,0.16)" stroke-dasharray="3 3" />
+              <text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#94a3b8">${pct}%</text>`;
+    })
+    .join("");
+
+  const polyline =
+    pts.length > 1
+      ? `<polyline fill="none" stroke="#098777" stroke-width="2.2" points="${pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" />`
+      : "";
+
+  const circles = pts
+    .map((p) => {
+      const plan = samplingLabel(p.it);
+      const tip = `${formatDateTime(p.it.created_at)} | ${p.it.claimed_model}${plan} | ${(p.sim * 100).toFixed(1)}%`;
+      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5" fill="${colorOf(p.it.verdict)}" stroke="#0b1020" stroke-width="1.5"><title>${escapeHtml(tip)}</title></circle>`;
+    })
+    .join("");
+
+  chart.innerHTML = `<svg class="history-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${gridLines}${polyline}${circles}</svg>`;
+}
+
+function samplingLabel(item) {
+  const zh = state.lang === "zh";
+  const focus = item.focused ? (zh ? " · 集中采样" : " · Focused") : "";
+  const delay = Number(item.split_delay);
+  const spaced = delay > 0 ? (zh ? ` · 分时 ${delay} 秒` : ` · Spaced ${delay}s`) : "";
+  const contrast = item.contrast_applied === true ? (zh ? " · 预选指纹" : " · Preselected")
+    : item.contrast_applied === false ? (zh ? " · 预选指纹未使用" : " · Preselection skipped") : "";
+  return focus + spaced + contrast;
+}
+
+function historyModeLabel(item) {
+  const zh = state.lang === "zh";
+  if (item.mode === "demo") return zh ? "模拟" : "Demo";
+  if (item.mode === "identify") {
+    if (item.pair_review === true) return zh ? "溯源 · 证据有分歧" : "Attribution · Evidence differs";
+    if (item.task_usage_review === true) return zh ? "溯源 · 长题与用量待复测" : "Attribution · Retest tasks and usage";
+    if (item.total_output_check) return zh ? "溯源 · 输出用量复核" : "Attribution · Total output usage";
+    if (item.reasoning_check) return zh ? "溯源 · 推理用量复核" : "Attribution · Reasoning usage";
+    if (item.signed_pair) return zh ? "溯源 · 双型号短答" : "Attribution · Short-answer pair";
+    if (item.identification?.recheck_siblings) return zh ? "溯源 · 逐题复核" : "Attribution · Recheck";
+    return zh ? "溯源" : "Attribution";
+  }
+  if (item.mode !== "live_ab") return zh ? "指纹库" : "Registry";
+  return (zh ? "实时对照" : "Live A/B") + samplingLabel(item);
+}
+
+function renderHistoryTable() {
+  const wrap = document.getElementById("historyTableWrap");
+  const badge = document.getElementById("historyCountBadge");
+  if (state.history.length > 0) {
+    badge.textContent = String(state.history.length);
+    badge.classList.remove("hidden");
+  } else {
+    badge.classList.add("hidden");
+  }
+
+  let filtered = state.history;
+  if (state.hideDemoHistory) filtered = filtered.filter((it) => !it.simulation);
+  if (state.historyFilter !== "all") filtered = filtered.filter((it) => it.verdict === state.historyFilter);
+
+  renderHistoryChart(filtered);
+
+  if (!filtered.length) {
+    wrap.innerHTML = `<div class="alert">
+      ${state.lang === "zh" ? "暂无符合条件的鉴定记录。" : "No matching verification records yet."}
+    </div>`;
+    return;
+  }
+
+  wrap.innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>时间</th>
+          <th>宣称模型</th>
+          <th>目标地址</th>
+          <th>模式</th>
+          <th>结论</th>
+          <th>候选家族</th>
+          <th>相似度</th>
+          <th>耗时</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${filtered
+          .map(
+            (it) => `
+          <tr>
+            <td>${escapeHtml(formatDateTime(it.created_at))}</td>
+            <td><code>${escapeHtml(it.claimed_model)}</code></td>
+            <td title="${escapeHtml(it.target_base_url)}">${escapeHtml(it.target_base_url)}</td>
+            <td>${historyModeLabel(it)}${it.reasoning_review === true
+              ? `<small class="task-routing-note">${state.lang === "zh" ? "单题建议复测" : "Retest one question"}</small>` : ""}</td>
+            <td>${it.mode === "identify" ? "候选分析" : verdictBadgeShort(it.verdict)}${taskRoutingBadge(it.task_status)
+              ? `<small class="task-routing-note">${taskRoutingBadge(it.task_status)}</small>` : ""}</td>
+            <td>${it.identification && it.identification.level !== "unknown" ? escapeHtml(it.identification.family) : "—"}</td>
+            <td>${similarityLabel(it)}</td>
+            <td>${Number(it.duration_s || 0).toFixed(1)}s</td>
+            <td>
+              <button class="btn btn-secondary btn-sm" type="button" data-view-hist="${escapeHtml(it.report_id)}">查看</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-history-export="${it.report_id}">MD</button>
+              <button class="btn btn-danger btn-sm" type="button" data-del-hist="${escapeHtml(it.report_id)}">删</button>
+            </td>
+          </tr>
+        `
+          )
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+const plan = {items: [], revision: 0, result: null, download: null};
+
+function clearPlanResult() {
+  stopBatch();completed=0; $("batchDetails").hidden=true;
+  plan.revision++;
+  document.getElementById("batchReview").disabled=true;
+  plan.result = plan.download = null;
+  document.getElementById("planResult").hidden = true;
+  document.getElementById("planDownload").disabled = true;
+  document.getElementById("planPreview").disabled = false;
+}
+
+function addPlanRow() {
+  if (plan.items.length >= 100) return;
+  plan.items.push({provider: "openai", model: byProvider("openai")[0].id, depth: "standard",
+    input_per_million: "", output_per_million: ""});
+  clearPlanResult();
+  renderPlanRows();
+}
+
+function renderPlanRows() {
+  const zh = state.lang === "zh";
+  const rates = zh ? ["输入单价 / 百万 Token", "输出单价 / 百万 Token"] :
+    ["Input per million tokens", "Output per million tokens"];
+  const depths = {quick: zh ? "快速" : "Quick", standard: zh ? "标准" : "Standard", deep: zh ? "深度" : "Deep"};
+  const options = (values, current) => values.map(([key, text]) =>
+    `<option value="${escapeHtml(key)}"${current === key ? " selected" : ""}>${escapeHtml(text)}</option>`).join("");
+  const providers = state.presets.flatMap(p => p.id === "openai" ? [
+    ["openai", zh ? "OpenAI（优先 Responses）" : "OpenAI (Responses first)"],
+    ["openai/responses", "OpenAI Responses"],
+    ["openai/chat_completions", "OpenAI Chat Completions"]
+  ] : [[p.id, zh ? p.label_zh : p.label_en]]);
+  document.getElementById("planAdd").disabled = plan.items.length >= 100;
+  document.getElementById("planRows").innerHTML = plan.items.map((item, i) => `
+    <div class="plan-row" data-plan-index="${i}">
+      <label class="field">${zh ? "厂商" : "Provider"} ${i+1}
+        <select data-plan-field="provider" required>${options(providers, item.api_mode && item.api_mode !== "auto" ? item.provider + "/" + item.api_mode : item.provider)}</select></label>
+      <label class="field">${zh ? "模型 ID" : "Model ID"}
+        <select data-plan-field="model" required>${options(byProvider(item.provider).map(m=>[m.id,m.id]),item.model)}</select></label>
+      <label class="field">${zh ? "深度" : "Depth"}
+        <select data-plan-field="depth">${options(Object.entries(depths), item.depth)}</select></label>
+      ${["input_per_million", "output_per_million"].map((key, j) => `
+        <label class="field">${rates[j]}
+          <input type="number" min="0" max="1000000000" step="0.00000001" inputmode="decimal"
+            data-plan-field="${key}" value="${escapeHtml(item[key])}" /></label>`).join("")}
+      <button type="button" class="btn btn-ghost" data-remove-row="${i}" ${plan.items.length === 1 ? "disabled" : ""}>${zh ? "移除" : "Remove"}</button>
+    </div>`).join("");
+}
+
+function planPayload() {
+  const requests = document.getElementById("planRequests").value;
+  return {
+    currency: document.getElementById("planCurrency").value,
+    budget: document.getElementById("planBudget").value || null,
+    request_budget: requests === "" ? null : Number(requests),
+    models: plan.items.map(item => ({
+      provider: item.provider, model: item.model.trim(), depth: item.depth,
+      ...(item.api_mode && item.api_mode !== "auto" ? {api_mode: item.api_mode} : {}),
+      input_per_million: item.input_per_million || null,
+      output_per_million: item.output_per_million || null,
+    })),
+  };
+}
+
+function renderPlanResult() {
+  const data = plan.result;
+  if (!data) return;
+  const box = document.getElementById("planResult");
+  const zh = state.lang === "zh";
+  const price = n => n == null ? (zh ? "未知" : "Unknown") : escapeHtml(n + " " + data.currency);
+  const heading = zh
+    ? `${data.rows.length} 项 · ${data.families} 个家族 · ${data.probes} 次探针 · 共 ${data.requests} 次请求`
+    : `${data.rows.length} entries · ${data.families} families · ${data.probes} probes · ${data.requests} total requests`;
+  const status = zh ? {over: "超出预算", unknown: "缺少单价，无法判断总费用", within: "符合所填预算"} :
+    {over: "Over budget", unknown: "Missing rates, total cost unknown", within: "Within specified budget"};
+  const label = status[data.budget_status];
+  const verdict = !label ? "" : zh
+    ? `${label}，按当前顺序可覆盖前 ${data.covered_prefix} 项。`
+    : `${label}. The first ${data.covered_prefix} entries fit in order.`;
+  const columns = zh ? ["型号", "深度", "本地指纹", "探针", "请求", "情景费用"] :
+    ["Model", "Depth", "Local file", "Probes", "Requests", "Scenario cost"];
+  box.hidden = false;
+  box.innerHTML = `<strong>${escapeHtml(heading)}</strong>
+    <p>${zh ? "情景总费用" : "Total scenario cost"} ${price(data.scenario_cost)}</p>
+    ${label ? `<p class="alert ${data.budget_status === "within" ? "alert-ok" : "alert-warn"}">${escapeHtml(verdict)}</p>` : ""}
+    <div class="table-wrap"><table>
+      <thead><tr>${columns.map(c => `<th scope="col">${c}</th>`).join("")}</tr></thead>
+      <tbody>${data.rows.map(r => `<tr>
+        <td>${escapeHtml(r.provider)}${r.api_mode && r.api_mode !== "auto" ? " (" + escapeHtml(r.api_mode) + ")" : ""} / ${escapeHtml(r.model)}</td>
+        <td>${escapeHtml(r.depth)}</td>
+        <td>${r.refresh ? (zh ? "更新已有" : "Refresh") : (zh ? "新建" : "New")}</td>
+        <td>${r.probes}</td><td>${r.requests}</td><td>${price(r.scenario_cost)}</td>
+      </tr>`).join("")}</tbody></table></div>`;
+}
+
+function setupEnrollmentPlan() {
+  const form = document.getElementById("planForm");
+  const rows = document.getElementById("planRows");
+  const download = document.getElementById("planDownload");
+  addPlanRow();
+  document.getElementById("planAdd").addEventListener("click", addPlanRow);
+  rows.addEventListener("click", e => {
+    const idx = e.target.dataset.removeRow;
+    if (idx === undefined || plan.items.length === 1) return;
+    plan.items.splice(Number(idx), 1);
+    clearPlanResult();
+    renderPlanRows();
+  });
+  form.addEventListener("input", e => {
+    const field = e.target.dataset.planField;
+    if (field) {
+      const index = e.target.closest("[data-plan-index]").dataset.planIndex;
+      if (field === "provider") {
+        const [provider, mode = "auto"] = e.target.value.split("/");
+        Object.assign(plan.items[index], {provider, api_mode: mode});
+        if (!byProvider(provider).some(m=>m.id===plan.items[index].model)) {
+          plan.items[index].model=byProvider(provider)[0].id;
+          renderPlanRows();
+        }
+      } else {
+        plan.items[index][field] = e.target.value;
+      }
+    }
+    clearPlanResult();
+  });
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    previewPlan();
+  });
+  download.addEventListener("click", () => {
+    if (plan.download) saveFile("plan",plan.download);
+  });
+}
+  const labels = {
+    workbench: ["核验工作台", "Verification workspace"],
+    intro: [
+      "将模型响应与可信基准比对，检查模型替换与混合路由。",
+      "Check model responses against a trusted reference for substitution or mixed routing.",
+    ],
+    guide: ["检测原理", "How it works"],
+    targets: ["检测目标", "Targets"],
+    reset: ["重置", "Reset"],
+    layout_single: ["单项核验", "Single test"],
+    layout_models: ["同址多模型", "Multiple models"],
+    layout_endpoints: ["多址同模型", "Multiple APIs"],
+    url: ["API 地址", "API base URL"],
+    key: ["API Key", "API key"],
+    model: ["模型 ID", "Model ID"],
+    shared_model: ["共享模型 ID", "Shared model ID"],
+    baseline: ["对照基准", "Reference"],
+    match_settings: ["按签名基准发送请求（标准档）", "Use signed request settings (standard)"],
+    match_detail: [
+      "仅用签名库。请选相同协议。对齐推理与温度，短答和分词每次最多 256 个输出 Token，V3 新增六款的行为题和难题每题最多 1,024 个输出 Token，费用可能增加。接口拒绝参数时不自动切换。",
+      "Use the same protocol as the signed reference. Matches reasoning and temperature. Short answers and tokenizer probes allow 256 output tokens. Long tasks for the six new V3 models allow 1,024 tokens each. Costs may increase. No parameter fallback.",
+    ],
+    ref_model: ["对照模型 ID（可选）", "Reference model ID (optional)"],
+    direct_key: ["官方 API Key", "Official API key"],
+    advanced: ["高级采样选项", "Advanced sampling"],
+    settings: ["检测设置", "Test settings"],
+    depth_quick: ["快速", "Quick"],
+    depth_standard: ["标准", "Standard"],
+    depth_deep: ["深度", "Deep"],
+    per_side: ["次 / 端", "per side"],
+    concurrency: ["并发任务数", "Parallel jobs"],
+    tasks: ["检测任务", "Targets"],
+    calls: ["预计首轮探针", "Initial probes"],
+    try_title: ["先看一份示例", "Try a sample"],
+    try_desc: ["使用模拟数据，无需 API Key", "Simulated data. No API key needed."],
+    try_btn: ["模拟演示", "Try demo"],
+    demo_title: ["模拟演示", "Offline demo"],
+    demo_desc: [
+      "使用模拟数据，不访问外部模型。可一次比较四组结果，或单独查看一个场景。",
+      "Compare four simulations or inspect one scenario. No external requests.",
+    ],
+    demo_compare: ["对比四组模拟结果", "Compare all four scenarios"],
+    comparison: ["结果对比", "Comparison"],
+    export_summary: ["导出汇总", "Export summary"],
+    uncertain: ["证据不足", "Inconclusive"],
+  };
+  for (const [key, pair] of Object.entries(labels)) {
+    I18N.zh[key] = pair[0];
+    I18N.en[key] = pair[1];
+  }
+  function show(group, visible) {
+    group.hidden = !visible;
+    for (const input of group.querySelectorAll("input, select, button")) input.disabled = !visible || input.matches("[data-demo-key],.reveal");
+  }
+  function selectField(id, key, label, source) {
+    return `<div class="field"><label for="${id}" data-label="${key}">${label}</label>
+      <select id="${id}" data-input="${key}">${$(source).innerHTML}</select></div>`;
+  }
+
+  function localize(row) {
+    const vendor = field(row, "preset");
+    if (vendor) {
+      for (const option of vendor.options) {
+        const names = { openai: "OpenAI", anthropic: "Claude", gemini: "Gemini", xai: "Grok" };
+        if (names[option.value]) option.textContent = names[option.value];
+      }
+    }
+    for (const option of field(row, "protocol").options) {
+      if (option.value === "openai_compat") option.textContent = t("OpenAI 自动", "OpenAI auto");
+      if (option.value === "anthropic") option.textContent = t("Claude 原生", "Claude Messages");
+      if (option.value === "gemini") option.textContent = t("Gemini 原生", "Gemini native");
+    }
+    const dict = I18N[state.lang];
+    for (const el of row.querySelectorAll("[data-label]")) {
+      const key = el.dataset.label;
+      el.textContent =
+        dict[{ ref: "ref_model", preset: "lbl_off_provider", protocol: "lbl_protocol" }[key] || key];
+      if (key === "model") field(row, key).placeholder = t("输入模型 ID", "Model ID");
+      if (key === "ref") field(row, key).placeholder = $("vOffModel").placeholder;
+      if (key === "key") field(row, key).placeholder = $("vApiKey").placeholder;
+    }
+  }
+
+  function vendorKeys() {
+    const box = $("providerKeys");
+    const used = new Set(
+      rowsOf("models")
+        .map((row) => field(row, "preset").value)
+        .filter(Boolean),
+    );
+    // Credentials are bound to a provider, never to a row index.
+    for (const el of [...box.children]) if (!used.has(el.dataset.vendor)) el.remove();
+    for (const id of used) {
+      const provider = state.presets.find((p) => p.id === id);
+      if (!provider) continue;
+      let key = $("official-" + id);
+      if (!key) {
+        const holder = document.createElement("div");
+        holder.className = "field-grid full";
+        holder.dataset.vendor = id;
+        const mode = id === "openai" ? selectField("batchMode", "mode", "", "vOffApiMode") : "";
+        holder.innerHTML = keyField("official-" + id, "", "official") + mode;
+        if (mode) holder.classList.remove("full");
+        box.append(holder);
+        key = $("official-" + id);
+      }
+      key.placeholder = $("vOffKey").placeholder;
+      const label = key.closest(".field").querySelector("label");
+      label.textContent = t(provider.label_zh, provider.label_en) + " API Key";
+      if (id === "openai") $("batchMode").previousElementSibling.textContent = I18N[state.lang].openai_api;
+    }
+  }
+
+  function referenceHints() {
+    const kind = layout();
+    const signed = $("vMatchSettings").checked;
+    const matches = new Set();
+    const opus = (id) => id.toLowerCase().replaceAll(".", "-") === "claude-opus-5-6";
+    let largerBudget = false;
+    for (const row of kind === "single" ? [null] : rowsOf(kind)) {
+      const model = kind === "models" ? field(row, "model").value.trim()
+        : value(kind === "single" ? "vModel" : "sharedModelId");
+      const ref = (kind === "models" ? field(row, "ref").value.trim() : value("vOffModel")) || model;
+      const protocol = row ? field(row, "protocol").value : value("vProvider");
+      const provider = kind === "models" ? field(row, "preset").value : value("vOffPreset");
+      if (ref) matches.add(ref.toLowerCase());
+      const nativeReference = live() ? provider === "anthropic"
+        : state.profiles.some((p) => p.model_id.toLowerCase() === ref.toLowerCase() &&
+            (!signed || p.distributed) && p.family === "anthropic");
+      if ((protocol === "anthropic" && !signed && opus(model)) ||
+          (nativeReference && opus(ref) && (live() || protocol === "anthropic"))) largerBudget = true;
+    }
+    $("registryNote").hidden = live();
+    const limited = [];
+    for (const id of matches) {
+      const profiles = state.profiles.filter((p) =>
+        p.model_id.toLowerCase() === id && (!signed || p.distributed) &&
+        !["unsupported", "unstable", "template"].includes(p.health?.reason));
+      if (profiles.length && profiles.every((p) => p.health?.tasks?.limited))
+        limited.push(profiles[0].model_id);
+    }
+    $("registryNote").textContent = t(
+      `指纹库中有 ${state.profiles.length} 份记录。正式版只需待测端密钥，无需官方密钥。缺少同名基准时可能只提供候选线索。`,
+      `${state.profiles.length} profiles. Only the target key is needed in the installed app. Without an exact reference, only candidate evidence may be available.`,
+    );
+    if (limited.length) {
+      $("registryNote").textContent += t(
+        ` 任务覆盖不足的基准仅可筛查差异（${limited.join("、")}），建议使用实时对照。`,
+        ` References with incomplete tasks can only screen for drift (${limited.join(", ")}). Consider live A/B.`,
+      );
+    }
+    return largerBudget;
+  }
+
+  function estimate() {
+    const count = isBatch() ? rowsOf(layout()).length : 1;
+    const probes = { quick: 71, standard: 203, deep: 504 }[value("vDepth")] * count * (live() ? 2 : 1);
+    $("targetCount").textContent = count;
+    $("probeCount").textContent = probes.toLocaleString("en-US");
+    const extra = live() && $("vAdaptive").checked ? count * 200 : 0;
+    $("costHint").textContent =
+      (referenceHints()
+        ? t("Opus 5.6 原生协议每道行为题上限 1,024 Token。", "Native Opus 5.6 allows 1,024 tokens per behavior task. ")
+        : "") +
+      ($("vMatchSettings").checked
+        ? t("已选择签名参数，可能增加用量。", "Signed settings may increase token usage. ")
+        : "") +
+      (extra ? t(`自动复测最多另加 ${extra} 次。`, `Retests can add up to ${extra} probes. `) : "") +
+      t(
+        "仅模拟请求量，本页不访问接口、不产生费用。",
+        "Simulated volume only. No network calls or charges.",
+      );
+    $("submitLabel").textContent = busy
+      ? t("模拟中…", "Simulating…")
+      : isBatch()
+        ? t(`开始模拟核验 · ${count} 项`, `Simulate ${count} tests`)
+        : t("开始模拟核验", "Run simulation");
+  }
+
+  function refresh() {
+
+    const kind = layout(),
+      models = kind === "models",
+      endpoints = kind === "endpoints";
+    const multi = isBatch();
+    show($("sharedAddress"), !endpoints);
+    show($("singleTarget"), !multi);
+    show($("sharedModel"), endpoints);
+    $("multiTargets").hidden = !multi;
+    $("parallel").parentElement.hidden = !multi;
+    if (multi && !rowsOf(kind).length) {
+      add(kind);
+      add(kind);
+    }
+    show($("modelRows"), models);
+    show($("endpointRows"), endpoints);
+    if (multi) {
+      const rows = rowsOf(kind);
+      rows.forEach((row, i) => {
+        row.querySelector(".target-row-title span").dataset.index = i + 1;
+        row.querySelector(".target-row-title span").textContent =
+          (models ? t("模型", "Model") : "API") + " " + (i + 1);
+        const remove = row.querySelector("[data-remove]");
+        remove.disabled = rows.length <= 2;
+        remove.setAttribute("aria-label", t("移除第 " + (i + 1) + " 项", "Remove target " + (i + 1)));
+        if (models) show(field(row, "preset").parentElement, live());
+        localize(row);
+      });
+      $("multiHint").textContent = models
+        ? t(
+            "共用上方地址和密钥，每个模型可单独选择协议与基准。",
+            "Reuse the URL and key above. Choose a protocol and reference per model.",
+          )
+        : t(
+            "各地址独立使用密钥和协议，均与同一基准比对。",
+            "Each endpoint has its own key and protocol, with one shared reference.",
+          );
+      $("addTarget").disabled = rows.length >= limit;
+      $("addTarget").querySelector("span").textContent =
+        rows.length >= limit
+          ? t("已达 20 项", "20 targets maximum")
+          : models
+            ? t("添加模型", "Add model")
+            : t("添加 API 地址", "Add API endpoint");
+    }
+    show($("sharedReference"), !models);
+    show($("officialPresetField"), !models && live());
+    $("liveAbOptions").classList.toggle("hidden", !live());
+    const canMatch = !live() && value("vDepth") === "standard";
+    $("matchSettingsGroup").hidden = !canMatch;
+    if (!canMatch) $("vMatchSettings").checked = false;
+    show($("officialCredentials"), !models && live());
+    syncOfficialModes();
+    if (models) vendorKeys();
+    show($("providerKeys"), models && live());
+    for (const btn of document.querySelectorAll(".reveal")) {
+      btn.setAttribute(
+        "aria-label",
+        btn.getAttribute("aria-pressed") === "true" ? t("隐藏密钥", "Hide key") : t("显示密钥", "Show key"),
+      );
+    }
+    estimate();
+  }
+
+  function artwork() {
+    const lines = Array.from({ length: 16 }, (_, i) => {
+      const r = 9 + i * 5,
+        h = r * 1.14,
+        end = 110 + r * 0.55;
+      return `<path d="M${91 - r} ${end + 8} Q${98 - r} ${end - 12} ${96 - r} 85 a${r} ${h} 0 0 1 ${2 * r} 0 q4 52 -23 ${106 - i * 1.5}"/>`;
+    });
+    document.querySelector(".print-art").innerHTML =
+      `<svg viewBox="0 0 200 205" fill="none" stroke-width="1.4" stroke-linecap="round">
+      <defs><linearGradient id="printLines" x1="0%" x2="100%" y1="0%" y2="10%">
+        <stop stop-color="#49ffca" stop-opacity=".05"/><stop offset=".5" stop-color="#46e7c0" stop-opacity=".66"/>
+        <stop offset="1" stop-color="#16bcbb" stop-opacity=".1"/></linearGradient></defs>
+      <g stroke="url(#printLines)">${lines.join("")}<path d="M96 82q6 55-33 103"/></g>
+      </svg>`;
+  }
   // Public catalog labels only. The synthetic examples never load a profile or a real score.
   // Keep presentation order separate from protocol and signed library membership.
   // Within each provider, the product tiers follow the project's curated P0 list.
@@ -41,7 +1095,7 @@
       return group.length ? draw(vendor, group) : "";
     }).join("");
   };
-  const activeVersion = () => `V${library}`;
+
   let stopSetting = 2;
   const stopCounts = [32, 18, 4];
   const stopNames = () => [
@@ -50,9 +1104,8 @@
     tr("两组首题均截断", "Both panels truncated at the start"),
   ];
   const bases = ["https://api.llmhub.com.cn", "https://api.omninodetech.com"];
-  const protocols = ["Responses", "Messages", "generateContent", "Chat Completions"];
+
   // Parse only in memory. Never attach an entered address to a navigable element.
-  const escapeText = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   function normalizeBase(input) {
     const text = input.trim();
     if (!text || /[\s\\?#@<>"`%]/.test(text) || /^(?:sk-|AIza|ghp_|github_pat_)/i.test(text)) return "";
@@ -71,35 +1124,12 @@
       return "";
     }
   }
-  const rootFor = item => normalizeBase(state.layout === 2 ? item.base : state.base);
-  function requestURL(item) {
-    const multi = state.layout === 2;
-    const base = rootFor(item);
-    if (!base) return "—";
-    const model = models[multi ? state.model : item.target].id;
-    const path = ["/v1/responses", "/v1/messages",
-      `/v1beta/models/${model}:generateContent`, "/v1/chat/completions"][item.protocol];
-    return base + path;
-  }
   const levels = [71, 203, 504];
   const signals = [
     { color: "pass", sim: 96.8, seconds: 18.7, layers: [98, 100, 91, 94] },
     { color: "warn", sim: 72.3, seconds: 24.2, layers: [61, 100, 74, 66] },
     { color: "fail", sim: 31.7, seconds: 21.6, layers: [19, 38, 60, 36] },
     { color: "skipped", sim: null, seconds: 8.4, layers: [null, null, 56, null] },
-  ];
-  let english = false;
-  const tr = (zh, en) => (english ? en : zh);
-  const names = () => [
-    tr("单项核验", "Single test"),
-    tr("同址多模型", "Multiple models"),
-    tr("多址同模型", "Multiple APIs"),
-  ];
-  const titles = () => [
-    tr("模型核验", "Verify"),
-    tr("指纹采集", "Enroll"),
-    tr("指纹库", "Registry"),
-    tr("检测历史", "History"),
   ];
   const outcomes = () => [
     tr("未见明显差异", "Consistent"),
@@ -108,127 +1138,10 @@
     tr("证据不足", "Inconclusive"),
   ];
   const depths = () => [tr("快速", "Quick"), tr("标准", "Standard"), tr("深度", "Deep")];
-  const initial = () => {
-    const defaults = leaders();
-    const rows = defaults.map(m => ({target: m.index, protocol: m.protocol, signal: 0}));
-    return {
-      layout: 1,
-      base: bases[0],
-      model: defaults[0].index,
-      reference: 1,
-      depth: 1,
-      parallel: 2,
-      sets: [
-        [{...rows[0]}],
-        rows,
-        bases.map(base => ({base, protocol: defaults[0].protocol, signal: 0})),
-      ],
-    };
-  };
-  let state = initial(),
-    tab = "verify",
-    results = [],
-    history = [],
-    timer = 0,
-    chosen = state.model;
-  const records = new Set();
-  const current = () => state.sets[state.layout];
-  const qty = () => levels[state.depth] * (state.reference === 0 ? 2 : 1);
-  const simulate = () => tr("模拟预览", "Demo");
   const opt = (list, index) =>
     list.map((v, i) => `<option value="${i}" ${index === i ? "selected" : ""}>${v}</option>`).join("");
   const pick = (id, label, values, index) => `<div class="field"><label for="${id}">${label}</label>
     <select id="${id}">${opt(values, index)}</select></div>`;
-  const modelPick = (id, label, index) => `<div class="field"><label for="${id}">${label}</label>
-    <select id="${id}">${byVendor(available(), (vendor, entries) =>
-      `<optgroup label="${vendor}">${entries.map(m =>
-        `<option value="${m.index}" ${m.index === index ? "selected" : ""}>${m.id}</option>`
-      ).join("")}</optgroup>`
-    )}</select></div>`;
-  const tool = (action, ico, text, cls = "quiet-btn") =>
-    `<button class="${cls}" data-act="${action}" type="button">${icon(ico)}${text}</button>`;
-  const head = (
-    title,
-    desc,
-  ) => `<div class="page-head"><div><h1 class="page-title">${title}</h1><p class="notice">${desc}</p></div>
-    ${tool("guide", "book", tr("预览说明", "Guide"), "btn btn-secondary")}</div>`;
-  const info = (text) => `<div class="center-note tip">${icon("shield")}<span>${text}</span></div>`;
-  const baseLabel = () => tr("API 根地址", "API base URL");
-  function addressField(id) {
-    return `<div class="field address-field"><label for="${id}">${baseLabel()}</label>
-      <div class="base-control">
-        <input id="${id}" class="base-input" type="url" aria-describedby="${id}-error"
-          inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false"
-          placeholder="${tr("输入或粘贴 API 地址", "Enter or paste a URL")}" maxlength="1024" required>
-        <select class="base-presets" aria-label="${tr("选择预设地址", "Choose preset URL")}" data-for="${id}">
-          <option value="" disabled selected>${tr("预设", "Presets")}</option>
-          ${bases.map(base => `<option value="${base}">${base}</option>`).join("")}
-        </select>
-      </div><small role="status" id="${id}-error" class="base-error" hidden></small></div>`;
-  }
-
-  function addressState(input) {
-    return input.id === "base" ? state : current()[Number(input.id.split("-")[1])];
-  }
-
-  function refreshAddresses() {
-    const inputs = [...document.querySelectorAll(".base-input")];
-    const normalized = inputs.map(input => normalizeBase(input.value));
-    let valid = true;
-    inputs.forEach((input, i) => {
-      const empty = !input.value.trim();
-      const value = normalized[i];
-      const duplicate = value && normalized.indexOf(value) !== i;
-      const problem = empty ? tr("请填写 API 根地址。", "Enter a base URL.")
-        : !value ? tr("请输入有效的 HTTP(S) 地址，不要包含密钥、账号、查询参数或片段。",
-                      "Use an HTTP(S) URL without credentials, query parameters or fragments.")
-        : duplicate ? tr("这个地址已添加，请使用另一个地址。", "Choose a different address for this row.") : "";
-      input.setAttribute("aria-invalid", String(Boolean(problem)));
-      input.setCustomValidity(problem);
-      const error = $(input.id + "-error");
-      error.textContent = problem;
-      error.hidden = !problem;
-      if (problem) valid = false;
-    });
-    document.querySelectorAll("#rows .route-line code").forEach((node,i) => {
-      node.textContent = requestURL(current()[i]);
-    });
-    $("verifySubmitBtn").disabled = !valid || Boolean(timer);
-    return valid;
-  }
-
-  function editBase(input, commit) {
-    if (tab !== "verify" || timer) return;
-    const owner = addressState(input);
-    const clean = normalizeBase(input.value);
-    if (commit && clean) input.value = clean;
-    if (owner.base !== input.value) {
-      owner.base = input.value;
-      results = [];
-      $("results").replaceChildren();
-    }
-    refreshAddresses();
-  }
-
-  const modelLabel = () => tr("模型 ID", "Model ID");
-
-  function targetRow(item, i) {
-    const byApi = state.layout === 2,
-      single = state.layout === 0;
-    const label = byApi ? "API" : tr("模型", "Model");
-    const fields = `<div class="field-grid preview-row${byApi ? " show-api" : ""}">
-      ${byApi ? addressField("target-" + i)
-        : modelPick("target-" + i, modelLabel(), item.target)}
-      ${pick("protocol-" + i, tr("接口协议", "Protocol"), protocols, item.protocol)}
-      ${pick("scenario-" + i, tr("预设模拟结果", "Simulated outcome"), outcomes(), item.signal)}</div>`;
-    return `<div class="target-row"><div class="target-row-title"><span data-index="${i + 1}">${label} ${i + 1}</span>
-      <button type="button" class="quiet-btn" data-act="delete-${i}" aria-label="${tr("移除", "Remove")} ${i + 1}"
-        ${single || current().length <= 2 ? "disabled" : ""}>${icon("trash")}</button></div>${fields}
-        <div class="route-line" aria-label="${tr("模拟请求地址", "Simulated request URL")}">
-          <span>POST</span><code>${escapeText(requestURL(item))}</code>
-        </div></div>`;
-  }
-
   function lab() {
     const used = stopCounts[stopSetting];
     return `<div class="card offline-lab">
@@ -242,128 +1155,6 @@
       <p class="tip">${tr("这是独立实验，不改变上方核验的请求量或结论。", "Independent of the scan above. These counts do not change its estimate or verdict.")}</p></div>`;
   }
 
-  function setup() {
-    const count = current().length;
-    const endpoint = state.layout === 2;
-    const shared = endpoint
-      ? modelPick("model", tr("共享模型 ID", "Shared model"), state.model)
-      : addressField("base");
-    const hint =
-      state.layout === 1
-        ? tr(
-            "可粘贴自定义地址或选择预设。请勿填写密钥，路径按每行协议自动补全。",
-            "Paste a custom URL or choose a preset. Omit credentials. Each row adds its protocol path.",
-          )
-        : endpoint
-          ? tr("共用一个模型 ID。可替换或添加自定义地址，请勿添加密钥。", "Compare one model across endpoints. Edit or add URLs without credentials.")
-          : tr(
-              "可直接修改根地址，请勿添加密钥。选择型号后，下方显示完整模拟请求地址。",
-              "Edit the base URL without credentials. Select a model to preview the full request URL.",
-            );
-    const baseline = [
-      [tr("官方实时对照", "Live comparison"), tr("演示双端核验", "Simulate two sides")],
-      [tr("本地指纹库", "Local registry"), tr(`${activeVersion()} · ${size()} 个型号`, `${activeVersion()} · ${size()} model IDs`)],
-    ];
-    const inputs = names()
-      .map(
-        (
-          text,
-          i,
-        ) => `<label><input type="radio" name="layout" value="${i}" ${i === state.layout ? "checked" : ""}>
-      <span>${icon(["box", "stack", "servers"][i])}${text}</span></label>`,
-      )
-      .join("");
-    return `${head(
-      tr("核验工作台", "Verification workspace"),
-      tr(
-        "<strong>0.3.0 交互预览</strong> · 地址和型号仅供演示。结果为模拟值，页面不接收密钥，也不访问所选服务。",
-        "<strong>0.3.0 interactive demo</strong> · Real endpoint names and model IDs, simulated results. No keys or connections to the selected services.",
-      ),
-    )}
-      <fieldset class="work-grid" id="verificationSetup" ${timer ? "disabled" : ""}>
-        <div class="card config">
-          <div class="section-head"><h2>${icon("target")}${tr("检测目标", "Targets")}</h2>${tool("reset", "reset", tr("重置", "Reset"))}</div>
-          <div class="segments">${inputs}</div>
-          <div class="shared">${shared}</div>
-          <p class="tip mode-tip">${hint}</p>
-          <div id="rows">${current().map(targetRow).join("")}</div>
-          ${state.layout && count < (endpoint ? 20 : size()) ? tool("add", "plus", endpoint ? tr("添加自定义地址", "Add custom URL") : tr("添加模型", "Add model"), "add-row") : ""}
-          <div class="section-head baseline"><h2>${icon("shield")}${tr("对照基准", "Reference")}</h2></div>
-          <div class="mode-switch">${baseline.map(([name, sub], i) => `<label class="radio-card"><input type="radio" name="reference" value="${i}" ${i === state.reference ? "checked" : ""}><span><strong>${name}</strong><small>${sub}</small></span></label>`).join("")}</div>
-          ${info(state.reference
-            ? tr("模拟单端核验。安装版内置 12 份 V3 签名基准，使用内置库核验只需待测端密钥。", "Single-endpoint simulation. The app ships with 12 signed V3 references and needs only the tested endpoint’s key for a library check.")
-            : tr("模拟实时对照。实际使用时还需另行配置独立的官方直连接口。", "Live comparison simulation. Real checks also require an independent direct provider endpoint."))}
-          <div class="action-bar jump">${tool("registry","db",tr("浏览型号目录","Browse model IDs"))}
-          <a class="quiet-btn" href="https://github.com/wans10/verityprobe/releases/tag/v0.3.0" target="_blank" rel="noopener noreferrer">${icon("dl")}${tr("获取正式版","Get the release")}</a></div>
-        </div>
-        <aside class="settings">
-          <div class="card tuning">
-            <div class="section-head"><h2>${icon("sliders")}${tr("检测设置", "Test settings")}</h2></div>
-            <div class="field"><span class="label">${tr("检测深度", "Depth")}</span>
-              <div class="depths">${depths()
-                .map(
-                  (
-                    v,
-                    i,
-                  ) => `<label><input type="radio" name="depth" value="${i}" ${state.depth === i ? "checked" : ""}>
-              <span class="depth-choice"><span class="ticks t${i + 1}" aria-hidden="true"><i></i><i></i><i></i></span>${v}
-              <small>${levels[i]} ${tr("次 / 端", "per side")}</small><b></b></span></label>`,
-                )
-                .join("")}</div>
-            </div>
-            ${count > 1 ? `<div class="limit"><label for="parallel">${tr("并发任务数", "Parallel jobs")}</label><select id="parallel">${opt([1, 2, 3, 4], state.parallel - 1)}</select></div>` : ""}
-            <div class="estimate">
-              <div><span>${tr("检测任务", "Targets")}</span><strong>${count}</strong></div>
-              <div><span>${tr("预计首轮探针", "Estimated initial probes")}</span><strong id="probeCount">${(qty() * count).toLocaleString("en-US")}</strong></div>
-            </div>
-            <p id="costHint" class="tip">${tr("仅作数量演示，实际请求 0 次，不产生模型费用。", "Estimated volume only. No requests or model charges.")}</p>
-            ${tool("run", "scan", timer ? tr("模拟中…", "Simulating…") : tr("开始模拟核验", "Run simulation"), "btn btn-primary btn-lg").replace("<button", '<button id="verifySubmitBtn"')}
-          </div>
-          <div class="tryout"><div class="print-art" aria-hidden="true"></div>
-            <h2>${tr("想看另一种对比？", "Another comparison?")}</h2>
-            <p>${tr("一键载入另一组示例", "Load the other batch layout")}</p>
-            ${tool("alternate", "arrow", endpoint ? names()[1] : names()[2], "btn try-btn")}
-          </div>
-          ${lab()}
-        </aside>
-      </fieldset><section id="results"></section>`;
-  }
-
-  function table(rows, archived = false) {
-    const done = rows.filter((r) => r.pct === 100).length;
-    const cols = english
-      ? ["Model / API", "Simulated result", "Similarity", "Duration", "Probes", "Details"]
-      : ["模型 / 地址", "模拟结果", "相似度", "耗时", "探针数", "报告"];
-    const action = archived ? "archive" : "report";
-    return `<div class="card comparison"><div class="section-head">
-      <h2>${icon("chart")}${archived ? tr("本页历史", "This session") : tr("模拟结果对比", "Simulation results")}
-      <small role="status">${done} / ${rows.length}</small></h2>
-      ${archived ? tool("clear", "trash", tr("清空模拟历史", "Clear history")) : done === rows.length ? tool("export", "dl", tr("导出模拟汇总", "Export demo JSON")) : ""}
-      </div><div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>
-      ${rows
-        .map((r, i) => {
-          const sample = signals[r.signal],
-            complete = r.pct === 100;
-          const status = complete
-            ? `<span class="status-chip chip-${sample.color}">${outcomes()[r.signal]}</span>`
-            : r.pct === 0
-              ? tr("排队中", "Queued")
-              : `<small>${r.pct}%</small><progress max="100" value="${r.pct}"></progress>`;
-          const cells = [
-            `<strong>${r.model}</strong><small>${escapeText(r.host)}</small>`,
-            complete ? `${status}<small class="sibling-brief">${reason(r)}</small>` : status,
-            complete && sample.sim != null ? sample.sim + "%" : "—",
-            complete ? sample.seconds + "s" : "—",
-            r.calls,
-            complete ? tool(action + "-" + i, "arrow", tr("查看详情", "Details")) : "—",
-          ];
-          return `<tr>${cells.map((s, k) => `<td class="${k === 1 ? "progress-cell" : ""}" ${k ? 'data-title="' + cols[k] + '"' : ""}>${s}</td>`).join("")}</tr>`;
-        })
-        .join(
-          "",
-        )}</tbody></table></div><p class="tip">${tr("结果、分数和耗时均来自预设的模拟场景，不能用于评价所列服务或型号。","Real model IDs. Outcomes, scores and durations are simulated and do not measure service quality.")}</p></div>`;
-  }
-
   function reason(r) {
     return [
       tr("短答和分词接近参考", "Short answers and counts agree"),
@@ -372,7 +1163,7 @@
       tr("有效样本不足", "Insufficient usable responses"),
     ][r.signal];
   }
-  function evidence(r) {
+  function describeSample(r) {
     return [
       tr("模拟样本与参考接近。未检出差异仍无法排除低比例分流。", "This sample resembles its reference. Occasional rerouting can still go undetected."),
       tr("移除个别题目后，短答偏移方向发生变化。请核对接口协议与推理设置，换时段用独立样本复测。建议复测不计为检出。", "The direction changes when individual questions are removed. Check protocol and reasoning settings, then take a fresh sample. A retest suggestion does not count as a detection."),
@@ -380,345 +1171,783 @@
       tr("网关超时或输出截断可能减少有效样本。未完成的回答不计作错误，综合相似度暂不显示。", "Timeouts or truncation can leave too few usable samples. Missing answers are excluded and the similarity score is withheld."),
     ][r.signal];
   }
-  function report(r) {
-    const sample = signals[r.signal];
-    const labels = english
-      ? ["Short answers", "Token counts", "Style", "Hard tasks"]
-      : ["短答分布", "分词计数", "回答风格", "高难度任务"];
-    dialog(
-      tr("模拟核验报告", "Simulated report"),
-      `<strong>${r.model} · ${escapeText(r.host)}</strong>
-      <div class="route-line"><span>POST</span><code>${escapeText(r.url)}</code></div>
-      <p>${r.protocol} · ${depths()[r.depth]} · ${r.reference ? tr("本地指纹库", "Local registry") : tr("官方实时对照", "Live comparison")}</p>
-      <span class="status-chip chip-${sample.color}">${simulate()} · ${outcomes()[r.signal]}</span>
-      <div class="step"><strong>${tr("模拟相似度", "Example similarity")}</strong><span class="headline">${sample.sim == null ? "—" : sample.sim + "%"}</span></div>
-      ${labels.map((v, i) => `<div class="step"><span>${v}</span><strong>${sample.layers[i] === null ? "—" : sample.layers[i] + "%"}</strong></div>`).join("")}
-      <div class="reasoning-evidence" data-review="${r.signal===1?"single":""}">
-        <strong>${reason(r)}</strong><p>${evidence(r)}</p>
-        <small>${r.reference ? tr(`${r.library} 目录 · ${r.count} 个型号 · 模拟核验`, `${r.library} catalog · ${r.count} models · simulation`) : tr("双端模拟对照","Simulated live comparison")}</small>
-      </div>
-      ${info(tr("型号取自公开目录。结论和分数均由你选择的场景生成，不能评价该型号或任何服务。", "Real catalog ID. The chosen scenario supplies all scores and outcomes. No model or service was tested."))}`,
-    );
-  }
-  function dialog(title, html) {
-    $("details").innerHTML =
-      `<button type="button" aria-label="${tr("关闭", "Close")}" data-close>${icon("close")}</button>
-      <h2 id="detailsTitle">${title}</h2>${html}`;
-    $("details").showModal();
-  }
-  function guide() {
-    dialog(
-      tr("如何体验预览", "Explore the preview"),
-      `<ul>${[
-        tr(
-          "同址多模型可以比较一个地址上的不同模型，多址同模型可以比较同一模型在不同地址的表现。",
-          "Compare models at one endpoint or one model across several endpoints.",
-        ),
-        tr(
-          "选择模拟结果后点击「开始模拟核验」。调整并发数可查看任务排队的效果。",
-          "Choose a simulated outcome and run. Adjust parallel jobs to see queueing.",
-        ),
-        tr(
-          "本地版会比较短答分布、分词计数、行为和难题表现。即使未见异常，也不能排除少量分流。",
-          "The local app checks answer distributions, token counts, style and difficult tasks. A clean result cannot rule out occasional rerouting.",
-        ),
-        tr(
-          "地址只在本页处理。可粘贴带 /v1 或 /v1beta 的地址，演示会按协议重新拼接。导出文件含地址及模拟标记，刷新后清空页面历史。",
-          "URLs stay in memory. The demo replaces a trailing /v1 or /v1beta with the selected protocol path. Exports include the URL and simulation label. Reload to clear the session.",
-        ),
-      ]
-        .map((x) => `<li>${x}</li>`)
-        .join("")}</ul>`,
-    );
-  }
-  function otherPage() {
-    const label = titles()[["verify", "enroll", "registry", "history"].indexOf(tab)];
-    const intro = head(
-      label,
-      tr("型号来自公开指纹库。采集、报告和历史均为模拟，刷新后重置。", "Model IDs come from the public catalog. Enrollment, reports and history are simulated and reset on reload."),
-    );
-    if (tab === "history")
-      return (
-        intro +
-        (history.length
-          ? table(history, true)
-          : `<div class="card blank"><p>${tr("还没有模拟记录。", "No simulations yet.")}</p>${tool("verify", "scan", tr("去模拟核验", "Try a simulation"), "btn btn-primary")}</div>`)
-      );
-    if (tab === "enroll")
-      return (
-        intro +
-        `<div class="card form-stack"><h2 class="card-title">${tr("添加模拟指纹", "Add a sample fingerprint")}</h2>
-      ${modelPick("sample", modelLabel(), chosen)}
-      ${info(tr("添加一份个人模拟记录。内置的模拟基准独立保留，刷新即清空个人记录。", "Add a personal example. Built-in demo profiles are separate. Reload to clear personal examples."))}
-      <div class="action-bar">${records.has(chosen) ? tool("registry", "db", tr("已添加，查看指纹库", "Already added · View library"), "btn btn-secondary") : tool("enroll", "plus", tr("添加到模拟指纹库", "Add to sample library"), "btn btn-primary")}</div></div>`
-      );
-    const cards = entries => `<div class="vendor-columns">${byVendor(entries, (vendor, items) =>
-      `<section class="vendor-section">
-        <h2>${vendor} <small>${items.length}</small></h2>
-        <div class="mock-list">${items.map(m => `<div class="card">
-          <div class="section-head"><h3>${icon("finger")}${m.id}</h3><span class="detected">${simulate()}</span></div>
-          <p class="tip">${protocols[m.protocol]}</p>
-          ${tool("inspect-" + m.index, "scan", tr("模拟核验","Simulate check"))}</div>`).join("")}</div>
-      </section>`
-    )}</div>`;
-    return intro+`<div class="card library-head">
-      <div class="section-head"><h2>${icon("db")}${tr("公开型号目录","Public model catalog")} <span class="detected">${activeVersion()}</span></h2>
-      ${tool("enrollTab","plus",tr("添加个人示例","Add personal example"))}</div>
-      <p class="tip" id="inventory">${tr(`${size()} 个真实型号，按供应商分组，组内按产品定位从高到低排列。具体任务表现可能不同。版本回退仅作演示。`,`${size()} public models grouped by provider, higher tiers first. Performance varies by task. Rollback is simulated.`)}</p>
-      <div class="action-bar">
-        ${library>1?tool("rollback","reset",tr(`回退至 V${library-1}`, `Roll back to V${library-1}`),"btn btn-secondary"):""}
-        ${library<3?tool("restore","arrow",tr("恢复 V3","Restore V3"),"btn btn-primary"):""}
-      </div></div>
-      ${cards(available())}
-      ${records.size?`<h2 class="personal-title">${tr("个人模拟指纹","Personal examples")} · ${records.size}</h2>${cards([...records].map(i => models[i]))}`:""}`;
-  }
-  function artwork() {
-    const lines = Array.from({ length: 16 }, (_, i) => {
-      const r = 9 + i * 5,
-        h = r * 1.14,
-        end = 110 + r * 0.55;
-      return `<path d="M${91 - r} ${end + 8} Q${98 - r} ${end - 12} ${96 - r} 85 a${r} ${h} 0 0 1 ${2 * r} 0 q4 52 -23 ${106 - i * 1.5}"/>`;
-    });
-    document.querySelector(".print-art").innerHTML =
-      `<svg viewBox="0 0 200 205" fill="none" stroke-width="1.4" stroke-linecap="round">
-      <defs><linearGradient id="printLines" x1="0%" x2="100%" y1="0%" y2="10%">
-        <stop stop-color="#49ffca" stop-opacity=".05"/><stop offset=".5" stop-color="#46e7c0" stop-opacity=".66"/>
-        <stop offset="1" stop-color="#16bcbb" stop-opacity=".1"/></linearGradient></defs>
-      <g stroke="url(#printLines)">${lines.join("")}<path d="M96 82q6 55-33 103"/></g>
-      </svg>`;
-  }
 
+const unitBudgets = [{"quick":[71,18967,18728],"standard":[203,29775,53032],"deep":[504,52318,130344]},{"quick":[71,18967,18728],"standard":[203,29775,53032],"deep":[504,52318,130344]},{"quick":[71,18967,3368],"standard":[203,29775,6472],"deep":[504,52318,11784]},{"quick":[71,18967,3368],"standard":[203,29775,6472],"deep":[504,52318,11784]},{"quick":[71,18967,3368],"standard":[203,29775,6472],"deep":[504,52318,11784]},{"quick":[71,18967,8192],"standard":[203,29775,11296],"deep":[504,52318,16608]},{"quick":[71,18967,3368],"standard":[203,29775,6472],"deep":[504,52318,11784]},{"quick":[71,18967,3368],"standard":[203,29775,6472],"deep":[504,52318,11784]},{"quick":[71,18967,18728],"standard":[203,29775,53032],"deep":[504,52318,130344]},{"quick":[71,18967,18728],"standard":[203,29775,53032],"deep":[504,52318,130344]},{"quick":[71,18967,18728],"standard":[203,29775,53032],"deep":[504,52318,130344]},{"quick":[71,18967,18728],"standard":[203,29775,53032],"deep":[504,52318,130344]}];
+state.presets = [{"id": "openai", "label_zh": "OpenAI 官方", "label_en": "OpenAI Official"}, {"id": "anthropic", "label_zh": "Anthropic (Claude) 官方", "label_en": "Anthropic (Claude) Official"}, {"id": "gemini", "label_zh": "Google Gemini 官方", "label_en": "Google Gemini Official"}];
 
-  function render() {
-    document.documentElement.lang = english ? "en" : "zh-CN";
-    $("previewLabel").textContent = simulate();
-    $("getRelease").textContent = tr("下载 0.3.0 ↗","Download 0.3.0 ↗");
-    $("langToggle").textContent = english ? "中文" : "EN";
-    $("notice").textContent = tr(
-      "VerityProbe 0.3.0 · 真实型号目录，模拟核验结果。",
-      "VerityProbe 0.3.0 · Real model IDs, simulated checks.",
-    );
-    document.querySelectorAll("[data-tab]").forEach((btn, i) => {
-      const selected = btn.dataset.tab === tab;
-      btn.classList.toggle("active", selected);
-      btn.setAttribute("aria-pressed", String(selected));
-      btn.querySelector("[data-i18n]").textContent = titles()[i];
-    });
-    $("historyCountBadge").textContent = history.length;
-    $("historyCountBadge").classList.toggle("hidden", !history.length);
-    $("workspace").innerHTML = tab === "verify" ? setup() : otherPage();
-    if (tab === "verify") {
-      artwork();
-      for (const input of document.querySelectorAll(".base-input")) {
-        input.value = addressState(input).base;
-      }
-      refreshAddresses();
-      if (results.length) $("results").innerHTML = table(results);
-    }
+// Preview adapter. Simulations are computed locally, with no credentials.
+const $ = id => document.getElementById(id);
+const t = (zh, en) => state.lang === "zh" ? zh : en;
+const tr = t;
+const icon = name => `<svg class="ico" aria-hidden="true"><use href="#ic-${name}"/></svg>`;
+const value = id => $(id).value.trim();
+const layout = () => document.querySelector('input[name="layout"]:checked').value;
+const live = () => document.querySelector('input[name="vMode"]:checked').value === "live_ab";
+const isBatch = () => layout() !== "single";
+const rowsOf = kind => [...$(kind === "models" ? "modelRows" : "endpointRows").children];
+const field = (row, key) => row.querySelector(`[data-input="${key}"]`);
+const limit = 20;
+let busy = false, serial = 0, runNumber = 0, lastBatch = [], updating = false;
+const personal = new Map(), activeReports = new Map();
+const vendors = ["openai", "anthropic", "gemini"];
+const nativeModes = ["responses","anthropic","gemini"];
+const verdicts = ["VERIFIED_GENUINE","SUSPICIOUS_MODIFIED","FAKE_SPOOFED","INCONCLUSIVE"];
+const probeCounts = { quick:71, standard:203, deep:504 };
+const options = list => list.map(([key,text]) => `<option value="${escapeHtml(key)}">${escapeHtml(text)}</option>`).join("");
+const extraLabels = {
+  enroll_action_title:["一键采集官方基准指纹","Enroll an official reference"],
+  url:["API 地址","API base URL"],
+  key:["API Key","API key"],
+  temporary_key:["官方 API Key","Official API key"],
+  intro: ["模拟预览 · 密钥框仅展示位置，不接收密钥，不访问所选接口。", "Preview only. Key fields are disabled. No API calls."],
+  notice: ["VerityProbe 0.3.0 · 所有结果均为模拟，刷新后清空。", "VerityProbe 0.3.0 · Simulated results reset on reload."],
+  release: ["获取正式版 ↗", "Get the app ↗"],
+  examples: ["模拟场景设置", "Simulation scenarios"],
+  hist_desc: ["历史仅保留在当前页面。导出内容含模拟结果及地址，刷新后清空。", "Session history resets on reload. Exports include simulated results and addresses."],
+  enroll_title: ["官方密钥与指纹采集", "Official API keys and enrollment"],
+  enroll_desc: ["预览中无法输入或保存密钥。正式版可在这里配置官方密钥。", "Only the installed app accepts or stores official keys."],
+  batch_hint: ["可用上方的试算计划模拟批量采集。文件导入、付费请求与跨会话续采仅正式版可用。", "Simulate a batch from the plan above. File import, paid requests and saved progress require the installed app."],
+  batch_limit: ["模拟进度只在本页保留，不产生费用。", "Progress is simulated in this page and incurs no cost."],
+  batch_start: ["开始或继续模拟采集", "Start or resume simulation"],
+  batch_pause: ["暂停模拟", "Pause simulation"],
+  identify_desc: ["演示候选排序。真实身份需要独立证据，不能通过排名确定。", "Simulated ranking. A rank cannot establish identity."],
+  reg_desc: ["按厂商分组，组内高档位在前。型号名称来自公开目录，覆盖情况及采集操作为模拟。", "Public model IDs grouped by provider, higher tiers first. Coverage and enrollment are simulated."],
+  profile_quality_hint: ["正式版可核查每份指纹的覆盖情况和采集日期。模拟采集仅保留至本页刷新。", "The installed app checks coverage and age. Simulated enrollments reset on reload."],
+  split_hint: ["正式版可分时采样。模拟不会等待或发送请求。", "The installed app supports delayed sampling. This simulation does not wait or make requests."],
+  plan_hint: ["用公开型号试算，单价可留空。仅在浏览器内计算，不会发起请求。", "Estimate a plan using the catalog. Rates are optional. No provider requests."],
+  demo_desc: ["选择一个模拟场景或比较全部四种结果。所有示例只在本页运行。", "Try one scenario or compare all four. Examples run in this page only."],
+  demo_gpt_ds: ["模拟跨厂商替换", "Cross-provider substitution"],
+  demo_claude_kimi: ["模拟证据不足", "Insufficient evidence"],
+  demo_partial: ["模拟需要复测", "Retest suggested"],
+  comparison: ["模拟结果对比", "Simulation results"],
+  export_summary: ["导出模拟汇总", "Export demo JSON"],
+};
+for (const [name, pair] of Object.entries(extraLabels)) {
+  I18N.zh[name]=pair[0];
+  I18N.en[name]=pair[1];
+}
+const lookup = id => models.find(m => m.id === id);
+const providerOf = id => vendors[lookup(id)?.protocol ?? 0];
+const native = id => nativeModes[lookup(id)?.protocol ?? 0];
+const byProvider = id => available().filter(m => vendors[m.protocol] === id);
+function replaceOptions(el, html, fallback = "") {
+  const previous = el.value;
+  el.innerHTML=html;
+  if ([...el.options].some(o=>o.value === previous)) el.value=previous;
+  else if (fallback && [...el.options].some(o=>o.value === fallback)) el.value=fallback;
+}
+function modelOptions(optional = false, entries=available()) {
+  const blank = optional ? options([["", t("留空则使用同名模型","Use target model ID")]]) : "";
+  return blank + byVendor(entries,(vendor,group) =>
+    `<optgroup label="${vendor}">${options(group.map(m=>[m.id,m.id]))}</optgroup>`);
+}
+function modelControl(id, optional=false) {
+  const old=$(id);
+  const select=document.createElement("select");
+  select.id=id;
+  select.required=!optional;
+  select.innerHTML=modelOptions(optional);
+  if (old.parentElement.classList.contains("control")) old.parentElement.replaceWith(select);
+  else old.replaceWith(select);
+}
+function keyField(id, label, role="key") {
+  return `<div class="field"><label for="${id}" data-label="${role}">${label}</label>
+    <div class="control"><input id="${id}" data-input="${role}" type="password" disabled readonly
+      data-demo-key data-1p-ignore data-lpignore="true" autocomplete="off" spellcheck="false">
+      <button type="button" class="reveal" disabled tabindex="-1" aria-label="${t("仅正式版可用","Installed app only")}">${icon("eye")}</button>
+    </div></div>`;
+}
+function markKeys() {
+  const placeholder=t("仅正式版可用","Installed app only");
+  for(const input of document.querySelectorAll("[data-demo-key]")) {
+    input.placeholder = placeholder;
+    input.disabled = true;
+    input.readOnly = true;
+    input.title=t("预览不接收任何密钥","The preview accepts no keys");
   }
-  function run() {
-    if (timer || !refreshAddresses()) return;
-    results = current().map((r) => ({
-      model: models[state.layout === 2 ? state.model : r.target].id,
-      url: requestURL(r),
-      host: rootFor(r),
-      protocol: protocols[r.protocol],
-      signal: r.signal,
-      depth: state.depth,
-      reference: state.reference,
-      library: activeVersion(),
-      count: size(),
-      calls: qty(),
-      pct: 0,
-    }));
-    timer = setInterval(() => {
-      const inFlight = results.filter((r) => r.pct < 100).slice(0, state.parallel);
-      for (const r of inFlight) r.pct = Math.min(100, r.pct + 10);
-      if (results.every((r) => r.pct === 100)) {
-        clearInterval(timer);
-        timer = 0;
-        history = [...results, ...history].slice(0, 60);
-        render();
-      } else if (tab === "verify") $("results").innerHTML = table(results);
-    }, 130);
-    render();
-    $("results").scrollIntoView({
-      block: "start",
-      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-    });
+  for (const button of document.querySelectorAll(".reveal")) {
+    button.disabled=true;
+    button.setAttribute("aria-label",placeholder);
   }
-  function download() {
-    const data = {
-      simulation: true,
-      version,
-      data_source: "public_model_ids_with_synthetic_outcomes",
-      real_requests: 0,
-      samples: results.map((r) => ({
-        model: r.model,
-        endpoint: r.host,
-        simulated_request_url: r.url,
-        protocol: r.protocol,
-        simulation: true,
-        verdict: outcomes()[r.signal],
-        reason: reason(r),
-        guidance: evidence(r),
-        sample_library: r.reference ? r.library : null,
-        example_similarity_percent: signals[r.signal].sim,
-        estimated_probes: r.calls,
-      })),
-    };
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "verityprobe-simulation.json";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  document.addEventListener("input", e => {
-    if (e.target.matches(".base-input")) editBase(e.target, false);
+  document.querySelector('[data-i18n="key_note"]').textContent=live()
+    ? t("正式版中，上方填写待测接口密钥，此处填写官方直连密钥。", "In the app, enter the target key above and the provider key here.")
+    : t("使用指纹库只需待测接口密钥。", "Library checks need only the target key.");
+}
+function presetsHTML() {
+  return options(state.presets.map(p=>[p.id,t(p.label_zh,p.label_en)]));
+}
+function address(input,base) {
+  const box=document.createElement("div");
+  box.className="base-control";
+  const field=input.closest(".field");
+  field.classList.add("address-field");
+  const host=input.parentElement.classList.contains("control") ? input.parentElement : input;
+  host.replaceWith(box);
+  input.className="base-input";
+  input.autocomplete="off";
+  input.spellcheck=false;
+  input.maxLength=1024;
+  input.value=base;
+  input.defaultValue=base;
+  input.placeholder="https://";
+  box.append(input);
+  box.insertAdjacentHTML("beforeend",`<select class="base-presets" data-for="${input.id}">
+    <option value="" disabled selected></option>${options(bases.map(b=>[b,b]))}</select>`);
+  const message=document.createElement("small");
+  message.className="base-error";
+  message.id=input.id+"-error";
+  input.setAttribute("aria-describedby",message.id);
+  message.setAttribute("role","status");
+  message.hidden=true;
+  field.append(message);
+}
+function localizeBases() {
+  document.querySelectorAll(".base-presets").forEach(picker=>{
+    picker.options[0].textContent=t("预设","Presets");
+    picker.setAttribute('aria-label',t("选择预设地址","Choose preset URL"));
   });
-  document.addEventListener("keydown", e => {
-    if (e.key === "Enter" && e.target.matches(".base-input") && !e.isComposing) {
-      e.preventDefault();
-      editBase(e.target, true);
-      e.target.reportValidity();
+}
+function route(base,protocol,model) {
+  if (!base || !model) return "";
+  const mode=protocol==="openai_compat" ? (model.startsWith("gpt-") ? "responses":"chat_completions") : protocol;
+  const paths = {responses:"/v1/responses",chat_completions:"/v1/chat/completions",
+    anthropic:"/v1/messages",gemini:`/v1beta/models/${model}:generateContent`};
+  return base+paths[mode];
+}
+function selectPreset(picker) {
+  const input=$(picker.dataset.for);
+  if (!bases.includes(picker.value)) return;
+  const previous=normalizeBase(input.value);
+  if (input.closest("#endpointRows")) {
+    const other=[...document.querySelectorAll("#endpointRows .base-input")].find(
+      el=>el!==input && normalizeBase(el.value)===picker.value);
+    if (other && previous) other.value=previous;
+  }
+  input.value=picker.value;
+  picker.value="";
+  input.focus({preventScroll:true});
+}
+function scenarioSelect(id, label) {
+  return `<label class="field">${label}<select data-scenario="${id}">${options(outcomes().map((v,i)=>[i,v]))}</select></label>`;
+}
+function targetRows() {
+  const kind=layout();
+  return (kind==="single"?[null]:rowsOf(kind)).map((row,index)=>{
+    const multi=kind==="models", separate=kind==="endpoints";
+    const input=separate?field(row,"url"):$("vBaseUrl");
+    const model=multi?field(row,"model").value:value(separate?"sharedModelId":"vModel");
+    const protocol=row?field(row,"protocol").value:value("vProvider");
+    const base=normalizeBase(input.value);
+    const preset=multi?field(row,"preset").value:value("vOffPreset");
+    const reference=(multi?field(row,"ref").value:value("vOffModel")) || model;
+    const mode=live() && preset==="openai" ? value(multi?"batchMode":"vOffApiMode") : null;
+    return {row, input, base, model, protocol, reference, preset, mode,
+      url:route(base,protocol,model),id:row?.dataset.serial || "single",index};
+  });
+}
+function validateAddress(input, used=new Set()) {
+  const value=normalizeBase(input.value);
+  const problem=!value ? t("输入不含账号、密钥或查询参数的 HTTP(S) 地址。","Enter an HTTP(S) URL without credentials or query parameters.")
+    : used.has(value) ? t("地址重复，请使用不同的地址。","Use a different address for each row.") : "";
+  const error=$(input.id+"-error");
+  error.hidden=!problem;
+  error.textContent=problem;
+  input.setAttribute("aria-invalid",String(!!problem));
+  input.setCustomValidity(problem);
+  return !problem;
+}
+function validateTargets() {
+  const used=new Set(),inputs=new Set();
+  let valid=true;
+  for (const item of targetRows()) {
+    if (!inputs.has(item.input)) {
+      if (!validateAddress(item.input,used)) valid=false;
+      used.add(item.base);
+      inputs.add(item.input);
+    }
+    const line=item.row?.querySelector(".route-line") || $("singlePath");
+    line.innerHTML=`<span>POST</span><code>${escapeHtml(item.url||"—")}</code>`;
+  }
+  $("singlePath").hidden=isBatch();
+  $("verifySubmitBtn").disabled=busy || !valid;
+  return valid;
+}
+function add(kind) {
+  const multiple=kind==="models";
+  const row=document.createElement("div");
+  const id=`target${++serial}-`;
+  row.dataset.serial=String(serial);
+  row.className="target-row";
+  const items=rowsOf(kind);
+  const ids=items.map(r=>field(r,"model")?.value);
+  const next=[...leaders(),...available()].find(m=>!ids.includes(m.id));
+  if (multiple && !next) return;
+  row.innerHTML=`<div class="target-row-title"><span></span>
+    <button type="button" class="quiet-btn" data-remove>${icon("trash")}</button></div>
+    <div class="field-grid">
+      ${multiple
+        ? `<div class="field"><label for="${id}model" data-label="model"></label><select id="${id}model" data-input="model">${modelOptions()}</select></div>`
+        : `<div class="field"><label for="${id}url" data-label="url"></label><input type="url" id="${id}url" data-input="url" required></div>`+keyField(id+"key","")}
+      ${selectField(id+"protocol","protocol","","vProvider")}
+      ${multiple ? `<div class="field"><label for="${id}ref" data-label="ref"></label><select id="${id}ref" data-input="ref">${modelOptions(true)}</select></div>`+
+       selectField(id+"preset","preset","","vOffPreset") : ""}
+    </div><div class="route-line"></div>`;
+  if (multiple) {
+    field(row,"model").value=next.id;
+    field(row,"model").dataset.previous=next.id;
+    field(row,"preset").value=providerOf(next.id);
+  } else {
+    const selected=items.map(r=>normalizeBase(field(r,"url").value));
+    address(field(row,"url"),items.length<2 ? bases.find(b=>!selected.includes(b))||"" : "");
+  }
+  field(row,"protocol").value=native(multiple?next.id:value("sharedModelId"));
+  $(multiple?"modelRows":"endpointRows").append(row);
+  return row;
+}
+function modelChanged(input) {
+  const model=input.value;
+  if(input.id==="vModel" || input.id==="sharedModelId") {
+    if (input.id==="vModel") $("vProvider").value=native(model);
+    else rowsOf("endpoints").forEach(r=>field(r,"protocol").value=native(model));
+    $("vOffModel").value="";
+    $("vOffPreset").value=providerOf(model);
+  } else if(input.id==="vOffModel") {
+    $("vOffPreset").value=providerOf(model||value("vModel"));
+  } else if(input.dataset.input==="model") {
+    const row=input.closest(".target-row");
+    const other=rowsOf("models").find(r=>r!==row && field(r,"model").value===model);
+    if (other) {
+      field(other,"model").value=input.dataset.previous;
+      field(other,"model").dataset.previous=input.dataset.previous;
+      field(other,"protocol").value=native(input.dataset.previous);
+      field(other,"preset").value=providerOf(input.dataset.previous);
+      field(other,"ref").value="";
+    }
+    input.dataset.previous=model;
+    field(row,"protocol").value=native(model);
+    field(row,"preset").value=providerOf(model);
+    field(row,"ref").value="";
+  } else if(input.dataset.input==="ref") {
+    const row=input.closest(".target-row");
+    field(row,"preset").value=providerOf(model||field(row,"model").value);
+  }
+}
+function syncForm() {
+  const values=new Map([...document.querySelectorAll("[data-scenario]")].map(el=>[el.dataset.scenario,el.value]));
+  refresh();
+  markKeys();
+  localizeBases();
+  if (layout()==="models") $("addTarget").disabled=rowsOf("models").length>=size();
+  $("scenarioRows").innerHTML=targetRows().map(({id,index,model})=>
+    scenarioSelect(id,layout()==="endpoints"?`API ${index+1}`:model)).join("");
+  document.querySelectorAll("[data-scenario]").forEach(el=>el.value=values.get(el.dataset.scenario)||"0");
+  validateTargets();
+}
+
+function saveFile(name, payload, format="json") {
+  const file = new Blob([format==="json" ? JSON.stringify(payload,null,2):payload],{
+    type:format==="json"?"application/json":"text/markdown;charset=utf-8"
+  });
+  const url=URL.createObjectURL(file);
+  const link=document.createElement("a");
+  link.download=`verityprobe-simulation-${name}.${format}`;
+  link.href=url;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function exportReport(r,format) {
+  if (format==="md") {
+    saveFile("report",`# VerityProbe · ${t("模拟报告","Simulation")}\n\n${r.claimed_model}\n\n${describeSample(r)}\n\n${t("真实请求 0 次","0 real requests")}\n`,"md");
+  } else saveFile("report",r);
+}
+function sample(item, signal, identify=false) {
+  const example=signals[signal];
+  const depth=value(identify?"iDepth":"vDepth");
+  const provider=lookup(item.model);
+  const report={
+    simulation:true,real_requests:0,signal,mode:identify?"identify":"demo",
+    report_id:`sample-${++runNumber}`,created_at:new Date().toISOString(),
+    claimed_model:item.model,target_base_url:item.base,simulated_request_url:item.url,
+    protocol:item.protocol,depth,verdict:identify?"INCONCLUSIVE":verdicts[signal],
+    reference_info:identify?{library_version:library}:{
+      model_id:item.reference,
+      ...(live()?{official_preset:item.preset,official_mode:item.mode}:
+        {library_version:library,matched_settings:$("vMatchSettings").checked}),
+    },
+    similarity_status:example.sim==null?"insufficient_data":"measured",
+    composite_similarity:example.sim==null?null:example.sim/100,
+    duration_s:example.seconds,
+    probe_stats:{total_calls:probeCounts[depth]*(identify||!live()?1:2),duration_s:example.seconds},
+    layers:["single_token","tokenizer","stylometry","hard_probes"].map((name,i)=>{
+      const score=example.layers[i];
+      return {name,available:score!=null,score:(score||0)/100,status:score==null?"skipped":score<50?"fail":score<80?"warn":"pass",
+        summary_zh:"预设模拟分数，仅展示报告格式。",summary_en:"Simulated score for the report walkthrough."};
+    }),
+  };
+  if (identify) {
+    const limited=$("iPair").checked;
+    const pool=available().filter(m=>!limited || (m.vendor===provider.vendor && m.since===1));
+    report.closest_models=[...pool].sort((a,b)=>Number(b.id===item.model)-Number(a.id===item.model)).slice(0,3)
+      .map((m,i)=>({model_id:m.id,composite_similarity:[.91,.83,.78][i]}));
+    report.composite_similarity=.91;
+    report.identification={level:"unknown",compared_models:pool.length};
+  }
+  return report;
+}
+function clearPanel(id) {
+  activeReports.delete(id);
+  $(id).replaceChildren();
+  $(id).classList.add("hidden");
+}
+function clearResults() {
+  if (busy) return;
+  clearPanel("reportContainer");
+  lastBatch=[];
+  $("comparison").hidden=true;
+}
+function updateHistory() {
+  renderHistoryTable();
+  const en=state.lang==="en";
+  if (en) {
+    const titles=["Time","Claim","Endpoint","Mode","Result","Family","Similarity","Duration","Actions"];
+    $("historyTableWrap").querySelectorAll("th").forEach((n,i)=>n.textContent=titles[i]);
+    $("historyTableWrap").querySelectorAll("[data-view-hist]").forEach(b=>b.textContent="View");
+    $("historyTableWrap").querySelectorAll("[data-del-hist]").forEach(b=>b.textContent="Delete");
+  }
+}
+function compare() {
+  if (!lastBatch.length) return;
+  const headings=t(["模型 / 地址","核验结果","相似度","耗时","探针调用","报告"],
+    ["Model / endpoint","Verdict","Similarity","Duration","Probes","Report"]);
+  $("batchCount").textContent=t("已结束 ","Finished ")+lastBatch.filter(x=>x.done===100).length+" / "+lastBatch.length;
+  $("exportSummary").disabled=busy;
+  $("comparison").hidden=false;
+  const content=lastBatch.map(({report:r,done},i)=>{
+    const ready=done===100;
+    const cells=[
+      `<strong>${escapeHtml(r.claimed_model)}</strong><small>${escapeHtml(r.target_base_url)}</small>`,
+      ready?verdictBadgeShort(r.verdict)+`<small>${reason(r)}</small>`:
+        done?`<progress value="${done}" max="100"></progress> ${done}%`:t("等待执行","Queued"),
+      ready?similarityLabel(r):"—",ready?r.duration_s+"s":"—",r.probe_stats.total_calls,
+      ready?`<button type="button" class="quiet-btn" data-detail="${i}">${t("查看详情","View")}</button>`:"—"
+    ];
+    return `<tr>${cells.map((v,k)=>`<td ${k?'data-title="'+headings[k]+'"':""}>${v}</td>`).join("")}</tr>`;
+  });
+  $("compareTable").innerHTML=`<table><thead><tr>${headings.map(v=>`<th>${v}</th>`).join("")}</tr></thead><tbody>${content.join("")}</tbody></table>`;
+}
+function simulate(reports,identify=false) {
+  if (busy || !reports.length) return;
+  clearResults();
+  const single=reports.length===1;
+  const prefix=identify?"identify":"verify";
+  const id=identify?"identifyReportContainer":"reportContainer";
+  clearPanel(id);
+  busy=true;
+  $("verificationSetup").disabled=true;
+  $("identifySubmitBtn").disabled=true;
+  estimate();
+  const jobs=reports.map(report=>({report,done:0}));
+  if (single) {
+    $(prefix+"Progress").classList.remove("hidden");
+    $(prefix+"ProgressText").textContent=t("正在模拟，无真实请求","Simulation only. No provider calls.");
+    $(prefix+"ScannerSub").textContent=reports[0].claimed_model+" · "+t("模拟演示","Simulation");
+    setGaugeProgress(prefix,0,0,reports[0].probe_stats.total_calls,"preflight");
+  } else {
+    lastBatch=jobs;
+    compare();
+    $("comparison").scrollIntoView({block:"start"});
+  }
+  const start=performance.now();
+  const tick=setInterval(()=>{
+    for(const job of jobs.filter(j=>j.done<100).slice(0,Number(value("parallel"))||1)) {
+      job.done=Math.min(job.done+20,100);
+    }
+    if(single) {
+      const ratio=jobs[0].done/100, total=reports[0].probe_stats.total_calls;
+      setGaugeProgress(prefix,ratio,Math.round(total*ratio),total,STAGE_ORDER[Math.min(4,Math.floor(ratio*5))]);
+      $(prefix+"Elapsed").textContent=formatElapsed(performance.now()-start);
+    } else compare();
+    if (jobs.some(j=>j.done<100)) return;
+    clearInterval(tick);
+    busy=false;
+    $("verificationSetup").disabled=false;
+    $("identifySubmitBtn").disabled=false;
+    syncForm();
+    state.history=[...reports,...state.history].slice(0,60);
+    updateHistory();
+    if (single) {
+      $(prefix+"Progress").classList.add("hidden");
+      renderReport(reports[0],id,null,$(id).closest(".tab-panel").classList.contains("active"));
+    } else compare();
+  },140);
+}
+function updateLibrary() {
+  const all=available();
+  state.profiles=all.map(m=>({
+    model_id:m.id, profile_id:m.id, provider:providerOf(m.id), family:["openai","anthropic","google"][m.protocol],
+    depth:"standard",distributed:true,pair_reference:m.since===1,
+    health:{tasks:{limited:library===1 && m.id.includes("opus")}},
+  }));
+  for (const m of personal.values()) state.profiles.push({...m,distributed:false,source:"user"});
+  $("libraryPanel").hidden=false;
+  $("libraryTitle").textContent=t("官方直连参考库","Direct reference library")+" · v"+library;
+  $("libraryNote").textContent=t(`${all.length} 个公开型号 · 模拟预览 · 版本切换仅影响本页`,
+    `${all.length} public models · Simulated version switching for this page only`);
+  const back=document.querySelector("[data-library=rollback]");
+  back.hidden=library===1;
+  back.textContent=t("回退至 v","Roll back to v")+(library-1);
+  const latest=document.querySelector("[data-library=update]");
+  latest.textContent=library===3?t("检查更新","Check for updates"):t("恢复本机最新版","Use latest local release");
+  $("libraryAuto").textContent=updating?t("暂停自动更新","Pause updates"):t("恢复自动更新","Resume updates");
+  const headings=t(["模型 ID","家族","深度","探针数","基准覆盖","来源","操作"],["Model ID","Family","Depth","Prompts","Coverage","Source","Action"]);
+  const entries=state.profiles.map(p=>{
+    const m=lookup(p.model_id);
+    const cells=[`<code>${m.id}</code>`,m.vendor,p.depth,p.depth==="quick"?6:p.depth==="deep"?24:18,
+      p.health?.tasks.limited?t("仅筛查","Screen only"):t("模拟","Demo"),
+      p.distributed?t("公开目录","Catalog"):t("个人模拟","Sample"),
+      `<button class="btn btn-secondary btn-sm" data-inspect="${m.index}">${t("模拟核验","Try model")}</button>`+
+      (p.distributed?"":` <button class="btn btn-danger btn-sm" data-remove-example="${m.index}">${t("删除","Delete")}</button>`)];
+    return `<tr>${cells.map(c=>`<td>${c}</td>`).join("")}</tr>`;
+  });
+  $("profilesTableWrap").innerHTML=`<table><thead><tr>${headings.map(s=>`<th>${s}</th>`).join("")}</tr></thead><tbody>${entries.join("")}</tbody></table>`;
+  for (const id of ["vModel","sharedModelId","iModel"]) replaceOptions($(id),modelOptions());
+  replaceOptions($("vOffModel"),modelOptions(true));
+  replaceOptions($("eModel"),modelOptions(false,byProvider(value("ePreset"))));
+  rowsOf("models").forEach(row=>{
+    replaceOptions(field(row,"model"),modelOptions());
+    replaceOptions(field(row,"ref"),modelOptions(true));
+  });
+  syncPairHint();
+  renderContrastProfiles();
+}
+function changeLibrary(next) {
+  if (busy) return;
+  if (library!==next) {
+    library=next;
+    reset();
+    updateLibrary();
+    modelChanged($("vModel"));
+    $("iProvider").value=native(value("iModel"));
+    clearPlanResult();
+    plan.items.forEach(item=>{
+      if (!byProvider(item.provider).some(x=>x.id===item.model)) item.model=byProvider(item.provider)[0].id;
+    });
+    renderPlanRows();
+    syncForm();
+  }
+  $("libraryMessage").textContent=t("模拟操作已完成","Simulation complete");
+}
+function enroll(id,depth) {
+  const m=lookup(id);
+  if(!m) return;
+  personal.set(m.index,{model_id:id,profile_id:"sample-"+m.index,provider:providerOf(id),family:["openai","anthropic","google"][m.protocol],depth});
+  updateLibrary();
+  syncForm();
+}
+function previewPlan() {
+  const body=planPayload();
+  clearPlanResult();
+  const box=$("planResult");
+  let requests=0, probes=0, unknown=0, total=0, prefix=0;
+  const seen=new Set();
+  const rows=[];
+  for(const item of body.models) {
+    const m=lookup(item.model);
+    if (!m || providerOf(item.model)!==item.provider || seen.has(item.model) ||
+      (item.input_per_million===null)!==(item.output_per_million===null)) {
+      box.hidden=false;
+      box.textContent=t("请检查型号、重复项及成对单价。","Check model selection, duplicate entries and paired rates.");
+      return;
+    }
+    seen.add(m.id);
+    const [count,input,output]=unitBudgets[m.index][item.depth];
+    const cost=item.input_per_million===null?null:(input*Number(item.input_per_million)+output*Number(item.output_per_million))/1e6;
+    if(cost===null)unknown++; else total+=cost;
+    probes+=count;requests+=count+2;
+    if((body.request_budget===null||requests<=body.request_budget) && (body.budget===null||(!unknown&&total<=Number(body.budget))))prefix++;
+    rows.push({...item,probes:count,requests:count+2,scenario_cost:cost,refresh:personal.has(m.index)});
+  }
+  const over=(body.request_budget!==null&&requests>body.request_budget)||(body.budget!==null&&total>Number(body.budget));
+  plan.result={rows,probes,requests,families:new Set(rows.map(r=>r.provider)).size,currency:body.currency,
+    scenario_cost:unknown?null:total,budget_status:body.budget===null&&body.request_budget===null?"not_set":over?"over":unknown&&body.budget!==null?"unknown":"within",covered_prefix:prefix};
+  plan.download=body;
+  renderPlanResult();
+  $("planDownload").disabled=false;
+  $("batchReview").disabled=false;
+}
+
+let batchTimer=0, completed=0;
+function stopBatch() {
+  clearInterval(batchTimer);batchTimer=0;
+  $("batchPause").disabled=true;
+  $("batchStart").disabled=!plan.result || completed>=plan.result.rows.length;
+}
+function showBatch() {
+  const rows=plan.result.rows;
+  $("batchDetails").hidden=false;
+  $("batchStatus").textContent=t("模拟采集","Simulated enrollment")+` · ${completed} / ${rows.length}`;
+  $("batchProgress").max=rows.length;
+  $("batchProgress").value=completed;
+  $("batchModels").innerHTML=`<table><tbody>${rows.map((x,i)=>`<tr><td>${escapeHtml(x.model)}</td>
+    <td>${i<completed?t("已模拟","Completed"):t("等待","Waiting")}</td></tr>`).join("")}</tbody></table>`;
+  $("batchPause").disabled=!batchTimer;
+  $("batchStart").disabled=!!batchTimer || completed>=rows.length;
+}
+function changeTab(name) {
+  document.querySelectorAll(".tab-btn").forEach(button=>{
+    const on=name===button.dataset.tab;
+    button.classList.toggle("active",on);
+    button.setAttribute("aria-pressed",String(on));
+  });
+  document.querySelectorAll(".tab-panel").forEach(p=>p.classList.toggle("active",p.id==="tab-"+name));
+  if(name==="history") updateHistory();
+  if(name==="registry") updateLibrary();
+}
+function depthOptions() {
+  const depth=document.querySelector("[name=depthPick]:checked").value;
+  $("vDepth").value=depth;
+  renderContrastProfiles();
+  for (const key of ["Focus","Split","Enrollment","Burst","Pool"]) {
+    const unavailable=depth==="quick" || (key==="Focus"&&depth!=="standard") || (key==="Pool"&&!$("vEnrollment").checked);
+    $("v"+key+"Option").classList.toggle("hidden",unavailable);
+    const input=$("v"+(key==="Split"?"SplitDelay":key));
+    input.disabled=unavailable;
+    if (unavailable) {
+      if(key==="Split") input.value="0"; else input.checked=false;
+    }
+  }
+}
+function syncIdentify() {
+  const d=value("iDepth");
+  const enabled=d==="standard"&&value("iProvider")!=="chat_completions";
+  if (!enabled) $("iPair").checked=false;
+  $("iPairOption").hidden=!enabled;
+  $("iRecheckOption").hidden=d==="quick"||$("iPair").checked;
+  if ($("iRecheckOption").hidden) $("iRecheck").checked=false;
+  syncPairHint();
+}
+function reset() {
+  if(busy)return;
+  $("verifyForm").reset();
+  for (const id of ["modelRows","endpointRows","providerKeys","scenarioRows"]) $(id).replaceChildren();
+  $("verifyError").classList.add("hidden");
+  $("verifyForm").querySelectorAll("details").forEach(el=>el.open=false);
+  $("vModel").selectedIndex=0;
+  $("sharedModelId").selectedIndex=0;
+  $("vOffModel").value="";
+  $("vOffPreset").value=providerOf(value("vModel"));
+  $("vProvider").value=native(value("vModel"));
+  stopSetting=2;
+  $("offlineLab").innerHTML=lab();
+  clearResults();
+  depthOptions();syncForm();
+}
+function language() {
+  document.documentElement.lang=t("zh-CN","en");
+  document.querySelectorAll("[data-i18n]").forEach(el=>{
+    const text=I18N[state.lang][el.dataset.i18n];
+    if(text)el.textContent=text;
+  });
+  $("serviceHealth").textContent=t("模拟预览","Demo")+" · "+version;
+  $("langToggle").textContent=t("EN","中文");
+  $("providerCards").innerHTML=state.presets.map(p=>`<div class="provider-card">
+    <div class="provider-card-head"><strong>${escapeHtml(t(p.label_zh,p.label_en))}</strong>
+      <span class="status-chip chip-skipped">${t("模拟预览","Demo")}</span></div>
+    <div class="card-hint">${byProvider(p.id).slice(0,2).map(x=>x.id).join(", ")}</div>
+    <div class="provider-key-row">
+      <input id="key-input-${p.id}" aria-label="${p.id} API Key" type="password" disabled readonly data-demo-key data-1p-ignore data-lpignore="true" autocomplete="off">
+      <button type="button" class="btn btn-secondary btn-sm" disabled>${t("保存","Save")}</button>
+    </div></div>`).join("");
+  for(const id of ["vOffPreset","ePreset"]) replaceOptions($(id),presetsHTML());
+  for(const id of ["vProvider","iProvider"]) {
+    $(id).querySelector('[value="anthropic"]').textContent=t("Claude 原生","Claude Messages");
+    $(id).querySelector('[value="gemini"]').textContent=t("Gemini 原生","Gemini native");
+  }
+  for(const id of ["eDepth","iDepth"]) {
+    [...$(id).options].forEach((o,i)=>o.textContent=depths()[i]+" · "+levels[i]+t(" 次探针"," probes"));
+  }
+  $("fetchModelsBtn").textContent=t("查看官方型号目录","View model catalog");
+  $("enrollSubmitBtn").textContent=t("模拟采集指纹","Simulate enrollment");
+  $("identifySubmitBtn").textContent=t("模拟比较候选模型","Simulate attribution");
+  $("refreshProfilesBtn").textContent=t("刷新列表","Refresh");
+  $("refreshHistoryBtn").textContent=t("刷新","Refresh");
+  $("clearHistoryBtn").textContent=t("清空历史","Clear history");
+  $("iBaseUrl").closest(".field").querySelector("label").textContent=I18N[state.lang].url;
+  document.querySelector('label[for="iModel"]').textContent=t("模型参数名","Model ID");
+  document.querySelector('label[for="iDepth"]').textContent=t("扫描深度","Depth");
+  const filters=t(["全部","未见明显差异","建议复测","疑似换模","证据不足"],["All","Consistent","Retest","Possible substitution","Inconclusive"]);
+  document.querySelectorAll("[data-hfilter]").forEach((b,i)=>b.textContent=filters[i]);
+  document.querySelector(".toggle-demo-chk span").textContent=t("隐藏模拟演示","Hide demos");
+  document.querySelector(".history-chart-head span").textContent=t("模拟相似度趋势","Simulated similarity trend");
+  document.querySelector(".chart-legend").hidden=state.lang==="en";
+  $("offlineLab").innerHTML=lab();
+  syncOfficialModes();updateLibrary();depthOptions();syncForm();syncIdentify();
+  renderPlanRows();renderPlanResult();
+  if (!$("batchDetails").hidden && plan.result) showBatch();
+  updateHistory();compare();
+  for (const [id,r] of activeReports)renderReport(r,id,null,false);
+}
+function init() {
+  for(const id of ["vModel","sharedModelId","vOffModel","eModel","iModel"])modelControl(id,id==="vOffModel");
+  for(const id of ["vBaseUrl","iBaseUrl"])address($(id),bases[0]);
+  $("vProvider").value="responses";
+  $("iProvider").value="responses";
+  $("vOffPreset").innerHTML=$("ePreset").innerHTML=presetsHTML();
+  state.nativeUsage={anthropic:false,gemini:false};
+  artwork();
+  setupEnrollmentPlan();
+  language();
+  for(const form of document.forms)form.setAttribute("autocomplete","off");
+  document.querySelectorAll("[data-tab]").forEach(btn=>btn.onclick=()=>changeTab(btn.dataset.tab));
+  $("langToggle").onclick=()=>{state.lang=t("en","zh");language();};
+  document.querySelectorAll("[data-open]").forEach(btn=>btn.onclick=()=>$(btn.dataset.open).showModal());
+  for(const dialog of document.querySelectorAll("dialog")){
+    dialog.querySelector("[data-close]").onclick=()=>dialog.close();
+    dialog.addEventListener("click",e=>{if(e.target===dialog && !dialog.matches(":hover"))dialog.close();});
+  }
+  document.addEventListener("input",e=>{
+    const input=e.target;
+    if(!input.matches(".base-input"))return;
+    if(input.id==="iBaseUrl")validateAddress(input);
+    else {clearResults();validateTargets();}
+  });
+  document.addEventListener("change",e=>{
+    const el=e.target;
+    if (el.matches(".base-presets"))selectPreset(el);
+    if (el.matches(".base-input"))el.value=normalizeBase(el.value)||el.value;
+    if (el.closest("#identifyForm")) {
+      if (el.id==="iModel")$("iProvider").value=native(el.value);
+      validateAddress($("iBaseUrl"));syncIdentify();return;
+    }
+    if (el.id==="ePreset") {
+      replaceOptions($("eModel"),modelOptions(false,byProvider(el.value)));
+      syncOfficialModes();return;
+    }
+    if (!el.closest("#verifyForm") || busy)return;
+    if(el.id==="stopSetting") {
+      stopSetting=Number(el.value);
+      $("offlineLab").innerHTML=lab();$("stopSetting").focus({preventScroll:true});return;
+    }
+    if (el.name==="layout") {
+      const m=layout()==="endpoints"?value("sharedModelId"):value("vModel");
+      $("vOffPreset").value=providerOf(m);$("vOffModel").value="";
+    }
+    modelChanged(el);
+    if(el.name==="depthPick" || el.id==="vEnrollment")depthOptions();
+    clearResults();
+    syncForm();
+  });
+  $("resetTargets").onclick=reset;
+  $("addTarget").onclick=()=>{
+    const row=add(layout());
+    clearResults();syncForm();
+    row?.querySelector("input:not(:disabled),select")?.focus();
+  };
+  $("verifyForm").addEventListener("click",e=>{
+    const remove=e.target.closest("[data-remove]");
+    if(remove && rowsOf(layout()).length>2) {
+      remove.closest(".target-row").remove();
+      clearResults();syncForm();
     }
   });
-  document.addEventListener("change", (e) => {
-    const el = e.target;
-    if (el.matches(".base-input")) {
-      editBase(el, true);
-      return;
+  $("verifyForm").onsubmit=e=>{
+    e.preventDefault();
+    if (!validateTargets() || busy) return;
+    simulate(targetRows().map(row=>sample(row,Number(document.querySelector(`[data-scenario="${row.id}"]`).value))));
+  };
+  $("compareTable").onclick=e=>{
+    const btn=e.target.closest("[data-detail]");
+    if(btn)renderReport(lastBatch[Number(btn.dataset.detail)].report,"reportContainer",null);
+  };
+  $("exportSummary").onclick=()=>saveFile("summary",{
+    simulation:true,version,real_requests:0,
+    samples:lastBatch.map(({report:r})=>({
+      simulation:true,model:r.claimed_model,endpoint:r.target_base_url,protocol:r.protocol,simulated_request_url:r.simulated_request_url,
+      verdict:r.verdict,reason:reason(r),guidance:describeSample(r),
+      sample_library:r.reference_info.library_version?"V"+r.reference_info.library_version:null,
+      example_similarity_percent:signals[r.signal].sim,estimated_probes:r.probe_stats.total_calls,
+    }))});
+  $("demoDialog").addEventListener("click",e=>{
+    const btn=e.target.closest("[data-demo],#demoCompare");
+    if(!btn)return;
+    $("demoDialog").close();
+    const scenarios={gpt_as_deepseek:2,claude_as_kimi:3,partial_spoof_25pct:1,genuine_gpt:0};
+    const row=targetRows()[0];
+    if(!row.base) {row.base=bases[0];row.url=route(row.base,row.protocol,row.model);}
+    simulate((btn.id==="demoCompare"?[0,1,2,3]:[scenarios[btn.dataset.demo]]).map(n=>sample(row,n)));
+  });
+  $("libraryPanel").onclick=e=>{
+    const btn=e.target.closest("button");
+    if(!btn || busy)return;
+    if(btn.id==="libraryAuto")updating=!updating;
+    changeLibrary(btn.dataset.library==="rollback"?Math.max(1,library-1):btn.id==="libraryAuto"?library:3);
+    updateLibrary();
+  };
+  $("profilesTableWrap").onclick=e=>{
+    const btn=e.target.closest("button");
+    if(!btn || busy)return;
+    if(btn.hasAttribute("data-remove-example")) {
+      personal.delete(Number(btn.dataset.removeExample));updateLibrary();syncForm();return;
     }
-    if (el.matches(".base-presets")) {
-      if (timer || !bases.includes(el.value)) return;
-      const input = $(el.dataset.for);
-      const other = [...document.querySelectorAll(".base-input")].find(
-        field => field !== input && normalizeBase(field.value) === el.value
-      );
-      if (other && normalizeBase(input.value)) {
-        other.value = normalizeBase(input.value);
-        addressState(other).base = other.value;
-      }
-      input.value = el.value;
-      el.value = "";
-      editBase(input, true);
-      input.focus({preventScroll:true});
-      return;
-    }
-    if (el.id === "sample") {
-      chosen = Number(el.value);
-      render();
-      return;
-    }
-    if (tab !== "verify" || timer) return;
-    const index = Number(el.value);
-    if (el.id === "stopSetting") {
-      stopSetting = index;
-      el.closest(".offline-lab").outerHTML=lab();
-      $("stopSetting").focus({preventScroll:true});
-      return;
-    }
-    if (el.name) state[el.name] = index;
-    else if (el.id === "parallel") state.parallel = index + 1;
-    else if (el.id === "model") {
-      state.model = index;
-      current().forEach(r => r.protocol = models[index].protocol);
-    }
+    const m=models[Number(btn.dataset.inspect)];
+    if(m.since>library)changeLibrary(3);
+    changeTab("verify");
+    document.querySelector('[name="layout"][value="single"]').checked=true;
+    document.querySelector('[name="vMode"][value="registry"]').checked=true;
+    $("vModel").value=m.id;modelChanged($("vModel"));clearResults();syncForm();
+    $("vModel").focus();
+  };
+  $("refreshProfilesBtn").onclick=updateLibrary;
+  $("identifyForm").onsubmit=e=>{
+    e.preventDefault();
+    if(!validateAddress($("iBaseUrl")))return;
+    const base=normalizeBase(value("iBaseUrl")),model=value("iModel"),protocol=value("iProvider");
+    simulate([sample({model,base,protocol,url:route(base,protocol,model)},0,true)],true);
+  };
+  $("fetchModelsBtn").onclick=()=>{
+    $("eModel").focus();
+    $("enrollResult").classList.remove("hidden");
+    $("enrollResult").textContent=byProvider(value("ePreset")).map(m=>m.id).join(" · ");
+  };
+  $("enrollForm").onsubmit=e=>{
+    e.preventDefault();
+    const id=value("eModel");
+    enroll(id,value("eDepth"));
+    $("enrollResult").classList.remove("hidden");
+    $("enrollResult").textContent=t("已添加模拟指纹，刷新后清空。","Sample added until reload. ")+id;
+  };
+  $("batchReview").onclick=()=>{ if(!plan.result || batchTimer)return; showBatch(); };
+  $("batchPause").onclick=stopBatch;
+  $("batchStart").onclick=()=>{
+    if(!plan.result || batchTimer)return;
+    batchTimer=setInterval(()=>{
+      const item=plan.result.rows[completed++];
+      enroll(item.model,item.depth);
+      if(completed===plan.result.rows.length)stopBatch();
+      showBatch();
+    },650);
+    showBatch();
+  };
+  $("historyTableWrap").onclick=e=>{
+    const btn=e.target.closest("button");
+    if (!btn)return;
+    const id=btn.dataset.viewHist||btn.dataset.delHist||btn.dataset.historyExport;
+    const report=state.history.find(r=>r.report_id===id);
+    if (!report)return;
+    if(btn.hasAttribute("data-history-export"))exportReport(report,"md");
+    else if(btn.hasAttribute("data-view-hist"))renderReport(report,"historyDetailContainer",null);
     else {
-      const [field, n] = el.id.split("-"),
-        item = current()[Number(n)];
-      if (field === "target") {
-        const previous = current().find((row) => row.target === index);
-        if (previous) {
-          previous.target=item.target;
-          if (state.layout!==2) previous.protocol = models[previous.target].protocol;
-        }
-        item.target = index;
-        if(state.layout!==2) item.protocol = models[index].protocol;
-      } else if (field === "scenario") item.signal = index;
-      else if (field === "protocol") item.protocol = index;
+      state.history=state.history.filter(r=>r!==report);
+      clearPanel("historyDetailContainer");updateHistory();
     }
-    results = [];
-    const id = el.id,
-      name = el.name;
-    render();
-    if (id) $(id)?.focus({ preventScroll: true });
-    else if (name) document.querySelector(`input[name="${name}"]:checked`)?.focus({ preventScroll: true });
+  };
+  $("clearHistoryBtn").onclick=()=>{state.history=[];clearPanel("historyDetailContainer");updateHistory();};
+  $("refreshHistoryBtn").onclick=updateHistory;
+  $("hideDemoHistory").onchange=e=>{state.hideDemoHistory=e.target.checked;updateHistory();};
+  document.querySelectorAll("[data-hfilter]").forEach(btn=>btn.onclick=()=>{
+    document.querySelectorAll("[data-hfilter]").forEach(b=>b.classList.toggle("active",b===btn));
+    state.historyFilter=btn.dataset.hfilter;updateHistory();
   });
-  document.addEventListener("click", (e) => {
-    const b = e.target.closest("button");
-    if (!b) return;
-    const act = b.dataset.act || "";
-    if (b.id === "langToggle") {
-      english = !english;
-      render();
-      return;
-    }
-    if (b.hasAttribute("data-close")) {
-      $("details").close();
-      return;
-    }
-    if (b.dataset.tab) {
-      tab = b.dataset.tab;
-      render();
-      return;
-    }
-    if (act === "guide") {
-      guide();
-      return;
-    }
-    if (act === "run") {
-      run();
-      return;
-    }
-    if (act === "export") {
-      download();
-      return;
-    }
-    const [method, param] = act.split("-");
-    if (method === "archive" || method === "report") {
-      report((method === "archive" ? history : results)[Number(param)]);
-      return;
-    }
-    if (act === "rollback" || act === "restore") {
-      if (timer) return;
-      library=act==="restore"?3:Math.max(1,library-1);
-      state=initial();
-      chosen = state.model;
-      results=[];
-    } else if (act === "clear") history = [];
-    else if (act === "verify" || act === "registry") tab = act;
-    else if (act === "enrollTab") {
-      const empty = available().find(m => !records.has(m.index));
-      if (empty) chosen = empty.index;
-      tab = "enroll";
-    } else if (act === "enroll") {
-      records.add(chosen);
-      tab = "registry";
-    } else if (timer) tab = "verify";
-    else {
-      if (act === "reset") state = initial();
-      else if (method === "inspect") {
-        tab = "verify";
-        state.layout = 0;
-        state.reference = 1;
-        if (models[Number(param)].since > library) library = 3;
-        state.sets[0][0].target = Number(param);
-        state.sets[0][0].protocol = models[Number(param)].protocol;
-        state.sets[0][0].signal = 0;
-      } else if (act === "alternate") state.layout = state.layout === 2 ? 1 : 2;
-      else if (act === "add" && state.layout === 2 && current().length < 20) {
-        current().push({base: "", protocol: models[state.model].protocol, signal: 0});
-      } else if (act === "add" && state.layout === 1) {
-        const next = available().find(m => !current().some(x => x.target === m.index));
-        if (next) current().push({target: next.index, protocol: next.protocol, signal: 0});
-      } else if (method === "delete" && current().length > 2) current().splice(Number(param), 1);
-      results = [];
-    }
-    render();
-    if (act === "add" && state.layout === 2) $("target-" + (current().length - 1))?.focus();
-  });
-  render();
+}
+init();
 })();
