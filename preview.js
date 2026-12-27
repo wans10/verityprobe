@@ -4,25 +4,43 @@
   const $ = (id) => document.getElementById(id);
   const icon = (name) => `<svg class="ico" aria-hidden="true"><use href="#ic-${name}"></use></svg>`;
   // Public catalog labels only. The synthetic examples never load a profile or a real score.
-  const models = [
-    "gpt-6-luna",
-    "claude-haiku-5-5",
-    "gemini-4-hydrogen",
-    "gpt-6.3-astra",
-    "claude-opus-5-6",
-    "gemini-4-carbon",
-    "gpt-6.2-sol",
-    "claude-fable-5-2",
-    "gemini-4-neon",
-    "gpt-6.1-terra",
-    "claude-sonnet-5-6",
-    "gemini-helium",
+  // Keep presentation order separate from protocol and signed library membership.
+  // Within each provider, the product tiers follow the project's curated P0 list.
+  const catalog = [
+    { vendor: "OpenAI", protocol: 0, models: [
+      { id: "gpt-6.3-astra", since: 1 },
+      { id: "gpt-6.2-sol", since: 3 },
+      { id: "gpt-6.1-terra", since: 3 },
+      { id: "gpt-6-luna", since: 1 },
+    ] },
+    { vendor: "Anthropic", protocol: 1, models: [
+      { id: "claude-fable-5-2", since: 3 },
+      { id: "claude-opus-5-6", since: 1 },
+      { id: "claude-sonnet-5-6", since: 3 },
+      { id: "claude-haiku-5-5", since: 1 },
+    ] },
+    { vendor: "Google", protocol: 2, models: [
+      { id: "gemini-4-carbon", since: 1 },
+      { id: "gemini-4-neon", since: 3 },
+      { id: "gemini-helium", since: 3 },
+      { id: "gemini-4-hydrogen", since: 1 },
+    ] },
   ];
-  const providers = ["OpenAI","Anthropic","Google"];
+  const models = catalog.flatMap(({vendor, protocol, models: entries}) =>
+    entries.map(entry => ({...entry, vendor, protocol}))
+  ).map((entry, index) => ({...entry, index}));
   const version = "0.3.0";
   let library = 3;
-  const size = () => library === 3 ? 12 : 6;
-  const available = () => models.slice(0, size());
+  const available = () => models.filter(m => m.since <= library);
+  const size = () => available().length;
+  const leaders = () => catalog.map(group => available().find(m => m.vendor === group.vendor));
+  const byVendor = (entries, draw) => {
+    const selected = new Set(entries.map(m => m.index));
+    return catalog.map(({ vendor }) => {
+      const group = models.filter(m => m.vendor === vendor && selected.has(m.index));
+      return group.length ? draw(vendor, group) : "";
+    }).join("");
+  };
   const activeVersion = () => `V${library}`;
   let stopSetting = 2;
   const stopCounts = [32, 18, 4];
@@ -31,8 +49,38 @@
     tr("一组首题截断", "One panel truncated at the start"),
     tr("两组首题均截断", "Both panels truncated at the start"),
   ];
-  const bases = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"].map((id) => `${id}.example/v1`);
+  const bases = ["https://api.llmhub.com.cn", "https://api.omninodetech.com"];
   const protocols = ["Responses", "Messages", "generateContent", "Chat Completions"];
+  // Parse only in memory. Never attach an entered address to a navigable element.
+  const escapeText = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  function normalizeBase(input) {
+    const text = input.trim();
+    if (!text || /[\s\\?#@<>"`%]/.test(text) || /^(?:sk-|AIza|ghp_|github_pat_)/i.test(text)) return "";
+    const explicit = /^https?:\/\//i.test(text);
+    if ((!explicit && text.includes("://")) || /^https?:\/\/\//i.test(text)) return "";
+    try {
+      const url = new URL(explicit ? text : "https://" + text);
+      if (!url.hostname || url.username || url.password || url.port === "0") return "";
+      if (!explicit && !/[.:]/.test(url.hostname) && url.hostname !== "localhost") return "";
+      const prefix = url.pathname.replace(/\/+$/, "")
+        .replace(/\/(?:chat\/completions|responses|messages|models\/[^/]+:generateContent)$/i, "")
+        .replace(/(?:\/v1(?:beta)?)+$/i, "");
+      if (/(?:^|\/)(?:keys?|api[_-]?keys?|token|secret|bearer|password|auth)(?:\/|$)|\/(?:sk-|AIza|ghp_|github_pat_)/i.test(prefix)) return "";
+      return url.origin + prefix;
+    } catch {
+      return "";
+    }
+  }
+  const rootFor = item => normalizeBase(state.layout === 2 ? item.base : state.base);
+  function requestURL(item) {
+    const multi = state.layout === 2;
+    const base = rootFor(item);
+    if (!base) return "—";
+    const model = models[multi ? state.model : item.target].id;
+    const path = ["/v1/responses", "/v1/messages",
+      `/v1beta/models/${model}:generateContent`, "/v1/chat/completions"][item.protocol];
+    return base + path;
+  }
   const levels = [71, 203, 504];
   const signals = [
     { color: "pass", sim: 96.8, seconds: 18.7, layers: [98, 100, 91, 94] },
@@ -60,22 +108,29 @@
     tr("证据不足", "Inconclusive"),
   ];
   const depths = () => [tr("快速", "Quick"), tr("标准", "Standard"), tr("深度", "Deep")];
-  const targets = (n) => Array.from({ length: n }, (_, i) => ({ target: i, protocol: i % 3, signal: i % 4 }));
-  const initial = () => ({
-    layout: 1,
-    base: 0,
-    model: 0,
-    reference: 1,
-    depth: 1,
-    parallel: 2,
-    sets: [targets(1), targets(3), targets(3).map(x=>({...x,protocol:0}))],
-  });
+  const initial = () => {
+    const defaults = leaders();
+    const rows = defaults.map(m => ({target: m.index, protocol: m.protocol, signal: 0}));
+    return {
+      layout: 1,
+      base: bases[0],
+      model: defaults[0].index,
+      reference: 1,
+      depth: 1,
+      parallel: 2,
+      sets: [
+        [{...rows[0]}],
+        rows,
+        bases.map(base => ({base, protocol: defaults[0].protocol, signal: 0})),
+      ],
+    };
+  };
   let state = initial(),
     tab = "verify",
     results = [],
     history = [],
     timer = 0,
-    chosen = 0;
+    chosen = state.model;
   const records = new Set();
   const current = () => state.sets[state.layout];
   const qty = () => levels[state.depth] * (state.reference === 0 ? 2 : 1);
@@ -84,6 +139,12 @@
     list.map((v, i) => `<option value="${i}" ${index === i ? "selected" : ""}>${v}</option>`).join("");
   const pick = (id, label, values, index) => `<div class="field"><label for="${id}">${label}</label>
     <select id="${id}">${opt(values, index)}</select></div>`;
+  const modelPick = (id, label, index) => `<div class="field"><label for="${id}">${label}</label>
+    <select id="${id}">${byVendor(available(), (vendor, entries) =>
+      `<optgroup label="${vendor}">${entries.map(m =>
+        `<option value="${m.index}" ${m.index === index ? "selected" : ""}>${m.id}</option>`
+      ).join("")}</optgroup>`
+    )}</select></div>`;
   const tool = (action, ico, text, cls = "quiet-btn") =>
     `<button class="${cls}" data-act="${action}" type="button">${icon(ico)}${text}</button>`;
   const head = (
@@ -92,20 +153,80 @@
   ) => `<div class="page-head"><div><h1 class="page-title">${title}</h1><p class="notice">${desc}</p></div>
     ${tool("guide", "book", tr("预览说明", "Guide"), "btn btn-secondary")}</div>`;
   const info = (text) => `<div class="center-note tip">${icon("shield")}<span>${text}</span></div>`;
-  const baseLabel = () => tr("示例 API 地址", "Example endpoint");
+  const baseLabel = () => tr("API 根地址", "API base URL");
+  function addressField(id) {
+    return `<div class="field address-field"><label for="${id}">${baseLabel()}</label>
+      <div class="base-control">
+        <input id="${id}" class="base-input" type="url" aria-describedby="${id}-error"
+          inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false"
+          placeholder="${tr("输入或粘贴 API 地址", "Enter or paste a URL")}" maxlength="1024" required>
+        <select class="base-presets" aria-label="${tr("选择预设地址", "Choose preset URL")}" data-for="${id}">
+          <option value="" disabled selected>${tr("预设", "Presets")}</option>
+          ${bases.map(base => `<option value="${base}">${base}</option>`).join("")}
+        </select>
+      </div><small role="status" id="${id}-error" class="base-error" hidden></small></div>`;
+  }
+
+  function addressState(input) {
+    return input.id === "base" ? state : current()[Number(input.id.split("-")[1])];
+  }
+
+  function refreshAddresses() {
+    const inputs = [...document.querySelectorAll(".base-input")];
+    const normalized = inputs.map(input => normalizeBase(input.value));
+    let valid = true;
+    inputs.forEach((input, i) => {
+      const empty = !input.value.trim();
+      const value = normalized[i];
+      const duplicate = value && normalized.indexOf(value) !== i;
+      const problem = empty ? tr("请填写 API 根地址。", "Enter a base URL.")
+        : !value ? tr("请输入有效的 HTTP(S) 地址，不要包含密钥、账号、查询参数或片段。",
+                      "Use an HTTP(S) URL without credentials, query parameters or fragments.")
+        : duplicate ? tr("这个地址已添加，请使用另一个地址。", "Choose a different address for this row.") : "";
+      input.setAttribute("aria-invalid", String(Boolean(problem)));
+      input.setCustomValidity(problem);
+      const error = $(input.id + "-error");
+      error.textContent = problem;
+      error.hidden = !problem;
+      if (problem) valid = false;
+    });
+    document.querySelectorAll("#rows .route-line code").forEach((node,i) => {
+      node.textContent = requestURL(current()[i]);
+    });
+    $("verifySubmitBtn").disabled = !valid || Boolean(timer);
+    return valid;
+  }
+
+  function editBase(input, commit) {
+    if (tab !== "verify" || timer) return;
+    const owner = addressState(input);
+    const clean = normalizeBase(input.value);
+    if (commit && clean) input.value = clean;
+    if (owner.base !== input.value) {
+      owner.base = input.value;
+      results = [];
+      $("results").replaceChildren();
+    }
+    refreshAddresses();
+  }
+
   const modelLabel = () => tr("模型 ID", "Model ID");
 
   function targetRow(item, i) {
     const byApi = state.layout === 2,
       single = state.layout === 0;
     const label = byApi ? "API" : tr("模型", "Model");
-    const fields = `<div class="field-grid preview-row">
-      ${pick("target-" + i, byApi ? baseLabel() : modelLabel(), byApi ? bases : available(), item.target)}
+    const fields = `<div class="field-grid preview-row${byApi ? " show-api" : ""}">
+      ${byApi ? addressField("target-" + i)
+        : modelPick("target-" + i, modelLabel(), item.target)}
       ${pick("protocol-" + i, tr("接口协议", "Protocol"), protocols, item.protocol)}
       ${pick("scenario-" + i, tr("预设模拟结果", "Simulated outcome"), outcomes(), item.signal)}</div>`;
     return `<div class="target-row"><div class="target-row-title"><span data-index="${i + 1}">${label} ${i + 1}</span>
       <button type="button" class="quiet-btn" data-act="delete-${i}" aria-label="${tr("移除", "Remove")} ${i + 1}"
-        ${single || current().length <= 2 ? "disabled" : ""}>${icon("trash")}</button></div>${fields}</div>`;
+        ${single || current().length <= 2 ? "disabled" : ""}>${icon("trash")}</button></div>${fields}
+        <div class="route-line" aria-label="${tr("模拟请求地址", "Simulated request URL")}">
+          <span>POST</span><code>${escapeText(requestURL(item))}</code>
+        </div></div>`;
   }
 
   function lab() {
@@ -125,19 +246,19 @@
     const count = current().length;
     const endpoint = state.layout === 2;
     const shared = endpoint
-      ? pick("model", tr("共享模型 ID", "Shared model"), available(), state.model)
-      : pick("base", baseLabel(), bases, state.base);
+      ? modelPick("model", tr("共享模型 ID", "Shared model"), state.model)
+      : addressField("base");
     const hint =
       state.layout === 1
         ? tr(
-            "每个模型可选择不同协议，所有示例共用上方地址。",
-            "Choose protocols for multiple models at one endpoint.",
+            "可粘贴自定义地址或选择预设。请勿填写密钥，路径按每行协议自动补全。",
+            "Paste a custom URL or choose a preset. Omit credentials. Each row adds its protocol path.",
           )
         : endpoint
-          ? tr("各地址使用同一个模型 ID 和对照基准。", "Compare endpoints using one model and one reference.")
+          ? tr("共用一个模型 ID。可替换或添加自定义地址，请勿添加密钥。", "Compare one model across endpoints. Edit or add URLs without credentials.")
           : tr(
-              "选择型号和模拟结果，体验完整的核验报告。",
-              "Choose a model and a sample outcome to explore a report.",
+              "可直接修改根地址，请勿添加密钥。选择型号后，下方显示完整模拟请求地址。",
+              "Edit the base URL without credentials. Select a model to preview the full request URL.",
             );
     const baseline = [
       [tr("官方实时对照", "Live comparison"), tr("演示双端核验", "Simulate two sides")],
@@ -155,8 +276,8 @@
     return `${head(
       tr("核验工作台", "Verification workspace"),
       tr(
-        "<strong>0.3.0 交互预览</strong> · 型号取自公开指纹库。地址和结果为模拟数据，不接收密钥，不调用模型。",
-        "<strong>0.3.0 interactive demo</strong> · Public model IDs with simulated endpoints and results. No keys or model calls.",
+        "<strong>0.3.0 交互预览</strong> · 地址和型号仅供演示。结果为模拟值，页面不接收密钥，也不访问所选服务。",
+        "<strong>0.3.0 interactive demo</strong> · Real endpoint names and model IDs, simulated results. No keys or connections to the selected services.",
       ),
     )}
       <fieldset class="work-grid" id="verificationSetup" ${timer ? "disabled" : ""}>
@@ -166,7 +287,7 @@
           <div class="shared">${shared}</div>
           <p class="tip mode-tip">${hint}</p>
           <div id="rows">${current().map(targetRow).join("")}</div>
-          ${state.layout && count < (endpoint ? bases.length : size()) ? tool("add", "plus", endpoint ? tr("添加 API 地址", "Add API") : tr("添加模型", "Add model"), "add-row") : ""}
+          ${state.layout && count < (endpoint ? 20 : size()) ? tool("add", "plus", endpoint ? tr("添加自定义地址", "Add custom URL") : tr("添加模型", "Add model"), "add-row") : ""}
           <div class="section-head baseline"><h2>${icon("shield")}${tr("对照基准", "Reference")}</h2></div>
           <div class="mode-switch">${baseline.map(([name, sub], i) => `<label class="radio-card"><input type="radio" name="reference" value="${i}" ${i === state.reference ? "checked" : ""}><span><strong>${name}</strong><small>${sub}</small></span></label>`).join("")}</div>
           ${info(state.reference
@@ -229,7 +350,7 @@
               ? tr("排队中", "Queued")
               : `<small>${r.pct}%</small><progress max="100" value="${r.pct}"></progress>`;
           const cells = [
-            `<strong>${r.model}</strong><small>${r.host}</small>`,
+            `<strong>${r.model}</strong><small>${escapeText(r.host)}</small>`,
             complete ? `${status}<small class="sibling-brief">${reason(r)}</small>` : status,
             complete && sample.sim != null ? sample.sim + "%" : "—",
             complete ? sample.seconds + "s" : "—",
@@ -240,7 +361,7 @@
         })
         .join(
           "",
-        )}</tbody></table></div><p class="tip">${tr("型号来自公开目录。结果、分数和耗时由预设场景生成，不能用于评价真实服务。","Real model IDs. Outcomes, scores and durations are simulated and do not measure service quality.")}</p></div>`;
+        )}</tbody></table></div><p class="tip">${tr("结果、分数和耗时均来自预设的模拟场景，不能用于评价所列服务或型号。","Real model IDs. Outcomes, scores and durations are simulated and do not measure service quality.")}</p></div>`;
   }
 
   function reason(r) {
@@ -266,9 +387,10 @@
       : ["短答分布", "分词计数", "回答风格", "高难度任务"];
     dialog(
       tr("模拟核验报告", "Simulated report"),
-      `<strong>${r.model} · ${r.host}</strong>
+      `<strong>${r.model} · ${escapeText(r.host)}</strong>
+      <div class="route-line"><span>POST</span><code>${escapeText(r.url)}</code></div>
       <p>${r.protocol} · ${depths()[r.depth]} · ${r.reference ? tr("本地指纹库", "Local registry") : tr("官方实时对照", "Live comparison")}</p>
-      <span class="status-chip chip-${sample.color}">${outcomes()[r.signal]}</span>
+      <span class="status-chip chip-${sample.color}">${simulate()} · ${outcomes()[r.signal]}</span>
       <div class="step"><strong>${tr("模拟相似度", "Example similarity")}</strong><span class="headline">${sample.sim == null ? "—" : sample.sim + "%"}</span></div>
       ${labels.map((v, i) => `<div class="step"><span>${v}</span><strong>${sample.layers[i] === null ? "—" : sample.layers[i] + "%"}</strong></div>`).join("")}
       <div class="reasoning-evidence" data-review="${r.signal===1?"single":""}">
@@ -301,8 +423,8 @@
           "The local app checks answer distributions, token counts, style and difficult tasks. A clean result cannot rule out occasional rerouting.",
         ),
         tr(
-          "公开目录提供型号名称。地址和结果均为模拟，不调用真实模型。刷新会清空记录，导出的结果会标明模拟状态。",
-          "Public model names, fictional endpoints and simulated results. No API calls. Reload to clear the session. Exports are labeled as simulations.",
+          "地址只在本页处理。可粘贴带 /v1 或 /v1beta 的地址，演示会按协议重新拼接。导出文件含地址及模拟标记，刷新后清空页面历史。",
+          "URLs stay in memory. The demo replaces a trailing /v1 or /v1beta with the selected protocol path. Exports include the URL and simulation label. Reload to clear the session.",
         ),
       ]
         .map((x) => `<li>${x}</li>`)
@@ -326,24 +448,29 @@
       return (
         intro +
         `<div class="card form-stack"><h2 class="card-title">${tr("添加模拟指纹", "Add a sample fingerprint")}</h2>
-      ${pick("sample", modelLabel(), available(), chosen)}
+      ${modelPick("sample", modelLabel(), chosen)}
       ${info(tr("添加一份个人模拟记录。内置的模拟基准独立保留，刷新即清空个人记录。", "Add a personal example. Built-in demo profiles are separate. Reload to clear personal examples."))}
       <div class="action-bar">${records.has(chosen) ? tool("registry", "db", tr("已添加，查看指纹库", "Already added · View library"), "btn btn-secondary") : tool("enroll", "plus", tr("添加到模拟指纹库", "Add to sample library"), "btn btn-primary")}</div></div>`
       );
-    const cards = ids => `<div class="mock-list">${ids.map(i => `<div class="card">
-        <div class="section-head"><h2>${icon("finger")}${models[i]}</h2><span class="detected">${simulate()}</span></div>
-        <p class="tip">${providers[i%3]} · ${protocols[i%3]}</p>
-        ${tool("inspect-"+i,"scan",tr("模拟核验","Simulate check"))}</div>`).join("")}</div>`;
+    const cards = entries => `<div class="vendor-columns">${byVendor(entries, (vendor, items) =>
+      `<section class="vendor-section">
+        <h2>${vendor} <small>${items.length}</small></h2>
+        <div class="mock-list">${items.map(m => `<div class="card">
+          <div class="section-head"><h3>${icon("finger")}${m.id}</h3><span class="detected">${simulate()}</span></div>
+          <p class="tip">${protocols[m.protocol]}</p>
+          ${tool("inspect-" + m.index, "scan", tr("模拟核验","Simulate check"))}</div>`).join("")}</div>
+      </section>`
+    )}</div>`;
     return intro+`<div class="card library-head">
       <div class="section-head"><h2>${icon("db")}${tr("公开型号目录","Public model catalog")} <span class="detected">${activeVersion()}</span></h2>
       ${tool("enrollTab","plus",tr("添加个人示例","Add personal example"))}</div>
-      <p class="tip" id="inventory">${tr(`${size()} 个真实型号 · OpenAI、Anthropic、Google。此处仅展示公开目录，版本回退为模拟操作。`,`${size()} real model IDs from OpenAI, Anthropic and Google. Catalog only. Rollback is simulated.`)}</p>
+      <p class="tip" id="inventory">${tr(`${size()} 个真实型号，按供应商分组，组内按产品定位从高到低排列。具体任务表现可能不同。版本回退仅作演示。`,`${size()} public models grouped by provider, higher tiers first. Performance varies by task. Rollback is simulated.`)}</p>
       <div class="action-bar">
         ${library>1?tool("rollback","reset",tr(`回退至 V${library-1}`, `Roll back to V${library-1}`),"btn btn-secondary"):""}
         ${library<3?tool("restore","arrow",tr("恢复 V3","Restore V3"),"btn btn-primary"):""}
       </div></div>
-      ${cards(available().map((_,i)=>i))}
-      ${records.size?`<h2 class="personal-title">${tr("个人模拟指纹","Personal examples")} · ${records.size}</h2>${cards([...records])}`:""}`;
+      ${cards(available())}
+      ${records.size?`<h2 class="personal-title">${tr("个人模拟指纹","Personal examples")} · ${records.size}</h2>${cards([...records].map(i => models[i]))}`:""}`;
   }
   function artwork() {
     const lines = Array.from({ length: 16 }, (_, i) => {
@@ -382,14 +509,19 @@
     $("workspace").innerHTML = tab === "verify" ? setup() : otherPage();
     if (tab === "verify") {
       artwork();
+      for (const input of document.querySelectorAll(".base-input")) {
+        input.value = addressState(input).base;
+      }
+      refreshAddresses();
       if (results.length) $("results").innerHTML = table(results);
     }
   }
   function run() {
-    if (timer) return;
+    if (timer || !refreshAddresses()) return;
     results = current().map((r) => ({
-      model: models[state.layout === 2 ? state.model : r.target],
-      host: bases[state.layout === 2 ? r.target : state.base],
+      model: models[state.layout === 2 ? state.model : r.target].id,
+      url: requestURL(r),
+      host: rootFor(r),
       protocol: protocols[r.protocol],
       signal: r.signal,
       depth: state.depth,
@@ -424,6 +556,7 @@
       samples: results.map((r) => ({
         model: r.model,
         endpoint: r.host,
+        simulated_request_url: r.url,
         protocol: r.protocol,
         simulation: true,
         verdict: outcomes()[r.signal],
@@ -442,8 +575,38 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  document.addEventListener("input", e => {
+    if (e.target.matches(".base-input")) editBase(e.target, false);
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Enter" && e.target.matches(".base-input") && !e.isComposing) {
+      e.preventDefault();
+      editBase(e.target, true);
+      e.target.reportValidity();
+    }
+  });
   document.addEventListener("change", (e) => {
     const el = e.target;
+    if (el.matches(".base-input")) {
+      editBase(el, true);
+      return;
+    }
+    if (el.matches(".base-presets")) {
+      if (timer || !bases.includes(el.value)) return;
+      const input = $(el.dataset.for);
+      const other = [...document.querySelectorAll(".base-input")].find(
+        field => field !== input && normalizeBase(field.value) === el.value
+      );
+      if (other && normalizeBase(input.value)) {
+        other.value = normalizeBase(input.value);
+        addressState(other).base = other.value;
+      }
+      input.value = el.value;
+      el.value = "";
+      editBase(input, true);
+      input.focus({preventScroll:true});
+      return;
+    }
     if (el.id === "sample") {
       chosen = Number(el.value);
       render();
@@ -459,9 +622,9 @@
     }
     if (el.name) state[el.name] = index;
     else if (el.id === "parallel") state.parallel = index + 1;
-    else if (el.id === "base" || el.id === "model") {
-      state[el.id] = index;
-      if(el.id==="model") current().forEach(r=>r.protocol=index%3);
+    else if (el.id === "model") {
+      state.model = index;
+      current().forEach(r => r.protocol = models[index].protocol);
     }
     else {
       const [field, n] = el.id.split("-"),
@@ -470,10 +633,10 @@
         const previous = current().find((row) => row.target === index);
         if (previous) {
           previous.target=item.target;
-          if (state.layout!==2) previous.protocol=previous.target%3;
+          if (state.layout!==2) previous.protocol = models[previous.target].protocol;
         }
         item.target = index;
-        if(state.layout!==2) item.protocol=index%3;
+        if(state.layout!==2) item.protocol = models[index].protocol;
       } else if (field === "scenario") item.signal = index;
       else if (field === "protocol") item.protocol = index;
     }
@@ -523,13 +686,13 @@
       if (timer) return;
       library=act==="restore"?3:Math.max(1,library-1);
       state=initial();
-      chosen=0;
+      chosen = state.model;
       results=[];
     } else if (act === "clear") history = [];
     else if (act === "verify" || act === "registry") tab = act;
     else if (act === "enrollTab") {
-      const empty = available().findIndex((_, i) => !records.has(i));
-      if (empty !== -1) chosen = empty;
+      const empty = available().find(m => !records.has(m.index));
+      if (empty) chosen = empty.index;
       tab = "enroll";
     } else if (act === "enroll") {
       records.add(chosen);
@@ -541,18 +704,21 @@
         tab = "verify";
         state.layout = 0;
         state.reference = 1;
-        if(Number(param)>=size()) library=3;
+        if (models[Number(param)].since > library) library = 3;
         state.sets[0][0].target = Number(param);
-        state.sets[0][0].protocol = Number(param)%3;
+        state.sets[0][0].protocol = models[Number(param)].protocol;
         state.sets[0][0].signal = 0;
       } else if (act === "alternate") state.layout = state.layout === 2 ? 1 : 2;
-      else if (act === "add") {
-        const n = (state.layout===2?bases:available()).findIndex((_, i) => !current().some((x) => x.target === i));
-        if (n !== -1) current().push({ target: n, protocol: (state.layout===2?state.model:n) % 3, signal: n % 4 });
+      else if (act === "add" && state.layout === 2 && current().length < 20) {
+        current().push({base: "", protocol: models[state.model].protocol, signal: 0});
+      } else if (act === "add" && state.layout === 1) {
+        const next = available().find(m => !current().some(x => x.target === m.index));
+        if (next) current().push({target: next.index, protocol: next.protocol, signal: 0});
       } else if (method === "delete" && current().length > 2) current().splice(Number(param), 1);
       results = [];
     }
     render();
+    if (act === "add" && state.layout === 2) $("target-" + (current().length - 1))?.focus();
   });
   render();
 })();

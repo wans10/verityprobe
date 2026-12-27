@@ -28,7 +28,7 @@ select:disabled, button:disabled, fieldset:disabled label { cursor:default; }
 .blank { padding:32px 18px; text-align:center; color:var(--text-muted); }
 .mock-list { margin:20px 0 0; display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); }
 .mock-list .card { margin-bottom:0; }
-.mock-list .section-head h2 { font-size:15px; }
+
 .mock-list .tip { margin-top:8px; }
 .detected { display:inline-block; padding:2px 8px; border-radius:8px; background:var(--green-bg); color:var(--accent); font-size:12px; font-weight:600; }
 .button-inline { justify-content:center; }
@@ -81,7 +81,7 @@ footer a, .jump a { color: var(--accent); text-underline-offset: 3px; }
 .library-head .section-head { flex-wrap: wrap; }
 .personal-title { font-size: 18px; margin: 28px 0 0; }
 .mock-list .section-head { flex-wrap: wrap; }
-.mock-list .section-head h2 { overflow-wrap: anywhere; }
+
 .mock-list .quiet-btn { margin-top: 14px; }
 .offline-lab .tip { margin: 10px 0 14px; line-height: 1.65; }
 .offline-lab .tip:last-child { margin-bottom: 0; }
@@ -110,9 +110,74 @@ footer a, .jump a { color: var(--accent); text-underline-offset: 3px; }
   .comparison .sibling-brief { max-width: 100%; }
 }
 
-@media (min-width: 1060px) {
-  .mock-list { grid-template-columns: repeat(3,minmax(0,1fr)); }
-}
 .mock-list .card { display: flex; flex-direction: column; align-items: stretch; }
 .mock-list .quiet-btn { margin-top: auto; padding-top: 12px; }
 .jump a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+.route-line {
+  display: flex; align-items: baseline; gap: 8px; min-width: 0; color: #475d70;
+  margin-top: 10px; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.route-line span { flex: none; color: #006e5d; font-weight: 700; }
+.route-line code { font: inherit; overflow-wrap: anywhere; }
+#details strong { overflow-wrap: anywhere; }
+.vendor-columns {
+  display: grid; grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 18px; margin-top: 22px;
+}
+.vendor-section h2 {
+  display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px;
+}
+.vendor-section h2 small {
+  padding: 2px 7px; font-size: 12px; border-radius: 7px; color: #43566c; background:#e6edf4;
+}
+.vendor-section .mock-list { margin-top: 12px; grid-template-columns: minmax(0,1fr); }
+.vendor-section .card { padding: 18px; }
+.vendor-section h3 {
+  display: flex; align-items: center; gap: 8px; margin: 0;
+  font-size: 15px; font-weight: 640; overflow-wrap: anywhere;
+}
+.vendor-section h3 .ico { color: var(--accent); }
+@media (min-width: 1090px) {
+  .target-row .route-line { grid-column: 2 / -1; order: 4; margin-top: 0; }
+}
+@media (max-width: 940px) {
+  .vendor-columns { grid-template-columns: minmax(0,1fr); gap: 24px; }
+  .vendor-section .mock-list { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 660px) {
+  .vendor-section .mock-list { grid-template-columns: minmax(0,1fr); }
+}
+
+.base-control {
+  display: grid; grid-template-columns: minmax(0,1fr) auto;
+  background: white; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); align-items: center; min-width: 0;
+}
+.base-control:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px #149b891a; }
+.base-control:has([aria-invalid="true"]) { border-color: #b74f2e; }
+.address-field .base-control input.base-input,
+.address-field .base-control select.base-presets {
+  border: none; background-color: transparent; min-width: 0; width: 100%;
+  height: 40px; box-shadow: none;
+}
+.address-field .base-control input.base-input { padding: 0 10px; }
+.address-field .base-control select.base-presets {
+  width: 6.3em; padding: 0 23px 0 9px; color: var(--accent); font-size: 13px;
+  border-left: 1px solid var(--border); height: 25px; border-radius: 0;
+  background-position: right 6px center;
+}
+:lang(zh) .address-field .base-control select.base-presets { width: 5em; }
+.base-error { color: #a43118; font-size: 12px; line-height: 1.5; }
+.base-error[hidden] { display: none; }
+@media (min-width: 1090px) {
+  .target-row .field-grid.preview-row.show-api {
+    grid-template-columns: minmax(0,1fr) minmax(0,1fr);
+  }
+  .target-row .field-grid.show-api .address-field { grid-column: 1/-1; }
+}
+@media (max-width: 580px) {
+  .address-field .base-control input.base-input { font-size: 16px; }
+  .address-field .base-control select.base-presets { font-size: 12px; }
+  #details .route-line { overflow-wrap: anywhere; }
+}
