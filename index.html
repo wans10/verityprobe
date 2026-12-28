@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'self' data:; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; manifest-src 'none'">
-    <meta name="description" content="VerityProbe 0.3.0 交互预览。查看 12 个公开型号，使用模拟结果体验同址多模型和多址同模型的批量核验。">
-    <title>VerityProbe 0.3.0 · 交互预览 / Interactive preview</title>
+    <meta name="description" content="VerityProbe 0.4.1 交互预览。查看 12 个公开型号，使用模拟结果体验同址多模型和多址同模型的批量核验。">
+    <title>VerityProbe 0.4.1 · 交互预览 / Interactive preview</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=030-parity1" />
-    <link rel="stylesheet" href="./workbench.css?v=030-parity1" />
-    <link rel="stylesheet" href="./preview.css?v=030-parity1" />
-    <script defer src="./preview.js?v=030-parity1"></script>
+    <link rel="stylesheet" href="./styles.css?v=041" />
+    <link rel="stylesheet" href="./workbench.css?v=041" />
+    <link rel="stylesheet" href="./preview.css?v=041" />
+    <script defer src="./preview.js?v=041"></script>
   </head>
   <body>
     <svg width="0" height="0" class="sprite" aria-hidden="true">
@@ -371,14 +371,25 @@
                 <div id="registryNote" class="tip" hidden></div>
                 <div id="matchSettingsGroup" class="advanced" hidden>
                   <label class="card-hint">
+                    <input id="vDirectCheck" type="checkbox" aria-describedby="directDetail" />
+                    <span data-i18n="direct_check"></span>
+                  </label>
+                  <p id="directDetail" class="tip" data-i18n="direct_detail"></p>
+                  <label class="card-hint">
                     <input id="vMatchSettings" type="checkbox" aria-describedby="matchDetail" />
                     <span data-i18n="match_settings"></span>
                   </label>
                   <p id="matchDetail" class="tip" data-i18n="match_detail"></p>
+                  <label class="card-hint">
+                    <input id="vRepeatCheck" type="checkbox" aria-describedby="repeatDetail" />
+                    <span data-i18n="repeat_check"></span>
+                  </label>
+                  <p id="repeatDetail" class="tip" data-i18n="repeat_detail"></p>
+                  <p id="repeatGuide" class="tip" data-i18n="repeat_guide" hidden></p>
                 </div>
                 <div class="preview-help">
                   <span data-i18n="key_note"></span>
-                  <a href="https://github.com/wans10/verityprobe/releases/tag/v0.3.0" data-i18n="release" rel="noopener noreferrer" target="_blank">获取正式版 ↗</a>
+                  <a href="https://github.com/wans10/verityprobe/releases/tag/v0.4.1" data-i18n="release" rel="noopener noreferrer" target="_blank">获取正式版 ↗</a>
                 </div>
               </div>
               <aside class="settings">
@@ -484,7 +495,11 @@
                 </div>
                 <details class="card advanced examples" id="examples">
                   <summary><span data-i18n="examples">模拟场景设置</span><svg class="ico"><use href="#ic-chevron" /></svg></summary>
-                  <div id="scenarioRows"></div>
+                  <div id="scenarioRows"></div><label class="card-hint" id="repeatOption" hidden><input type="checkbox" id="repeatAgrees" checked><span data-i18n="repeatAgrees">模拟第二轮仍有相同偏移</span></label>
+                  <label id="pairedExampleLine" class="card-hint" hidden>
+                    <input type="checkbox" id="pairedExample" checked>
+                    <span data-i18n="paired_example">模拟设置不一致时，两项信号由同一份本地对照印证</span>
+                  </label>
                 </details>
                 <div id="offlineLab"></div>
               </aside>
@@ -897,7 +912,7 @@
         <div id="historyDetailContainer" class="report-container hidden"></div>
       </section>
     </main>
-    <footer><span id="notice" data-i18n="notice"></span><a href="https://github.com/wans10/verityprobe/releases/tag/v0.3.0" target="_blank" rel="noopener noreferrer" id="getRelease" data-i18n="release">获取正式版 ↗</a><a href="https://github.com/wans10/verityprobe" target="_blank" rel="noopener noreferrer">GitHub ↗</a></footer>
+    <footer><span id="notice" data-i18n="notice"></span><a href="https://github.com/wans10/verityprobe/releases/tag/v0.4.1" target="_blank" rel="noopener noreferrer" id="getRelease" data-i18n="release">获取正式版 ↗</a><a href="https://github.com/wans10/verityprobe" target="_blank" rel="noopener noreferrer">GitHub ↗</a></footer>
   </div>
 
 </body>

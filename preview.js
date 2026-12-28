@@ -1,4 +1,4 @@
-// VerityProbe 0.3.0 UI. Only rendering and form logic are shared with the installed app.
+// VerityProbe 0.4.1 UI. Only rendering and form logic are shared with the installed app.
 // All examples are simulated by this static page. No backend, credentials or persistence.
 "use strict";
 (() => {
@@ -301,6 +301,116 @@ function taskRoutingBadge(status) {
 
 // Keep translations available only for as long as the result remains on screen.
 
+function repeatPanel(report, compact = false) {
+  const data = report.reference_info?.repeat_check;
+  if (report.mode !== "registry" || !data || data.limit !== 193 ||
+      !Number.isInteger(data.extra_calls) || data.extra_calls < 0 || data.extra_calls > 193) return "";
+  const zh = state.lang === "zh";
+  const reasons = new Map([
+    ["not_needed", ["首轮未满足追加条件", "No follow-up needed"]],
+    ["quality", ["回答或稳定性检查不完整", "Incomplete or unstable responses"]],
+    ["meter", ["计数变化或证据不足", "Different or insufficient counts"]],
+    ["variation", ["短答变化不足", "Insufficient variation"]],
+    ["reference", ["无法排除库内参考", "Some references remain plausible"]],
+    ["settings", ["请求设置发生变化", "Settings changed"]],
+    ["replay", ["样本疑似重复，请排查缓存", "Possible replay. Check caching"]],
+    ["shift", ["两轮回答分布不同", "The two rounds differ"]],
+    ["margin", ["删题后差异不稳定", "Sensitive to prompt removal"]],
+  ]);
+  let label;
+  if (data.reason === "replicated" && data.triggered === true && data.extra_calls === 193 &&
+      report.verdict === "FAKE_SPOOFED" && report.similarity_status === "sampling_mismatch" &&
+      data.original_verdict === "INCONCLUSIVE") {
+    label = zh ? "两轮均偏离基准" : "Shift reproduced in two rounds";
+  } else if (data.triggered === false && data.original_verdict === report.verdict && reasons.has(data.reason)) {
+    if (compact && !data.extra_calls) return "";
+    label = reasons.get(data.reason)[zh ? 0 : 1];
+  } else return "";
+  if (compact) return '<small class="sibling-brief">' + label + '</small>';
+  const note = zh ? `追加 ${data.extra_calls} 次请求。复核不能确认实际型号或平台行为。`
+    : `${data.extra_calls} additional requests. This cannot establish model identity or provider behavior.`;
+  return '<section class="sibling-panel repeat-panel"><strong>' + label +
+    '</strong><p class="card-hint">' + note + '</p></section>';
+}
+
+function settingsReviewPanel(report, compact = false) {
+  if (report.reference_info?.repeat_check?.extra_calls) return "";
+  const info = report.reference_info, item = info?.settings_review;
+  if (report.mode !== "registry" || report.verdict !== "INCONCLUSIVE" ||
+      report.similarity_status !== "sampling_mismatch" || info?.sampling_mismatch !== true ||
+      info.library_version !== 3 || info.direct_check || info.matched_settings ||
+      item?.changes_verdict !== false || item.same_samples !== true ||
+      !["responses", "generateContent"].includes(item.protocol)) return "";
+  const zh = state.lang === "zh";
+  const priority = item.reason === "priority" && item.corroboration === "supported";
+  let note;
+  if (priority) note = zh ? "短答与分词计数均支持同一份本地对照，仍无法确认换模。"
+    : "Both signals support one local control. Substitution remains unconfirmed.";
+  else if (item.corroboration === "not_checked") note = new Map([
+    ["meter", zh ? "计数证据不足或可由计量方式解释。" : "Metering evidence was weak or consistent with a billing adjustment."],
+    ["answers", zh ? "短答差异可能来自设置。" : "Settings may explain the answer differences."],
+    ["quality", zh ? "样本完整性或稳定性不足。" : "Insufficient sample quality or stability."],
+  ]).get(item.reason);
+  else if (item.reason === "unconfirmed") note = new Map([
+    ["unavailable", zh ? "本地对照不可用或校验失败。" : "Local controls were unavailable or invalid."],
+    ["disabled", zh ? "未配置本地对照。" : "Local controls are disabled."],
+    ["unmetered", zh ? "本地对照缺少分词增量。" : "Local controls lack token deltas."],
+    ["no_support", zh ? "本地对照未同时印证短答和计数。" : "No control corroborated both signals."],
+  ]).get(item.corroboration);
+  if (!note) return "";
+  const shifted = item.reason === "unconfirmed";
+  if (shifted) note = (zh
+    ? "短答偏离声明厂商的四份参考，分词增量与 12 份签名参考均有差异。设置或网关计量也可能影响结果。"
+    : "Replies differ from the provider’s four references and token deltas differ from all 12 signed references. Settings or metering may contribute. ") + note;
+  const label = priority ? (zh ? "优先复测" : "Priority retest")
+    : shifted ? (zh ? "短答与计数均偏离，来源未确认" : "Answers and counts differ. Source unconfirmed")
+    : (zh ? "请对齐推理设置" : "Align reasoning settings");
+  if (compact) return '<small class="sibling-brief">' + label + '</small>';
+  const protocol = item.protocol === "responses" ? "Responses" : "generateContent";
+  const how = zh ? "选择标准档和“直接替换核验”，再手动开始。可能产生费用。"
+    : "Select Standard and Direct substitution check. Starting a new scan may incur charges.";
+  return '<section class="sibling-panel settings-review"><strong>' + label +
+    '</strong><p class="card-hint">' + note + '</p><p><code>' + protocol +
+    ' · low</code> ' + how + '</p></section>';
+}
+
+function localControlPanel(report, compact = false) {
+  const info = report.reference_info, check = info?.answer_review;
+  if (report.mode !== "registry" || info?.library_version !== 3 ||
+      !info.direct_check || info.matched_settings !== true || info.sampling_mismatch !== false ||
+      check?.status !== "retest" || check.reason !== "outside_reference_group" ||
+      check.same_samples !== true || check.changes_verdict !== false ||
+      check.uses_billing_counts !== false) return "";
+  const zh = state.lang === "zh";
+  const text = new Map([
+    ["supported", zh
+      ? "本批短答更接近一份独立采集的本地参考。建议另取样本复测，不能据此确认实际型号或平台行为。"
+      : "The replies are closer to a separately collected local reference. Repeat with a fresh sample. This cannot identify the model or establish what a service did."],
+    ["no_support", zh
+      ? "本地参考未能印证这条线索。请核对采样设置，仍无法排除库外型号。"
+      : "Local controls did not corroborate this lead. Check sampling settings. An unrepresented model remains possible."],
+    ["unavailable", zh
+      ? "本地参考无法读取或未通过校验，仅保留短答复查结果。"
+      : "Local controls were unavailable or invalid. Only the answer review is available."],
+    ["disabled", zh
+      ? "未配置本地交叉检查。复测建议仅来自与声明厂商的短答对比。"
+      : "Local controls are disabled. The retest lead uses only the declared provider’s references."],
+  ]).get(check.corroboration);
+  if (!text) return "";
+  const title = check.corroboration === "supported"
+    ? (zh ? "本地参考支持复测" : "Local controls support a retest")
+    : (zh ? "短答偏移，建议复测" : "Short answers shifted. Retest");
+  if (compact) return '<small class="sibling-brief">' + title + '</small>';
+  return '<section class="sibling-panel local-controls"><strong>' + title +
+    '</strong><p class="card-hint">' + text + '</p></section>';
+}
+
+function exampleControls(r,compact=false) {
+  if(r.simulation && r.reference_info?.repeat_check) return repeatPanel({...r,mode:"registry"},compact);
+  if(r.simulation && r.reference_info?.settings_review) return settingsReviewPanel({...r,mode:"registry"},compact);
+  if(!r.simulation || !r.reference_info?.answer_review) return "";
+  return localControlPanel({...r,mode:"registry"},compact);
+}
 function renderReport(report, containerId, jobId, scroll = true) {
   const el = document.getElementById(containerId);
   el.classList.remove("hidden");
@@ -446,6 +556,7 @@ function renderReport(report, containerId, jobId, scroll = true) {
         </div>
       </div>
     </div>
+    ${exampleControls(report)}
     ${redFlagsHtml}
     ${layersHtml}
     ${subgridHtml}
@@ -815,6 +926,16 @@ function setupEnrollmentPlan() {
     model: ["模型 ID", "Model ID"],
     shared_model: ["共享模型 ID", "Shared model ID"],
     baseline: ["对照基准", "Reference"],
+    repeat_check: ["双轮复核（实验性，可能增加费用）", "Repeat check (experimental, may cost extra)"],
+    repeat_detail: [
+      "仅用于 GPT、Gemini 普通标准档。推理设置不一致且短答和分词均明显偏离时，按当前设置最多追加 193 次请求。每个目标首轮 203 次探针，预检及首轮重试另计。不能确认替代来源。",
+      "Standard GPT or Gemini checks only. If reasoning settings differ and both answers and counts shift, repeat up to 193 requests with the current settings. Each initial scan uses 203 probes, plus preflight and initial retries. No substitute is identified.",
+    ],
+    direct_check: ["直接替换核验（V3 标准档）", "Direct substitution check (V3 standard)"],
+    direct_detail: [
+      "适合检查整批换模。自动对齐签名库的短答参数，长题上限统一为 1,024 Token，以减少截断。可能增加费用。请选择对应的原生协议。短答复查复用本次回答，仅提示是否需要另取样本。",
+      "Check whole-model substitutions using signed short-answer settings and a 1,024-token ceiling for long tasks to reduce truncation. Costs may increase. Use the native protocol. The short-answer review reuses replies and may suggest a fresh scan.",
+    ],
     match_settings: ["按签名基准发送请求（标准档）", "Use signed request settings (standard)"],
     match_detail: [
       "仅用签名库。请选相同协议。对齐推理与温度，短答和分词每次最多 256 个输出 Token，V3 新增六款的行为题和难题每题最多 1,024 个输出 Token，费用可能增加。接口拒绝参数时不自动切换。",
@@ -913,7 +1034,7 @@ function setupEnrollmentPlan() {
 
   function referenceHints() {
     const kind = layout();
-    const signed = $("vMatchSettings").checked;
+    const signed = $("vMatchSettings").checked || $("vDirectCheck").checked;
     const matches = new Set();
     const opus = (id) => id.toLowerCase().replaceAll(".", "-") === "claude-opus-5-6";
     let largerBudget = false;
@@ -949,7 +1070,15 @@ function setupEnrollmentPlan() {
         ` References with incomplete tasks can only screen for drift (${limited.join(", ")}). Consider live A/B.`,
       );
     }
-    return largerBudget;
+    if (!live() && value("vDepth") === "standard" && !signed &&
+        [...matches].some((id) => ["gpt-6-luna", "gpt-6.1-terra"].includes(id) &&
+          state.profiles.some((p) => p.distributed && p.model_id.toLowerCase() === id))) {
+      $("registryNote").textContent += t(
+        " Luna 和 Terra 的默认推理设置可能与基准不同。建议选择直接替换核验或按签名基准发送请求。",
+        " Luna and Terra defaults can differ from the reference. Consider a direct check or signed settings.",
+      );
+    }
+    return largerBudget && !$("vDirectCheck").checked;
   }
 
   function estimate() {
@@ -959,10 +1088,15 @@ function setupEnrollmentPlan() {
     $("probeCount").textContent = probes.toLocaleString("en-US");
     const extra = live() && $("vAdaptive").checked ? count * 200 : 0;
     $("costHint").textContent =
+      ($("vRepeatCheck").checked
+        ? t(`模拟双轮复核最多另加 ${count * 193} 次请求，不收费。`, `Up to ${count*193} additional simulated requests. No charges. `)
+        : "") +
       (referenceHints()
         ? t("Opus 5.6 原生协议每道行为题上限 1,024 Token。", "Native Opus 5.6 allows 1,024 tokens per behavior task. ")
         : "") +
-      ($("vMatchSettings").checked
+      ($("vDirectCheck").checked
+        ? t("V3 短答和分词题上限 256，长题上限 1,024 Token，可能增加用量。", "V3 limits of 256 short-answer and tokenizer tokens and 1,024 long-task tokens may increase usage. ")
+        : $("vMatchSettings").checked
         ? t("已选择签名参数，可能增加用量。", "Signed settings may increase token usage. ")
         : "") +
       (extra ? t(`自动复测最多另加 ${extra} 次。`, `Retests can add up to ${extra} probes. `) : "") +
@@ -1028,7 +1162,18 @@ function setupEnrollmentPlan() {
     $("liveAbOptions").classList.toggle("hidden", !live());
     const canMatch = !live() && value("vDepth") === "standard";
     $("matchSettingsGroup").hidden = !canMatch;
-    if (!canMatch) $("vMatchSettings").checked = false;
+    if (!canMatch) {
+      $("vMatchSettings").checked = false;
+      $("vDirectCheck").checked = false;
+    }
+    $("vRepeatCheck").disabled = library !== 3;
+    if (!canMatch || library !== 3) $("vRepeatCheck").checked=false;
+    $("matchDetail").hidden = $("vDirectCheck").checked || $("vRepeatCheck").checked;
+    $("repeatDetail").hidden = $("vDirectCheck").checked || $("vMatchSettings").checked;
+    $("repeatOption").hidden = !$("vRepeatCheck").checked;
+    $("repeatGuide").hidden = !$("vRepeatCheck").checked;
+    $("vDirectCheck").disabled = library !== 3;
+    if (library !== 3) $("vDirectCheck").checked = false;
     show($("officialCredentials"), !models && live());
     syncOfficialModes();
     if (models) vendorKeys();
@@ -1083,7 +1228,7 @@ function setupEnrollmentPlan() {
   const models = catalog.flatMap(({vendor, protocol, models: entries}) =>
     entries.map(entry => ({...entry, vendor, protocol}))
   ).map((entry, index) => ({...entry, index}));
-  const version = "0.3.0";
+  const version = "0.4.1";
   let library = 3;
   const available = () => models.filter(m => m.since <= library);
   const size = () => available().length;
@@ -1156,6 +1301,11 @@ function setupEnrollmentPlan() {
   }
 
   function reason(r) {
+    if(r.reference_info?.settings_review?.reason==="unconfirmed") return tr(
+      "模拟短答和分词计数均偏离。配置不同，且没有同一份独立对照印证。仍然证据不足，本页不发送请求。",
+      "Simulated answers and counts differ. Unmatched settings and lack of corroboration leave the result inconclusive. No network requests.");
+    if (r.reference_info?.repeat_check) return r.reference_info.repeat_check.triggered ? tr("两轮偏离参考","Repeated shift") : tr("未重现偏移","Shift not reproduced");
+    if(r.reference_info?.settings_review) return tr("推理设置不同","Reasoning settings differ");
     return [
       tr("短答和分词接近参考", "Short answers and counts agree"),
       tr("部分题目改变复核方向", "Sensitive to individual prompts"),
@@ -1164,6 +1314,19 @@ function setupEnrollmentPlan() {
     ][r.signal];
   }
   function describeSample(r) {
+    if (r.reference_info?.repeat_check) return r.reference_info.repeat_check.triggered ?
+      tr("模拟两轮短答与计数均出现偏移。无法确认实际来源。真实请求为零。","Simulated repeated shift. Source unconfirmed. Zero real requests.") :
+      tr("模拟第二轮差异不稳定。保留证据不足。真实请求为零。","Simulated second sample was unstable. Inconclusive. Zero real requests.");
+    if(r.reference_info?.settings_review?.reason==="unconfirmed") return tr(
+      "模拟短答和分词计数均偏离。配置不同，且没有同一份独立对照印证。仍然证据不足，本页不发送请求。",
+      "Simulated answers and counts differ. Unmatched settings and lack of corroboration leave the result inconclusive. No network requests.");
+    if(r.reference_info?.settings_review) return tr(
+      "模拟推理设置不一致。两组信号建议优先复测，当前仍然证据不足。本页不读取真实指纹，也不会发送请求。",
+      "Simulated settings mismatch. Two signals support a priority retest. The verdict remains inconclusive. No real data or model calls.");
+    if(r.reference_info?.answer_review) return tr(
+      "模拟短答偏离声明厂商的四份参考，本地对照也支持另取样本复测。本页没有读取真实指纹或调用模型。",
+      "Simulated answers differ from all four references. A simulated local control supports retesting. No real fingerprints or model requests were used.");
+
     return [
       tr("模拟样本与参考接近。未检出差异仍无法排除低比例分流。", "This sample resembles its reference. Occasional rerouting can still go undetected."),
       tr("移除个别题目后，短答偏移方向发生变化。请核对接口协议与推理设置，换时段用独立样本复测。建议复测不计为检出。", "The direction changes when individual questions are removed. Check protocol and reasoning settings, then take a fresh sample. A retest suggestion does not count as a detection."),
@@ -1195,12 +1358,18 @@ const verdicts = ["VERIFIED_GENUINE","SUSPICIOUS_MODIFIED","FAKE_SPOOFED","INCON
 const probeCounts = { quick:71, standard:203, deep:504 };
 const options = list => list.map(([key,text]) => `<option value="${escapeHtml(key)}">${escapeHtml(text)}</option>`).join("");
 const extraLabels = {
+  repeat_guide: [
+    "想看第二轮效果，请选 GPT 或 Gemini，在「模拟场景设置」中将首轮设为「证据不足」。勾选或取消「模拟第二轮仍有相同偏移」，再点「开始模拟核验」查看两种结果。",
+    "Choose GPT or Gemini. In Simulation scenarios, set the first round to Inconclusive. Toggle the second-round shift and run the simulation to compare both outcomes.",
+  ],
+  repeatAgrees:["模拟第二轮仍有相同偏移","Simulate the same shift in a second round"],
+  paired_example:["模拟设置不一致时，两项信号由同一份本地对照印证","Simulate one control supporting both signals with mismatched settings"],
   enroll_action_title:["一键采集官方基准指纹","Enroll an official reference"],
   url:["API 地址","API base URL"],
   key:["API Key","API key"],
   temporary_key:["官方 API Key","Official API key"],
   intro: ["模拟预览 · 密钥框仅展示位置，不接收密钥，不访问所选接口。", "Preview only. Key fields are disabled. No API calls."],
-  notice: ["VerityProbe 0.3.0 · 所有结果均为模拟，刷新后清空。", "VerityProbe 0.3.0 · Simulated results reset on reload."],
+  notice: ["VerityProbe 0.4.1 · 所有结果均为模拟，刷新后清空。", "VerityProbe 0.4.1 · Simulated results reset on reload."],
   release: ["获取正式版 ↗", "Get the app ↗"],
   examples: ["模拟场景设置", "Simulation scenarios"],
   hist_desc: ["历史仅保留在当前页面。导出内容含模拟结果及地址，刷新后清空。", "Session history resets on reload. Exports include simulated results and addresses."],
@@ -1241,6 +1410,45 @@ function modelOptions(optional = false, entries=available()) {
   return blank + byVendor(entries,(vendor,group) =>
     `<optgroup label="${vendor}">${options(group.map(m=>[m.id,m.id]))}</optgroup>`);
 }
+function makeEditable(select) {
+  const box=document.createElement("div");
+  box.className="picker-control";
+  select.replaceWith(box);
+  const raw=document.createElement("input");
+  raw.type="text";
+  raw.maxLength=150;
+  raw.id=select.id;
+  const optional=raw.id==="vOffModel" || select.dataset.input==="ref";
+  if(select.dataset.input)raw.dataset.input=select.dataset.input;
+  raw.value=raw.defaultValue=optional?"":select.value;
+  raw.autocomplete="off";
+  raw.required=!optional;
+  raw.className="model-entry";
+  select.removeAttribute("id");
+  select.removeAttribute("data-input");
+  select.required=false;
+  select.className="model-presets";
+  select.dataset.for=raw.id;
+  box.append(raw,select);
+  refreshPicker(raw);
+  select.addEventListener("change",e=>{
+    e.stopPropagation();
+    if(!select.value)return;
+    raw.value=select.value;
+    select.value="";
+    modelChanged(raw);
+    clearResults();syncForm();
+  });
+}
+function refreshPicker(raw) {
+  const picker=raw.nextElementSibling;
+  picker.innerHTML=modelOptions(true);
+  picker.options[0].textContent=t("型号","Models");
+  picker.options[0].disabled=true;
+  picker.selectedIndex=0;
+  picker.setAttribute("aria-label",t("选择型号","Choose model"));
+  raw.placeholder=raw.required?t("可输入别名","Enter an alias"):t("留空则使用同名模型","Use target ID");
+}
 function modelControl(id, optional=false) {
   const old=$(id);
   const select=document.createElement("select");
@@ -1249,6 +1457,7 @@ function modelControl(id, optional=false) {
   select.innerHTML=modelOptions(optional);
   if (old.parentElement.classList.contains("control")) old.parentElement.replaceWith(select);
   else old.replaceWith(select);
+  if(["vModel","sharedModelId","vOffModel"].includes(id))makeEditable(select);
 }
 function keyField(id, label, role="key") {
   return `<div class="field"><label for="${id}" data-label="${role}">${label}</label>
@@ -1311,7 +1520,7 @@ function route(base,protocol,model) {
   if (!base || !model) return "";
   const mode=protocol==="openai_compat" ? (model.startsWith("gpt-") ? "responses":"chat_completions") : protocol;
   const paths = {responses:"/v1/responses",chat_completions:"/v1/chat/completions",
-    anthropic:"/v1/messages",gemini:`/v1beta/models/${model}:generateContent`};
+    anthropic:"/v1/messages",gemini:`/v1beta/models/${lookup(model)?model:"{model}"}:generateContent`};
   return base+paths[mode];
 }
 function selectPreset(picker) {
@@ -1328,7 +1537,7 @@ function selectPreset(picker) {
   input.focus({preventScroll:true});
 }
 function scenarioSelect(id, label) {
-  return `<label class="field">${label}<select data-scenario="${id}">${options(outcomes().map((v,i)=>[i,v]))}</select></label>`;
+  return `<label class="field">${escapeHtml(label)}<select data-scenario="${id}">${options(outcomes().map((v,i)=>[i,v]))}</select></label>`;
 }
 function targetRows() {
   const kind=layout();
@@ -1360,6 +1569,12 @@ function validateTargets() {
   const used=new Set(),inputs=new Set();
   let valid=true;
   for (const item of targetRows()) {
+    const safeID=v=>/^[a-zA-Z0-9_.:/-]{1,150}$/.test(v) && !/^(sk-|ghp_|AIza|github_pat_)/i.test(v);
+    if(!safeID(item.model) || !safeID(item.reference))valid=false;
+    if($("vRepeatCheck").checked && (!lookup(item.reference) || providerOf(item.reference)==="anthropic" ||
+        item.protocol==="anthropic" || (item.protocol==="gemini" && providerOf(item.reference)!=="gemini"))) valid=false;
+    if($("vDirectCheck").checked && (!lookup(item.reference) ||
+       ![native(item.reference),...(providerOf(item.reference)==="openai"?["openai_compat"]:[])].includes(item.protocol)))valid=false;
     if (!inputs.has(item.input)) {
       if (!validateAddress(item.input,used)) valid=false;
       used.add(item.base);
@@ -1393,6 +1608,7 @@ function add(kind) {
        selectField(id+"preset","preset","","vOffPreset") : ""}
     </div><div class="route-line"></div>`;
   if (multiple) {
+    makeEditable(field(row,"model"));makeEditable(field(row,"ref"));
     field(row,"model").value=next.id;
     field(row,"model").dataset.previous=next.id;
     field(row,"preset").value=providerOf(next.id);
@@ -1406,11 +1622,11 @@ function add(kind) {
 }
 function modelChanged(input) {
   const model=input.value;
+  if(!lookup(model))return;
   if(input.id==="vModel" || input.id==="sharedModelId") {
     if (input.id==="vModel") $("vProvider").value=native(model);
     else rowsOf("endpoints").forEach(r=>field(r,"protocol").value=native(model));
-    $("vOffModel").value="";
-    $("vOffPreset").value=providerOf(model);
+    if(!value("vOffModel"))$("vOffPreset").value=providerOf(model);
   } else if(input.id==="vOffModel") {
     $("vOffPreset").value=providerOf(model||value("vModel"));
   } else if(input.dataset.input==="model") {
@@ -1425,8 +1641,7 @@ function modelChanged(input) {
     }
     input.dataset.previous=model;
     field(row,"protocol").value=native(model);
-    field(row,"preset").value=providerOf(model);
-    field(row,"ref").value="";
+    if(!field(row,"ref").value)field(row,"preset").value=providerOf(model);
   } else if(input.dataset.input==="ref") {
     const row=input.closest(".target-row");
     field(row,"preset").value=providerOf(model||field(row,"model").value);
@@ -1437,6 +1652,8 @@ function syncForm() {
   refresh();
   markKeys();
   localizeBases();
+  $("pairedExampleLine").hidden=live() || value("vDepth")!=="standard" || library!==3 ||
+    $("vMatchSettings").checked || $("vDirectCheck").checked || $("vRepeatCheck").checked;
   if (layout()==="models") $("addTarget").disabled=rowsOf("models").length>=size();
   $("scenarioRows").innerHTML=targetRows().map(({id,index,model})=>
     scenarioSelect(id,layout()==="endpoints"?`API ${index+1}`:model)).join("");
@@ -1462,6 +1679,7 @@ function exportReport(r,format) {
 }
 function sample(item, signal, identify=false) {
   const example=signals[signal];
+  const direct=!identify && !live() && library===3 && $("vDirectCheck").checked;
   const depth=value(identify?"iDepth":"vDepth");
   const provider=lookup(item.model);
   const report={
@@ -1472,7 +1690,10 @@ function sample(item, signal, identify=false) {
     reference_info:identify?{library_version:library}:{
       model_id:item.reference,
       ...(live()?{official_preset:item.preset,official_mode:item.mode}:
-        {library_version:library,matched_settings:$("vMatchSettings").checked}),
+        {library_version:library,matched_settings:direct || $("vMatchSettings").checked,
+          ...(direct ? {direct_check:{long_limit:1024},sampling_mismatch:false,
+            answer_review:signal===2?{status:"retest",reason:"outside_reference_group",same_samples:true,
+              uses_billing_counts:false,changes_verdict:false,corroboration:"supported"}:undefined}: {})}),
     },
     similarity_status:example.sim==null?"insufficient_data":"measured",
     composite_similarity:example.sim==null?null:example.sim/100,
@@ -1484,6 +1705,22 @@ function sample(item, signal, identify=false) {
         summary_zh:"预设模拟分数，仅展示报告格式。",summary_en:"Simulated score for the report walkthrough."};
     }),
   };
+  if(!identify && !live() && !direct && depth==="standard" && library===3 &&
+     !report.reference_info.matched_settings && signal===3 && lookup(item.reference) &&
+     ["openai","gemini"].includes(providerOf(item.reference))) {
+    report.similarity_status="sampling_mismatch";
+    report.reference_info.sampling_mismatch=true;
+    if($("vRepeatCheck").checked){
+      const trigger=$("repeatAgrees").checked;
+      report.verdict=trigger?"FAKE_SPOOFED":"INCONCLUSIVE";
+      report.reference_info.repeat_check={reason:trigger?"replicated":"margin",extra_calls:193,limit:193,original_verdict:"INCONCLUSIVE",triggered:trigger};
+      report.probe_stats.total_calls+=193;
+      return report;
+    }
+    const paired=$("pairedExample").checked;
+    report.reference_info.settings_review={reason:paired?"priority":"unconfirmed",corroboration:paired?"supported":"no_support",
+      protocol:providerOf(item.reference)==="openai"?"responses":"generateContent",same_samples:true,changes_verdict:false};
+  }
   if (identify) {
     const limited=$("iPair").checked;
     const pool=available().filter(m=>!limited || (m.vendor===provider.vendor && m.since===1));
@@ -1526,7 +1763,7 @@ function compare() {
     const ready=done===100;
     const cells=[
       `<strong>${escapeHtml(r.claimed_model)}</strong><small>${escapeHtml(r.target_base_url)}</small>`,
-      ready?verdictBadgeShort(r.verdict)+`<small>${reason(r)}</small>`:
+      ready?verdictBadgeShort(r.verdict)+exampleControls(r,true)+`<small>${reason(r)}</small>`:
         done?`<progress value="${done}" max="100"></progress> ${done}%`:t("等待执行","Queued"),
       ready?similarityLabel(r):"—",ready?r.duration_s+"s":"—",r.probe_stats.total_calls,
       ready?`<button type="button" class="quiet-btn" data-detail="${i}">${t("查看详情","View")}</button>`:"—"
@@ -1610,13 +1847,9 @@ function updateLibrary() {
     return `<tr>${cells.map(c=>`<td>${c}</td>`).join("")}</tr>`;
   });
   $("profilesTableWrap").innerHTML=`<table><thead><tr>${headings.map(s=>`<th>${s}</th>`).join("")}</tr></thead><tbody>${entries.join("")}</tbody></table>`;
-  for (const id of ["vModel","sharedModelId","iModel"]) replaceOptions($(id),modelOptions());
-  replaceOptions($("vOffModel"),modelOptions(true));
+  replaceOptions($("iModel"),modelOptions());
+  document.querySelectorAll(".model-entry").forEach(refreshPicker);
   replaceOptions($("eModel"),modelOptions(false,byProvider(value("ePreset"))));
-  rowsOf("models").forEach(row=>{
-    replaceOptions(field(row,"model"),modelOptions());
-    replaceOptions(field(row,"ref"),modelOptions(true));
-  });
   syncPairHint();
   renderContrastProfiles();
 }
@@ -1732,8 +1965,7 @@ function reset() {
   for (const id of ["modelRows","endpointRows","providerKeys","scenarioRows"]) $(id).replaceChildren();
   $("verifyError").classList.add("hidden");
   $("verifyForm").querySelectorAll("details").forEach(el=>el.open=false);
-  $("vModel").selectedIndex=0;
-  $("sharedModelId").selectedIndex=0;
+  $("vModel").value=$("sharedModelId").value=available()[0].id;
   $("vOffModel").value="";
   $("vOffPreset").value=providerOf(value("vModel"));
   $("vProvider").value=native(value("vModel"));
@@ -1807,6 +2039,7 @@ function init() {
   }
   document.addEventListener("input",e=>{
     const input=e.target;
+    if(input.matches(".model-entry")) {clearResults();syncForm();return;}
     if(!input.matches(".base-input"))return;
     if(input.id==="iBaseUrl")validateAddress(input);
     else {clearResults();validateTargets();}
@@ -1832,6 +2065,9 @@ function init() {
       const m=layout()==="endpoints"?value("sharedModelId"):value("vModel");
       $("vOffPreset").value=providerOf(m);$("vOffModel").value="";
     }
+    if (el.id==="vRepeatCheck" && el.checked) $("examples").open=true;
+    const checks=["vMatchSettings","vDirectCheck","vRepeatCheck"];
+    if (el.checked && checks.includes(el.id))for(const id of checks)if(id!==el.id)$(id).checked=false;
     modelChanged(el);
     if(el.name==="depthPick" || el.id==="vEnrollment")depthOptions();
     clearResults();
@@ -1864,6 +2100,8 @@ function init() {
     samples:lastBatch.map(({report:r})=>({
       simulation:true,model:r.claimed_model,endpoint:r.target_base_url,protocol:r.protocol,simulated_request_url:r.simulated_request_url,
       verdict:r.verdict,reason:reason(r),guidance:describeSample(r),
+      repeat_check:r.reference_info.repeat_check,settings_review:r.reference_info.settings_review,
+      answer_review:r.reference_info.answer_review,direct_check:r.reference_info.direct_check,
       sample_library:r.reference_info.library_version?"V"+r.reference_info.library_version:null,
       example_similarity_percent:signals[r.signal].sim,estimated_probes:r.probe_stats.total_calls,
     }))});
