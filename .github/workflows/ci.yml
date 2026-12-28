@@ -22,6 +22,11 @@ jobs:
         run: |
           uv run --locked --offline python -m benchmarks.rule_pair_audit
           uv run --locked --offline verityprobe probe-lab --stops
+          uv run --locked --offline verityprobe probe-lab --lexical --demo
+          uv run --locked --offline verityprobe probe-lab --paired-format --demo
+          uv run --locked --offline python -m benchmarks.paired_format_audit
+          uv run --locked --offline verityprobe probe-lab --choice --examples --demo
+          uv run --locked --offline python -m benchmarks.choice_audit
       - name: Run tests
         run: uv run pytest -v
       - name: Build sdist and wheel
@@ -42,6 +47,9 @@ jobs:
               "verityprobe/cross_provider.py",
               "verityprobe/prompt_shift.py",
               "verityprobe/directional_shift.py",
+              "verityprobe/direct_substitution.py",
+              "verityprobe/fixed_contrast.py",
+              "verityprobe/retest_contrast.py",
               "verityprobe/within_provider.py",
               "verityprobe/sibling_retest.py",
               "verityprobe/pair_id.py",
@@ -50,6 +58,15 @@ jobs:
               "verityprobe/native_usage.py",
               "verityprobe/probes/reasoning_tasks.py",
               "verityprobe/probes/rule_pairs.py",
+              "verityprobe/probes/lexical.py",
+              "verityprobe/probes/paired_format.py",
+              "verityprobe/probes/choice.py",
+              "verityprobe/answer_review.py",
+              "verityprobe/review_panel.py",
+              "verityprobe/settings_review.py",
+              "verityprobe/repeat_check.py",
+              "verityprobe/repeat_run.py",
+              "verityprobe/lexical_lab.py",
               "verityprobe/blind_trial.py",
               "verityprobe/task_routing.py",
               "verityprobe/data/library-v1.json",

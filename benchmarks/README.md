@@ -18,9 +18,19 @@
 
 [同厂商多题偏移与版本对照](within_provider.md)使用固定声明下的精确计数检验，并单列 `--versions` 计划中声明侧与双侧的基准覆盖。
 
+[同厂商直接替换核验](direct_substitution.md)对比完整的四份同厂商参考，分别记录疑似换模和复测线索。
+
 [两次采样的方向一致性](within_provider.md#两次独立采样的一致性实验)用一轮回答检查另一轮的偏移方向，单列研究结果，不写回正式判定。
 
 [规则切换题与独立盲测](rule_pairs.md)用同一份输入考察两条规则，初筛后锁定方向，再用全新题目验证。可运行 `python -m benchmarks.rule_pair_audit` 独立复算题面和检查统计门槛。另可用 `verityprobe probe-lab --stops` 查看模拟停发计数。
+
+[短答偏好实验](lexical.md)用 16 道新题演示偏好能否重复出现。`python -m benchmarks.lexical_audit` 会独立复算计分，比较已有 V3 短答，并核对局部变化对照。
+
+[提示语言与输出格式对照](paired_format.md)在固定选项下检查截断。运行 `python -m benchmarks.paired_format_audit` 独立枚举配对状态与选项映射。
+
+[按声明厂商复查短答](answer_review.md)对比 V3 中同厂商四份参考，记录单独的复测线索。
+
+[英文选择题对照](choice.md)按正确率差异初筛，再在全新题目上复核方向。运行 `python -m benchmarks.choice_audit` 独立求解题面并枚举检验边界。
 
 ## 已有离线实验
 

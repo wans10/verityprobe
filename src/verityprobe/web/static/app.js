@@ -781,6 +781,139 @@ function taskRoutingPanel(report, compact = false) {
   </section>`;
 }
 
+function repeatPanel(report, compact = false) {
+  const data = report.reference_info?.repeat_check;
+  if (report.mode !== "registry" || !data || data.limit !== 193 ||
+      !Number.isInteger(data.extra_calls) || data.extra_calls < 0 || data.extra_calls > 193) return "";
+  const zh = state.lang === "zh";
+  const reasons = new Map([
+    ["not_needed", ["首轮未满足追加条件", "No follow-up needed"]],
+    ["quality", ["回答或稳定性检查不完整", "Incomplete or unstable responses"]],
+    ["meter", ["计数变化或证据不足", "Different or insufficient counts"]],
+    ["variation", ["短答变化不足", "Insufficient variation"]],
+    ["reference", ["无法排除库内参考", "Some references remain plausible"]],
+    ["settings", ["请求设置发生变化", "Settings changed"]],
+    ["replay", ["样本疑似重复，请排查缓存", "Possible replay. Check caching"]],
+    ["shift", ["两轮回答分布不同", "The two rounds differ"]],
+    ["margin", ["删题后差异不稳定", "Sensitive to prompt removal"]],
+  ]);
+  let label;
+  if (data.reason === "replicated" && data.triggered === true && data.extra_calls === 193 &&
+      report.verdict === "FAKE_SPOOFED" && report.similarity_status === "sampling_mismatch" &&
+      data.original_verdict === "INCONCLUSIVE") {
+    label = zh ? "两轮均偏离基准" : "Shift reproduced in two rounds";
+  } else if (data.triggered === false && data.original_verdict === report.verdict && reasons.has(data.reason)) {
+    if (compact && !data.extra_calls) return "";
+    label = reasons.get(data.reason)[zh ? 0 : 1];
+  } else return "";
+  if (compact) return '<small class="sibling-brief">' + label + '</small>';
+  const note = zh ? `追加 ${data.extra_calls} 次请求。复核不能确认实际型号或平台行为。`
+    : `${data.extra_calls} additional requests. This cannot establish model identity or provider behavior.`;
+  return '<section class="sibling-panel repeat-panel"><strong>' + label +
+    '</strong><p class="card-hint">' + note + '</p></section>';
+}
+
+function settingsReviewPanel(report, compact = false) {
+  if (report.reference_info?.repeat_check?.extra_calls) return "";
+  const info = report.reference_info, item = info?.settings_review;
+  if (report.mode !== "registry" || report.verdict !== "INCONCLUSIVE" ||
+      report.similarity_status !== "sampling_mismatch" || info?.sampling_mismatch !== true ||
+      info.library_version !== 3 || info.direct_check || info.matched_settings ||
+      item?.changes_verdict !== false || item.same_samples !== true ||
+      !["responses", "generateContent"].includes(item.protocol)) return "";
+  const zh = state.lang === "zh";
+  const priority = item.reason === "priority" && item.corroboration === "supported";
+  let note;
+  if (priority) note = zh ? "短答与分词计数均支持同一份本地对照，仍无法确认换模。"
+    : "Both signals support one local control. Substitution remains unconfirmed.";
+  else if (item.corroboration === "not_checked") note = new Map([
+    ["meter", zh ? "计数证据不足或可由计量方式解释。" : "Metering evidence was weak or consistent with a billing adjustment."],
+    ["answers", zh ? "短答差异可能来自设置。" : "Settings may explain the answer differences."],
+    ["quality", zh ? "样本完整性或稳定性不足。" : "Insufficient sample quality or stability."],
+  ]).get(item.reason);
+  else if (item.reason === "unconfirmed") note = new Map([
+    ["unavailable", zh ? "本地对照不可用或校验失败。" : "Local controls were unavailable or invalid."],
+    ["disabled", zh ? "未配置本地对照。" : "Local controls are disabled."],
+    ["unmetered", zh ? "本地对照缺少分词增量。" : "Local controls lack token deltas."],
+    ["no_support", zh ? "本地对照未同时印证短答和计数。" : "No control corroborated both signals."],
+  ]).get(item.corroboration);
+  if (!note) return "";
+  const shifted = item.reason === "unconfirmed";
+  if (shifted) note = (zh
+    ? "短答偏离声明厂商的四份参考，分词增量与 12 份签名参考均有差异。设置或网关计量也可能影响结果。"
+    : "Replies differ from the provider’s four references and token deltas differ from all 12 signed references. Settings or metering may contribute. ") + note;
+  const label = priority ? (zh ? "优先复测" : "Priority retest")
+    : shifted ? (zh ? "短答与计数均偏离，来源未确认" : "Answers and counts differ. Source unconfirmed")
+    : (zh ? "请对齐推理设置" : "Align reasoning settings");
+  if (compact) return '<small class="sibling-brief">' + label + '</small>';
+  const protocol = item.protocol === "responses" ? "Responses" : "generateContent";
+  const how = zh ? "选择标准档和“直接替换核验”，再手动开始。可能产生费用。"
+    : "Select Standard and Direct substitution check. Starting a new scan may incur charges.";
+  return '<section class="sibling-panel settings-review"><strong>' + label +
+    '</strong><p class="card-hint">' + note + '</p><p><code>' + protocol +
+    ' · low</code> ' + how + '</p></section>';
+}
+
+function localControlPanel(report, compact = false) {
+  const info = report.reference_info, check = info?.answer_review;
+  if (report.mode !== "registry" || info?.library_version !== 3 ||
+      !info.direct_check || info.matched_settings !== true || info.sampling_mismatch !== false ||
+      check?.status !== "retest" || check.reason !== "outside_reference_group" ||
+      check.same_samples !== true || check.changes_verdict !== false ||
+      check.uses_billing_counts !== false) return "";
+  const zh = state.lang === "zh";
+  const text = new Map([
+    ["supported", zh
+      ? "本批短答更接近一份独立采集的本地参考。建议另取样本复测，不能据此确认实际型号或平台行为。"
+      : "The replies are closer to a separately collected local reference. Repeat with a fresh sample. This cannot identify the model or establish what a service did."],
+    ["no_support", zh
+      ? "本地参考未能印证这条线索。请核对采样设置，仍无法排除库外型号。"
+      : "Local controls did not corroborate this lead. Check sampling settings. An unrepresented model remains possible."],
+    ["unavailable", zh
+      ? "本地参考无法读取或未通过校验，仅保留短答复查结果。"
+      : "Local controls were unavailable or invalid. Only the answer review is available."],
+    ["disabled", zh
+      ? "未配置本地交叉检查。复测建议仅来自与声明厂商的短答对比。"
+      : "Local controls are disabled. The retest lead uses only the declared provider’s references."],
+  ]).get(check.corroboration);
+  if (!text) return "";
+  const title = check.corroboration === "supported"
+    ? (zh ? "本地参考支持复测" : "Local controls support a retest")
+    : (zh ? "短答偏移，建议复测" : "Short answers shifted. Retest");
+  if (compact) return '<small class="sibling-brief">' + title + '</small>';
+  return '<section class="sibling-panel local-controls"><strong>' + title +
+    '</strong><p class="card-hint">' + text + '</p></section>';
+}
+
+function retestContrast(report, compact = false) {
+  const info = report.reference_info, point = info?.retest_contrast;
+  if (report.mode !== "registry" || report.verdict !== "SUSPICIOUS_MODIFIED" ||
+      report.similarity_status !== "measured" || info?.library_version !== 3 ||
+      info.matched_settings !== true || info.sampling_mismatch !== false ||
+      !info.direct_check || point?.same_samples !== true ||
+      typeof point.reference !== "string" || !point.reference.trim() ||
+      typeof info.model_id !== "string" || !info.model_id.trim() ||
+      point.claim_nearest !== (point.reference === info.model_id)) return "";
+  const values = [point.overall_p, point.varying_p, point.nearest_p, point.claim_distance,
+    point.nearest_distance, point.min_two_omission_gap];
+  if (!values.every(v => Number.isFinite(v) && v > 0 && v <= 1) ||
+      point.overall_p > 0.0025 || point.varying_p > 0.01 || point.min_two_omission_gap <= 1e-12 ||
+      (point.claim_nearest
+        ? point.nearest_distance !== point.claim_distance || point.nearest_p !== point.overall_p
+        : point.nearest_distance > 0.15 || point.nearest_p < 0.01 ||
+          point.claim_distance - point.nearest_distance <= 1e-12)) return "";
+  const zh = state.lang === "zh", name = escapeHtml(point.reference);
+  const title = point.claim_nearest
+    ? (zh ? "声明型号仍最接近" : "Claim remains closest")
+    : (zh ? "复测参考 · " : "Retest against ") + name;
+  if (compact) return `<small class="sibling-brief">${title}</small>`;
+  const gap = point.min_two_omission_gap.toPrecision(3);
+  const text = zh
+    ? `在 18 道短答题中去掉任意两题，最接近的同厂商参考都没有改变。它与第二名的平均 JS 散度差最小为 ${gap}。复用同批回答，不能确认实际型号。`
+    : `The same reference stays closest after removing any two of 18 prompts. Its minimum mean JS divergence advantage is ${gap}. This reuses one sample and cannot establish identity.`;
+  return `<section class="sibling-panel retest-contrast"><strong>${title}</strong><p class="card-hint">${text}</p></section>`;
+}
+
 function retestPanel(report, compact = false) {
   const info = report.reference_info;
   if (report.mode !== "registry" || info?.library_version !== 3 ||
@@ -816,6 +949,65 @@ function retestPanel(report, compact = false) {
   return `<section class="sibling-panel broad-shift"><strong>${title}</strong>
     <p class="card-hint">${text}</p>
     <p class="card-hint">${zh ? "计数只用于检查可比性。复核使用同批样本，无法确认实际型号。" : "Counts only check comparability. These checks reuse one sample and cannot establish identity."}</p></section>`;
+}
+
+function substitutionPanel(report, compact = false) {
+  const ref = report.reference_info, data = ref?.direct_substitution;
+  if (ref && Object.hasOwn(ref,"fixed_contrast")) {
+    const point = ref.fixed_contrast;
+    if (report.mode !== "registry" || report.verdict !== "FAKE_SPOOFED" ||
+        report.similarity_status !== "measured" || ref.library_version !== 3 ||
+        ref.sampling_mismatch !== false || point?.same_samples !== true || point.rivals !== 3 ||
+        point.original_verdict !== "SUSPICIOUS_MODIFIED" || !Number.isInteger(point.varying_prompts) ||
+        point.varying_prompts < 8 || point.varying_prompts > 18) return "";
+    const tests = [point.overall_p, point.peer_p, point.peer_lower_p, point.toward_p,
+      point.reverse_p, point.varying_p, point.max_direction_p, point.min_distance_gap];
+    if (!tests.every(x => Number.isFinite(x) && x > 0 && x <= 1) || point.overall_p > 0.005 ||
+        Math.min(point.peer_p,point.peer_lower_p) < 0.01 || point.toward_p > 0.001/3 ||
+        point.reverse_p < 0.05 || Math.max(point.varying_p,point.max_direction_p) > 0.05/3 ||
+        point.min_distance_gap <= 1e-12) return "";
+    const zh = state.lang === "zh";
+    const title = zh ? "逐题移除后仍偏向同一份参考" : "The same alternative leads after every omission";
+    if (compact) return `<small class="sibling-brief">${title}</small>`;
+    const full = (3 * point.toward_p).toPrecision(3), worst = (3 * point.max_direction_p).toPrecision(3);
+    const text = zh
+      ? `对三份其他参考做校正后，方向检验 p 值为 ${full}。18 次逐题移除后，最大的校正 p 值为 ${worst}。多次复核共用同批短答，不能确定实际型号。`
+      : `Adjusted directional p = ${full} across three alternatives. The largest adjusted p-value over 18 omissions was ${worst}. These checks share one sample and cannot establish identity.`;
+    return `<section class="sibling-panel direct-substitution"><strong>${title}</strong><p class="card-hint">${text}</p></section>`;
+  }
+  if (report.mode !== "registry" || report.verdict !== "FAKE_SPOOFED" ||
+      report.similarity_status !== "measured" || ref?.library_version !== 3 ||
+      ref.sampling_mismatch !== false || data?.triggered !== true ||
+      data.same_samples !== true || data.original_verdict !== "SUSPICIOUS_MODIFIED" ||
+      ![11,12].includes(data.tokenizer_items) || data.hard_counts !== 4) return "";
+  const tests = [data.overall_p, data.choice_p, data.other_p, data.varying_p, data.worst_deletion_p];
+  if (Object.hasOwn(data,"full_omissions")) {
+    const worst = data.full_omissions?.max_omission_p, margin = data.full_omissions?.min_omission_gap;
+    if (![...tests,worst,margin].every(x => Number.isFinite(x) && x > 0 && x <= 1) ||
+        tests[0] > 0.001 || Math.max(...tests.slice(1,4)) > 0.01 || worst > 0.01 || margin <= 1e-12 ||
+        data.tokenizer_items !== 12 || !Number.isInteger(data.varying_prompts) ||
+        data.varying_prompts < 8 || data.varying_prompts > 18 ||
+        typeof data.retest_reference !== "string" || !data.retest_reference.trim()) return "";
+    const zh = state.lang === "zh";
+    const title = zh ? "逐题移除后整组差异仍在" : "Overall difference persists after each omission";
+    if (compact) return `<small class="sibling-brief">${title}</small>`;
+    const note = zh
+      ? `每次保留 17 题，18 次检验中的最大 p 值为 ${worst.toPrecision(3)}。同一份其他参考相对声明的平均 JS 散度优势最小为 ${margin.toPrecision(3)}。`
+      : `Across 18 tests on 17 prompts the largest p-value was ${worst.toPrecision(3)}. The same alternative had a minimum JS distance advantage of ${margin.toPrecision(3)} over the claim.`;
+    return `<section class="sibling-panel direct-substitution"><strong>${title}</strong>
+      <p class="card-hint">${note}</p><p class="card-hint">${zh ? "复用同批回答，不能据此确认实际型号。" : "These checks reuse one sample and cannot establish identity."}</p></section>`;
+  }
+  const gap = data.claim_gap_bound, lead = data.runner_gap_bound;
+  if (![...tests,gap,lead].every(x => Number.isFinite(x) && x > 0 && x <= 1) ||
+      Math.max(...tests.slice(0,4)) > 0.001 || tests[4] > 0.01 || gap < 0.06 || lead <= 1e-12) return "";
+  const zh = state.lang === "zh", title = zh ? "疑似同厂商直接替换" : "Possible same-provider substitution";
+  if (compact) return `<small class="sibling-brief">${title}</small>`;
+  const details = zh
+    ? `逐题删除后，两个题组中最大的 p 值为 ${tests[4].toPrecision(3)}。任意删除两题后，声明参考的平均 JS 散度仍比同一份其他参考至少高 ${gap.toPrecision(3)}。`
+    : `Largest group p after one omission was ${tests[4].toPrecision(3)}. After any two omissions the mean JS distance to the claim remains at least ${gap.toPrecision(3)} higher than to the same alternative.`;
+  return `<section class="sibling-panel direct-substitution"><strong>${title}</strong>
+    <p class="card-hint">${details}</p>
+    <p class="card-hint">${zh ? "共用本次 180 条短答。不能据此确定实际型号。" : "These checks reuse the same 180 short answers and cannot establish identity."}</p></section>`;
 }
 
 function withinProviderPanel(report, compact = false) {
@@ -1338,7 +1530,7 @@ function renderReport(report, containerId, jobId, scroll = true) {
           ${zh ? "请求模型" : "Requested model"} <code>${escapeHtml(report.claimed_model)}</code>
           ${refId ? ` · ${zh ? "对照模型" : "Reference"} <code>${escapeHtml(refId)}</code>` : ""}
           ${report.reference_info?.library_version ? ` · ${zh ? "签名参考库" : "Signed library"} v${escapeHtml(report.reference_info.library_version)}` : ""}
-          ${report.reference_info?.matched_settings ? ` · ${zh ? "已按签名基准设置请求" : "Signed request settings applied"}` : ""}
+          ${report.reference_info?.matched_settings && !report.reference_info?.direct_check ? ` · ${zh ? "已按签名基准设置请求" : "Signed request settings applied"}` : ""}
           · <code>${escapeHtml(report.target_base_url)}</code>
         </div>
         ${evidence}
@@ -1356,6 +1548,11 @@ function renderReport(report, containerId, jobId, scroll = true) {
     ${claimCheckPanel(report)}
     ${crossProviderPanel(report)}
     ${retestPanel(report)}
+    ${retestContrast(report)}
+    ${repeatPanel(report)}
+    ${settingsReviewPanel(report)}
+    ${localControlPanel(report)}
+    ${substitutionPanel(report)}
     ${withinProviderPanel(report)}
     ${directionalPanel(report)}
     ${promptShiftPanel(report)}
@@ -2154,6 +2351,10 @@ document.addEventListener("DOMContentLoaded", () => {
       pool_history: mode === "live_ab" && enrollment.checked && !pool.disabled && pool.checked,
       use_enrollment: mode === "live_ab" && !enrollment.disabled && enrollment.checked,
       adaptive: mode === "live_ab" && document.getElementById("vAdaptive").checked,
+      repeat_check: mode === "registry" && depth.value === "standard" &&
+        !!document.getElementById("vRepeatCheck")?.checked,
+      direct_check: mode === "registry" && depth.value === "standard" &&
+        !!document.getElementById("vDirectCheck")?.checked,
       match_settings: mode === "registry" && depth.value === "standard" &&
         !!document.getElementById("vMatchSettings")?.checked,
     };

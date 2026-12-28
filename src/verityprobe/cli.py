@@ -36,14 +36,18 @@ from verityprobe.public_registry import SubmissionError, audit_public, prepare_p
 from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
 from verityprobe.report import (
     behavior_table,
+    control_note,
     directional_evidence,
     model_ranking_note,
     prompt_shift_evidence,
+    repeat_note,
     report_to_json,
     report_to_markdown,
+    settings_note,
     short_answer_evidence,
     sibling_evidence,
     similarity_text,
+    substitution_evidence,
     task_evidence,
 )
 from verityprobe.routing import ContrastError
@@ -103,7 +107,7 @@ def _render_report(report: VerificationReport) -> None:
         console.print(f"对照模型 {ref_id}", markup=False)
     if version := report.reference_info.get("library_version"):
         console.print(f"签名参考库 v{version}", markup=False)
-    if report.reference_info.get("matched_settings"):
+    if report.reference_info.get("matched_settings") and not report.reference_info.get("direct_check"):
         console.print("已按签名基准设置请求参数", markup=False)
     if coverage := report.reference_info.get("pair_coverage"):
         console.print("短答分流盲区 · " + coverage["summary_zh"], markup=False)
@@ -112,8 +116,16 @@ def _render_report(report: VerificationReport) -> None:
     if usage := report.reference_info.get("reasoning_check"):
         label = "输出用量复核" if usage.get("metric") == "total_output" else "推理用量复核"
         console.print(label + " · " + usage["summary_zh"], markup=False)
+    if note := repeat_note(report):
+        console.print("双轮复核 · " + note, markup=False)
+    if note := settings_note(report):
+        console.print("推理设置复核 · " + note, markup=False)
+    if note := control_note(report):
+        console.print("本地交叉检查 · " + note, markup=False)
     if task := task_evidence(report):
         console.print("长题分流复核 · " + task, markup=False)
+    if direct := substitution_evidence(report):
+        console.print("直接替换复核 · " + direct, markup=False)
     if direction := directional_evidence(report):
         console.print("同厂商偏移方向 · " + direction, markup=False)
     if shift := prompt_shift_evidence(report):
@@ -244,11 +256,35 @@ def web(
 
 @app.command("probe-lab")
 def probe_lab(
+    choice: bool = typer.Option(False, "--choice", help="离线演练英文选择题初筛和独立验证"),
+    paired_format: bool = typer.Option(False, "--paired-format", help="对照提示语言与答案格式，离线分析截断"),
+    lexical: bool = typer.Option(False, "--lexical", help="查看短答偏好实验，使用独立回答复核"),
     demo: bool = typer.Option(False, "--demo", help="使用模拟回答演练初筛和盲测"),
     stops: bool = typer.Option(False, "--stops", help="离线模拟无效题型提前停发"),
     examples: bool = typer.Option(False, "--examples", help="展示公开练习题及答案，不使用盲测题"),
 ) -> None:
     """离线查看候选题与实验计划，不联网、不调用模型、不修改指纹库。"""
+    if choice:
+        from verityprobe.probes.choice import plan as choice_plan
+
+        if lexical or paired_format or stops:
+            raise typer.BadParameter("--choice 不能与其他题型或 --stops 同用。")
+        typer.echo(json.dumps(choice_plan(examples=examples, demo=demo), ensure_ascii=False, indent=2))
+        return
+    if paired_format:
+        from verityprobe.probes.paired_format import plan as format_plan
+
+        if lexical or stops:
+            raise typer.BadParameter("--paired-format 不能与 --lexical 或 --stops 同用。")
+        typer.echo(json.dumps(format_plan(examples=examples, demo=demo), ensure_ascii=False, indent=2))
+        return
+    if lexical:
+        from verityprobe.lexical_lab import plan as lexical_plan
+
+        if stops:
+            raise typer.BadParameter("--stops 只适用于规则题实验。")
+        typer.echo(json.dumps(lexical_plan(examples=examples, demo=demo), ensure_ascii=False, indent=2))
+        return
     from verityprobe.blind_trial import plan, rehearsal, stop_demo
     from verityprobe.probes.rule_pairs import KINDS, generate
 
@@ -311,6 +347,14 @@ def verify(
     api_key: str = typer.Option(..., "--api-key", envvar="VERITYPROBE_RELAY_KEY", help="中转站 API Key"),
     model: str = typer.Option(..., "--model", help="中转站宣称的模型 ID"),
     provider: str = typer.Option("openai_compat", help="中转站协议: openai_compat | anthropic | gemini"),
+    repeat_check: bool = typer.Option(
+        False, "--repeat-check",
+        help="实验性双轮复核。仅普通标准档 GPT 或 Gemini 指纹库核验。首轮异常时最多追加 193 次请求，可能产生费用。",
+    ),
+    direct_check: bool = typer.Option(
+        False, "--direct-check",
+        help="标准档直接替换核验。采用 V3 短答设置，长题每题最多 1,024 个输出 Token，可能增加费用。",
+    ),
     match_settings: bool = typer.Option(
         False, "--match-settings", help="标准档直接采用签名基准参数，短答与分词上限 256，V3 新增六款长题上限 1024，可能增加用量"
     ),
@@ -345,6 +389,10 @@ def verify(
     ),
 ) -> None:
     """鉴定某个中转站接口的模型真伪。"""
+    if repeat_check and (official_provider or depth != "standard" or direct_check or match_settings):
+        raise typer.BadParameter("--repeat-check 仅用于普通标准档指纹库核验，请关闭参数对齐选项")
+    if direct_check and (official_provider or depth != "standard"):
+        raise typer.BadParameter("--direct-check 仅适用于标准档指纹库核验")
     if match_settings and (official_provider or depth != "standard"):
         raise typer.BadParameter("--match-settings 仅适用于标准档指纹库核验")
     if focused and (not official_provider or depth != "standard"):
@@ -407,6 +455,10 @@ def verify(
                     focused=focused, split_delay=split_delay, contrast_profile=contrast_profile,
                 )
             options = {"match_settings": True} if match_settings else {}
+            if repeat_check:
+                options["repeat_check"] = True
+            if direct_check:
+                options["direct_check"] = True
             return await engine.verify_against_registry(
                 target_ep, claimed_model=official_model or model, depth=depth, progress_cb=cb, **options
             )
@@ -414,7 +466,8 @@ def verify(
     try:
         report = asyncio.run(_run())
     except ReferenceSettingsError as exc:
-        raise typer.BadParameter(str(exc), param_hint="--match-settings") from exc
+        flag = "--repeat-check" if repeat_check else "--direct-check" if direct_check else "--match-settings"
+        raise typer.BadParameter(str(exc), param_hint=flag) from exc
     except ContrastError as exc:
         raise typer.BadParameter(str(exc), param_hint="--contrast-profile") from exc
     _render_report(report)
