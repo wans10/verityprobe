@@ -36,7 +36,7 @@ from verityprobe.config import (
     server_enabled,
 )
 from verityprobe.egress import check_base_url, relay_hosts
-from verityprobe.engine import VerityProbeEngine
+from verityprobe.engine import VerityProbeEngine, require_direct_panel
 from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
 from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.history import DEFAULT_HISTORY_FILE, HistoryStore
@@ -60,6 +60,7 @@ from verityprobe.providers import (
 )
 from verityprobe.public_registry import SubmissionError, prepare_public, public_bytes
 from verityprobe.registry import EnrollmentConflict, FingerprintRegistry
+from verityprobe.repeat_run import require_claim
 from verityprobe.report import report_to_json, report_to_markdown
 from verityprobe.schedule import MAX_SPLIT_DELAY
 from verityprobe.stats import probe_quality_report
@@ -224,6 +225,8 @@ class VerifyJobRequest(BaseModel):
     focused: bool = Field(default=False, strict=True)
     contrast_profile: str | None = Field(default=None, strict=True, min_length=1)
     match_settings: bool = Field(default=False, strict=True)
+    direct_check: bool = Field(default=False, strict=True)
+    repeat_check: bool = Field(default=False, strict=True)
     _signed_snapshot: list[FingerprintProfile] | None = PrivateAttr(default=None)
 
 
@@ -501,7 +504,17 @@ def _validate_verification(req: VerifyJobRequest, snapshot: list[FingerprintProf
         req.mode != "live_ab" or req.official_preset != "openai"
     ):
         raise HTTPException(status_code=400, detail="官方接口模式仅适用于 OpenAI 实时对照")
-    if req.match_settings:
+    if req.repeat_check:
+        if req.mode != "registry" or req.depth != "standard" or req.match_settings or req.direct_check:
+            raise HTTPException(400, "双轮复核仅用于普通标准档指纹库核验，请关闭参数对齐选项。")
+        profiles = _signed_profiles() if snapshot is None else snapshot
+        try:
+            require_direct_panel(profiles)
+            require_claim(profiles, req.official_model.strip() or req.target_model, req.target_provider)
+        except ReferenceSettingsError as exc:
+            raise HTTPException(400, str(exc)) from None
+        req._signed_snapshot = profiles
+    if req.match_settings or req.direct_check:
         if req.depth != "standard" or req.mode != "registry" or req.target_provider == "mock":
             raise HTTPException(400, "对齐签名参数仅适用于标准档指纹库核验。")
         # Freeze a single version for every queued target, before starting any work.
@@ -511,10 +524,12 @@ def _validate_verification(req: VerifyJobRequest, snapshot: list[FingerprintProf
         if len(matches) != 1:
             raise HTTPException(400, "请输入签名库中的确切对照 ID。")
         try:
+            if req.direct_check:
+                require_direct_panel(profiles)
             reference_controls(EndpointConfig(
                 base_url=req.target_base_url.strip(), model=req.target_model.strip(),
                 provider=req.target_provider, api_mode=req.target_api_mode,
-            ), matches[0])
+            ), matches[0], direct_check=req.direct_check)
         except ReferenceSettingsError as exc:
             raise HTTPException(400, str(exc)) from None
         req._signed_snapshot = profiles
@@ -580,8 +595,12 @@ async def _verify(job_id: str, req: VerifyJobRequest) -> None:
             else:
                 options = (
                     {"match_settings": True, "candidate_profiles": req._signed_snapshot}
-                    if req.match_settings else {}
+                    if req.match_settings or req.direct_check else {}
                 )
+                if req.repeat_check:
+                    options = {"repeat_check": True, "candidate_profiles": req._signed_snapshot}
+                if req.direct_check:
+                    options["direct_check"] = True
                 report = await engine.verify_against_registry(
                     target_ep, **options,
                     claimed_model=req.official_model.strip() or req.target_model.strip(),
@@ -683,9 +702,11 @@ def _prepare_batch(batch: VerifyBatchRequest) -> None:
         "split_delay",
         "contrast_profile",
         "match_settings",
+        "direct_check",
+        "repeat_check",
     )
     stored: dict[str, str] = {}
-    snapshot = _signed_profiles() if first.match_settings else None
+    snapshot = _signed_profiles() if first.match_settings or first.direct_check or first.repeat_check else None
     for i, item in enumerate(batch.items, 1):
         _validate_verification(item, snapshot)
         address = _batch_address(item)

@@ -146,6 +146,8 @@ class LLMResponse(BaseModel):
     latency_ms: float = 0.0
     ttft_ms: float | None = None
     raw_error: str | None = None
+    # Only the signed tokenizer parser can mark an input count on a truncated reply.
+    _measured_tokenizer_input: int | None = PrivateAttr(default=None)
     supports_logprobs: bool | None = None
 
 

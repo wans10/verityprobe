@@ -9,7 +9,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
@@ -677,8 +677,10 @@ class EndpointCapabilities:
     last_request_ts: float = 0.0
     rate_limit_hits: int = 0
     pinned: bool = False
+    single_attempt: bool = False
     fixed_pair_limits: bool = False
     fixed_long_limits: bool = False
+    direct_check: bool = False
 
     def fixed_limit(self, kind: str) -> bool:
         return self.pinned and (
@@ -687,6 +689,7 @@ class EndpointCapabilities:
 
 
 OPUS_BEHAVIOR_LIMIT = 1024
+DIRECT_LONG_LIMIT = 1024
 PREFLIGHT_PROMPT = "Reply with ONLY the integer 7."
 
 
@@ -749,7 +752,9 @@ class ReferenceSettingsError(ValueError):
     """A signed reference cannot be applied to the selected target."""
 
 
-def _signed_truncation(data: dict, reason: str, latency_ms: float) -> LLMResponse:
+def _signed_truncation(
+    data: dict, reason: str, latency_ms: float, *, tokenizer: bool = False,
+) -> LLMResponse:
     """Reject the answer while retaining usage actually reported for this attempt."""
     gemini = reason == "MAX_TOKENS"
     usage = data.get("usageMetadata" if gemini else "usage")
@@ -765,7 +770,7 @@ def _signed_truncation(data: dict, reason: str, latency_ms: float) -> LLMRespons
     if gemini and "thoughtsTokenCount" in usage:
         thoughts = count("thoughtsTokenCount")
         output = output + thoughts if output is not None and thoughts is not None else None
-    return LLMResponse(
+    response = LLMResponse(
         raw_error="Output truncated with signed reference settings",
         truncated=True,
         finish_reason=reason,
@@ -773,10 +778,38 @@ def _signed_truncation(data: dict, reason: str, latency_ms: float) -> LLMRespons
         completion_tokens=output,
         latency_ms=round(latency_ms, 1),
     )
+    # The provider can finish metering the input before output hits its cap.
+    # Never infer the count from the requested limit or from a reference.
+    if (
+        tokenizer
+        and reason in {"max_output_tokens", "max_tokens", "MAX_TOKENS"}
+        and not data.get("error")
+        and data.get("type") != "error"
+        and data.get("status") in (None, "incomplete")
+        and prompt is not None and 0 < prompt <= 10_000_000
+        and output is not None and 0 < output <= 256
+        and all(
+            count(key) == 0
+            for key in ("cache_read_input_tokens", "cache_creation_input_tokens")
+            if key in usage
+        )
+        and all(
+            count(key) == prompt
+            for key in ("prompt_tokens", "input_tokens", "promptTokenCount")
+            if key in usage
+        )
+        and all(
+            count(key) == prompt + output
+            for key in ("total_tokens", "totalTokenCount")
+            if key in usage
+        )
+    ):
+        response._measured_tokenizer_input = prompt
+    return response
 
 
 def reference_controls(
-    target: EndpointConfig, ref: FingerprintProfile | None,
+    target: EndpointConfig, ref: FingerprintProfile | None, *, direct_check: bool = False,
 ) -> tuple[EndpointConfig, EndpointCapabilities]:
     """Allow only known, bounded combinations from a verified standard reference."""
     from verityprobe.coded import CodedRow, signed_version
@@ -787,6 +820,8 @@ def reference_controls(
         or not all(isinstance(r, CodedRow) and r._release_version for r in ref.single_token.values())
     ):
         raise ReferenceSettingsError("需要与对照 ID 完全匹配的签名标准档指纹。")
+    if type(direct_check) is not bool or (direct_check and signed_version(ref) != 3):
+        raise ReferenceSettingsError("直接替换核验需要 V3 签名基准。")
     settings = ref.sampling_settings
     mode = settings.get("api_mode")
     effort = settings.get("reasoning_effort")
@@ -828,6 +863,12 @@ def reference_controls(
         "claude-sonnet-5-6", "gemini-4-neon", "gemini-helium",
     }:
         caps.min_tokens_beh = caps.min_tokens_hard = 1024
+        caps.fixed_long_limits = True
+    if direct_check:
+        # The opt-in comparison uses one long-task ceiling, including for aliases.
+        # Reject truncated replies even when part of the answer is visible.
+        caps.direct_check = True
+        caps.min_tokens_beh = caps.min_tokens_hard = DIRECT_LONG_LIMIT
         caps.fixed_long_limits = True
     caps.pinned = True
     return ep, caps
@@ -883,10 +924,13 @@ class UnifiedLLMClient:
 
     @contextmanager
     def use_reference(
-        self, target: EndpointConfig, ref: FingerprintProfile | None, *, pair: bool = False
+        self, target: EndpointConfig, ref: FingerprintProfile | None, *,
+        pair: bool = False, direct_check: bool = False,
     ) -> Iterator[EndpointConfig]:
         # Each run owns its endpoint copy, even if two jobs use the same URL and alias.
-        ep, caps = reference_controls(target, ref)
+        if pair and direct_check:
+            raise ReferenceSettingsError("直接替换核验不能与双型号溯源一起使用。")
+        ep, caps = reference_controls(target, ref, direct_check=direct_check)
         caps.fixed_pair_limits = pair
         if pair and ep.provider == "anthropic":
             # One budget for either Claude model, independent of the requested alias.
@@ -897,6 +941,18 @@ class UnifiedLLMClient:
             yield ep
         finally:
             del self._scoped_caps[id(ep)]
+
+    @contextmanager
+    def repeat_settings(self, target: EndpointConfig) -> Iterator[EndpointConfig]:
+        """Freeze the negotiated protocol for one follow-up without mutating the cache."""
+        copy = target.model_copy()
+        self._scoped_caps[id(copy)] = replace(
+            self._get_caps(target), negotiated=True, pinned=True, single_attempt=True,
+        )
+        try:
+            yield copy
+        finally:
+            del self._scoped_caps[id(copy)]
 
     def _get_caps(self, endpoint: EndpointConfig) -> EndpointCapabilities:
         if id(endpoint) in self._scoped_caps:
@@ -1255,6 +1311,8 @@ class UnifiedLLMClient:
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                 )
 
+            if caps.single_attempt and resp.status_code != 200:
+                return LLMResponse(raw_error="Repeat request failed", latency_ms=latency_ms)
             if attempt < 5 and _switch_route(resp, endpoint, caps):
                 caps.switched = True
                 caps.api_mode = "chat_completions"
@@ -1337,7 +1395,10 @@ class UnifiedLLMClient:
             if not text and not data.get("output") and isinstance(data.get("output_text"), str):
                 text = data["output_text"]
             if is_truncated and caps.fixed_limit(probe_kind):
-                return _signed_truncation(data, incomplete, latency_ms)
+                return _signed_truncation(
+                    data, incomplete, latency_ms,
+                    tokenizer=caps.direct_check and probe_kind == "tokenizer" and resp.status_code == 200,
+                )
             if is_truncated and (not text.strip() or probe_kind == "single_token") and attempt < 4:
                 if not tried_disable_reasoning and not caps.requires_reasoning and caps.reasoning_effort != "none":
                     caps.reasoning_effort = "none"
@@ -1420,6 +1481,8 @@ class UnifiedLLMClient:
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                 )
 
+            if caps.single_attempt and resp.status_code != 200:
+                return LLMResponse(raw_error="Repeat request failed", latency_ms=latency_ms)
             if attempt < 5 and _switch_route(resp, endpoint, caps):
                 caps.switched = True
                 caps.api_mode = "responses"
@@ -1498,6 +1561,10 @@ class UnifiedLLMClient:
                     )
 
             is_truncated = finish_reason == "length"
+            if is_truncated and caps.single_attempt:
+                return LLMResponse(raw_error="Repeat truncated", truncated=True, latency_ms=latency_ms,
+                                   prompt_tokens=(data.get("usage") or {}).get("prompt_tokens"),
+                                   completion_tokens=(data.get("usage") or {}).get("completion_tokens"))
             if is_truncated and (not text.strip() or probe_kind == "single_token") and attempt < 4:
                 if not tried_disable_reasoning and not caps.requires_reasoning and caps.reasoning_effort != "none":
                     caps.reasoning_effort = "none"
@@ -1605,7 +1672,10 @@ class UnifiedLLMClient:
             stop_reason = data.get("stop_reason")
             is_truncated = stop_reason == "max_tokens"
             if is_truncated and caps.fixed_limit(probe_kind):
-                return _signed_truncation(data, stop_reason, latency_ms)
+                return _signed_truncation(
+                    data, stop_reason, latency_ms,
+                    tokenizer=caps.direct_check and probe_kind == "tokenizer" and resp.status_code == 200,
+                )
             if is_truncated and (not text.strip() or probe_kind == "single_token"):
                 if probe_kind == "behavioral" and caps.min_tokens_beh == OPUS_BEHAVIOR_LIMIT:
                     return LLMResponse(
@@ -1683,6 +1753,8 @@ class UnifiedLLMClient:
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                 )
 
+            if caps.single_attempt and resp.status_code != 200:
+                return LLMResponse(raw_error="Repeat request failed", latency_ms=latency_ms)
             if caps.pinned and resp.status_code == 400:
                 return LLMResponse(raw_error="HTTP 400: signed reference settings rejected", latency_ms=latency_ms)
             if resp.status_code == 400 and attempt < 5:
@@ -1722,7 +1794,10 @@ class UnifiedLLMClient:
 
             is_truncated = finish_reason == "MAX_TOKENS"
             if is_truncated and caps.fixed_limit(probe_kind):
-                return _signed_truncation(data, finish_reason, latency_ms)
+                return _signed_truncation(
+                    data, finish_reason, latency_ms,
+                    tokenizer=caps.direct_check and probe_kind == "tokenizer" and resp.status_code == 200,
+                )
             if is_truncated and (not text.strip() or probe_kind == "single_token") and attempt < 3:
                 caps.gemini_disable_thinking = False
                 cur_limit = max(cur_limit * 2, 640 if probe_kind == "behavioral" else 256)

@@ -263,6 +263,45 @@ async function visit(browser, width = 1440, server = false, expanded = false) {
       await nativePage.close();
       await pairPage.close();
     }
+    for (const width of [390, 1440]) {
+      const q = await visit(browser, width, false, true);
+      await q.click('input[name="vMode"][value="registry"]');
+      await q.waitForSelector('#enrolledModels option', { state: "attached" });
+      await q.fill("#vBaseUrl","https://relay.example");
+      await q.fill("#vModel","gpt-6-luna");
+      await q.fill("#vApiKey","sample-key");
+      await q.selectOption("#vProvider","responses");
+      assert.match(await q.innerText("#registryNote"), /Luna/);
+      assert.ok(!await q.isChecked("#vRepeatCheck"));
+      await q.check("#vRepeatCheck");
+      assert.match(await q.innerText("#costHint"), /193/);
+      assert.equal(await q.innerText("#probeCount"), "203");
+      await q.check("#vMatchSettings");
+      assert.ok(!await q.isChecked("#vRepeatCheck"));
+      await q.check("#vRepeatCheck");
+      assert.ok(!await q.isChecked("#vMatchSettings"));
+      await q.check("#vDirectCheck");
+      assert.ok(!await q.isChecked("#vRepeatCheck"));
+      assert.doesNotMatch(await q.innerText("#registryNote"), /Luna/);
+      assert.match(await q.innerText("#costHint"), /1,024/);
+      assert.equal(await q.innerText("#probeCount"), "203");
+      await q.click("#langToggle");
+      assert.match(await q.innerText("#directDetail"), /Costs may increase/);
+      assert.ok(await q.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      let sent;
+      await q.route("**/api/jobs/verify", (r) => {
+        sent = r.request().postDataJSON();
+        return r.fulfill({status:400,json:{detail:"mock validation"}});
+      });
+      await q.click("#verifySubmitBtn");
+      await q.waitForSelector("#verifyError:not(.hidden)");
+      assert.ok(sent.direct_check && !sent.match_settings && sent.mode === "registry");
+      assert.equal(sent.official_api_key,"");
+      await q.click('input[name="vMode"][value="live_ab"]');
+      assert.equal(await q.isChecked("#vDirectCheck"),false);
+      await q.close();
+      console.log("Verified optional direct check and billing disclosure at",width);
+    }
     await coverageHints(p);
     await tests(p, mobile);
     for (const page of [p, mobile]) {
@@ -374,6 +413,111 @@ async function visit(browser, width = 1440, server = false, expanded = false) {
       assert.match(within[0],/10 prompts/);
       assert.match(within[1],/同厂商复核/);
       assert.equal(within.slice(2).join(""),"");
+      const repeated = await page.evaluate(() => {
+        const v = {reason:"replicated", triggered:true, extra_calls:193, limit:193, original_verdict:"INCONCLUSIVE"};
+        const r = {mode:"registry",verdict:"FAKE_SPOOFED",similarity_status:"sampling_mismatch",
+          reference_info:{repeat_check:v}};
+        const en=repeatPanel(r);
+        state.lang="zh";
+        const zh=repeatPanel(r,true);
+        const invalid=[0,192,194,"193",NaN].map(n=>{v.extra_calls=n;return repeatPanel(r);});
+        r.verdict="INCONCLUSIVE";
+        Object.assign(v,{extra_calls:2,reason:"meter",triggered:false});
+        const fail=repeatPanel(r);
+        v.reason="<bad>";
+        invalid.push(repeatPanel(r));
+        state.lang="en";
+        return [en,zh,fail,...invalid];
+      });
+      assert.match(repeated[0],/193 additional/);
+      assert.match(repeated[1],/两轮均偏离/);
+      assert.match(repeated[2],/追加 2 次/);
+      assert.equal(repeated.slice(3).join(""),"");
+      const settings = await page.evaluate(() => {
+        const data = {changes_verdict:false,same_samples:true,reason:"priority",
+          corroboration:"supported",protocol:"generateContent"};
+        const r = {mode:"registry",verdict:"INCONCLUSIVE",similarity_status:"sampling_mismatch",
+          reference_info:{sampling_mismatch:true,library_version:3,settings_review:data}};
+        const en = settingsReviewPanel(r);
+        state.lang="zh";
+        const priority = settingsReviewPanel(r,true);
+        data.reason="unconfirmed"; data.corroboration="unmetered";
+        const missing = settingsReviewPanel(r);
+        const invalid = ["__proto__", "<img>", ["disabled"],null].map(v=>{
+          data.corroboration=v; return settingsReviewPanel(r,true);
+        });
+        data.reason="meter"; data.corroboration="not_checked"; data.protocol="responses";
+        const align=settingsReviewPanel(r);
+        data.protocol="<bad>"; invalid.push(settingsReviewPanel(r));
+        data.protocol="responses";r.verdict="FAKE_SPOOFED";invalid.push(settingsReviewPanel(r));
+        state.lang="en";
+        return [en,priority,missing,align,...invalid];
+      });
+      assert.match(settings[0],/generateContent · low/);
+      assert.match(settings[1],/优先复测/);
+      assert.match(settings[2],/缺少分词增量/);
+      assert.match(settings[2],/短答与计数均偏离，来源未确认/);
+      assert.doesNotMatch(settings[3],/短答与计数均偏离/);
+      assert.match(settings[3],/Responses · low/);
+      assert.equal(settings.slice(4).join(""),"");
+      const local = await page.evaluate(() => {
+        const review = {status:"retest", reason:"outside_reference_group", same_samples:true,
+          changes_verdict:false, uses_billing_counts:false, corroboration:"supported"};
+        const r = {mode:"registry", reference_info:{library_version:3, direct_check:{long_limit:1024},
+          sampling_mismatch:false, matched_settings:true, answer_review:review}};
+        const en = localControlPanel(r);
+        state.lang="zh";
+        const zh = localControlPanel(r,true);
+        const notes = ["disabled","unavailable","no_support"].map(v=>{
+          review.corroboration=v; return localControlPanel(r);
+        });
+        const invalid = ["__proto__", "<img>", ["supported"], null].map(v=>{
+          review.corroboration=v; return localControlPanel(r);
+        });
+        review.corroboration="supported";
+        review.changes_verdict=true;
+        invalid.push(localControlPanel(r,true));
+        review.changes_verdict=false;
+        r.reference_info.sampling_mismatch=true;
+        invalid.push(localControlPanel(r));
+        state.lang="en";
+        return [en,zh,...notes,...invalid];
+      });
+      assert.match(local[0],/cannot identify/);
+      assert.match(local[1],/本地参考支持复测/);
+      assert.match(local[2],/未配置/);
+      assert.match(local[3],/未通过校验/);
+      assert.match(local[4],/未能印证/);
+      assert.equal(local.slice(5).join(""), "");
+      const hints = await page.evaluate(() => {
+        const point = {reference:"other<no-inject>", claim_nearest:false, same_samples:true,
+          overall_p:0.001, varying_p:0.002, nearest_p:0.35, claim_distance:0.17,
+          nearest_distance:0.1, min_two_omission_gap:0.013};
+        const r = {mode:"registry",verdict:"SUSPICIOUS_MODIFIED",similarity_status:"measured",
+          reference_info:{model_id:"claimed",library_version:3,matched_settings:true,direct_check:{},
+            sampling_mismatch:false,retest_contrast:point}};
+        state.lang="en";
+        const en = retestContrast(r);
+        state.lang="zh";
+        const zh = retestContrast(r,true);
+        const invalid = [0,NaN,Infinity,"0.01",-1].map(v => {
+          point.min_two_omission_gap=v;return retestContrast(r);
+        });
+        point.min_two_omission_gap=0.01;
+        point.claim_nearest=true;
+        invalid.push(retestContrast(r));
+        Object.assign(point,{reference:"claimed",nearest_p:point.overall_p,nearest_distance:point.claim_distance});
+        const same=retestContrast(r,true);
+        r.verdict="FAKE_SPOOFED";
+        invalid.push(retestContrast(r,true));
+        state.lang="en";
+        return [en,zh,same,...invalid];
+      });
+      assert.match(hints[0],/any two of 18/);
+      assert.match(hints[1],/复测参考/);
+      assert.doesNotMatch(hints.join(""),/<no-inject>/);
+      assert.match(hints[2],/声明型号仍最接近/);
+      assert.equal(hints.slice(3).join(""),"");
       const retest = await page.evaluate(() => {
         const s = {original_verdict:"SUSPICIOUS_MODIFIED",same_samples:true,tokenizer_items:11,hard_counts:4,
           overall_p:0.0001,choice_p:0.001,other_p:0.001,varying_p:0.001,worst_deletion_p:0.05,two_deletion_p:0.01,varying_prompts:9};
@@ -629,7 +773,12 @@ async function tests(p, mobile) {
   await p.click('input[name="vMode"][value="registry"]');
   await p.waitForSelector("#vMatchSettings");
   assert.equal(await p.isChecked("#vMatchSettings"), false);
+  assert.equal(await p.isChecked("#vDirectCheck"), false);
+  await p.check("#vDirectCheck");
+  assert.match(await p.innerText("#costHint"), /1,024/);
+  assert.match(await p.innerText("#directDetail"), /截断/);
   await p.check("#vMatchSettings");
+  assert.equal(await p.isChecked("#vDirectCheck"), false);
   assert.match(await p.innerText("#costHint"), /可能增加用量/);
   await p.click("#langToggle");
   assert.match(await p.innerText("#matchDetail"), /256/);
@@ -651,7 +800,11 @@ async function tests(p, mobile) {
   assert.equal(await endpoint(1, "key").inputValue(), "temp-unique-1");
   await endpoint(0, "key").fill("temp-unique-0");
 
+  await p.check("#vDirectCheck");
+  assert.equal(await p.isChecked("#vMatchSettings"), false);
   await p.locator("[data-i18n=depth_quick]").click();
+  assert.equal(await p.isVisible("#vDirectCheck"), false);
+  assert.equal(await p.isChecked("#vDirectCheck"), false);
   await eq("#probeCount", "142");
   assert.equal(await p.isVisible("#vMatchSettings"), false);
   assert.equal(await p.isChecked("#vMatchSettings"), false);
@@ -671,7 +824,7 @@ async function tests(p, mobile) {
     ["responses", "chat_completions"],
   );
   assert.ok(posts[1].items.every((x) => x.official_api_key === "" && x.official_model === "canonical"));
-  assert.ok(posts[1].items.every((x) => x.match_settings === false));
+  assert.ok(posts[1].items.every((x) => x.match_settings === false && x.direct_check === false));
   await p.reload();
   await p.waitForFunction(() => document.querySelector("#batchCount").textContent.includes("2 / 2"));
   assert.equal(posts.length, 2);

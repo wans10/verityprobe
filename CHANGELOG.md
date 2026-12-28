@@ -1,3 +1,20 @@
+# VerityProbe 0.4.1
+
+## 从 0.3.1 升级
+
+- 标准档现在会复查同厂商直接替换的迹象。逐题剔除后，若差异仍然指向同一份参考，报告会说明判断依据。筛查沿用已采集的回答。
+- 在工作台或 CLI 选择「直接替换核验」即可按 V3 签名基准对齐短答参数，复查 180 条短答。每个目标计划 203 次探针，预检和重试另计。此选项提高部分题目的输出上限，可能增加费用。
+- 新增实验性「双轮复核」，默认关闭。标准档 GPT 或 Gemini 核验遇到推理设置不一致，且短答和分词计数都明显偏离时，才可能对同一目标追加最多 193 次收费请求。该选项与「直接替换核验」「按签名基准发送请求」互斥。
+- 两轮都满足条件时，报告可提示疑似换模。设置不一致时，相似度和实际型号仍留空。证据不足时保留原结论。协议转换、系统提示词和计量方式也可能造成偏移。详见[判定条件和局限](benchmarks/answer_review.md)。
+- 修复触发强制停止后，同组排队请求仍可能发出的问题。双端实时对照会同时停发两端的排队请求，已发送的请求仍可能计费。
+- 内置 12 份 V3 签名参考，无需另行采集。安装包不包含管理员的私有对照。升级前请等待当前任务完成并备份数据。源码版运行 `uv sync --locked`，容器部署请参阅[部署说明](DEPLOYMENT_ZH.md)。
+
+## Changes since 0.3.1
+
+Standard registry scans now check for direct substitutions within a provider. The optional `--direct-check` preset aligns short-answer settings, reuses 180 replies for a second analysis and raises some output limits. A hard stop cancels queued probes across both ends of a live comparison. Requests already in flight may still incur charges.
+
+The experimental `--repeat-check` option is off by default. For eligible GPT and Gemini scans with incompatible reasoning settings, it can add up to 193 billable requests per target. Choose it separately from `--direct-check` and `--match-settings`. Repeated shifts may warrant a warning. They cannot establish the underlying model or intent. The twelve signed V3 profiles are unchanged.
+
 # VerityProbe 0.3.1
 
 - 工作台支持自定义地址、两个可选预设和按厂商分组的型号菜单。地址默认留空，可以手动指定模型别名、对照 ID 和协议。切换地址的来源或官方厂商时会清除相应密钥。

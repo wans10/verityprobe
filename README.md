@@ -4,7 +4,7 @@ Compare an LLM relay with a direct provider endpoint, then look for candidate fa
 
 **[Live demo · 在线预览](https://wans10.github.io/verityprobe/)** · Try batch verification with simulated data. No API key required.
 
-[Get started](#quick-start) · [0.3.1 release notes](CHANGELOG.md) · [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
+[Get started](#quick-start) · [0.4.1 release notes](CHANGELOG.md) · [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
 
 We thank [LLM Hub](https://www.llmhub.com.cn/) for providing access to language models.
 
@@ -64,6 +64,24 @@ A first-place ranking measures relative similarity. When a rival family's decodi
 **Retest details in `0.3.0`.** A V3 standard scan can explain missing long tasks, incomplete usage, routing alerts and sensitivity to individual prompts. For unusually broad shifts, a supplementary check requires 11 or 12 matching tokenizer deltas and matching input deltas for four completed hard tasks. Both prompt groups must still differ after any two prompts are omitted from either group. Missing values stay missing. See [evidence requirements](benchmarks/within_provider.md) and `reference_info.broad_shift` or `reference_info.retest_detail`. This check never requests another scan.
 
 **Routing alert precision.** Standard registry verification checks the sensitivity of a directional, rare-answer or joint alert when the verdict calls for a retest, both sets have 180 valid short answers, recorded settings are comparable and no instability was detected. It reruns the same comparisons with 49,999 permutations instead of 999. The report keeps the original warning and records whether the alert recurs under `reference_info.routing_precision`. No additional model calls are made. The repeated calculation uses the same observations.
+
+**Direct substitution in 0.4.1**　A standard scan with the complete V3 library compares the declared model with three alternatives from the same provider. For unresolved cases, one additional check asks whether the answers still favor the same alternative over the claim after removing each prompt in turn. The check reuses existing answers, requires complete long tasks and makes no additional API calls. A warning cannot establish the actual model ID. See the [criteria and simulations](benchmarks/direct_substitution.md).
+
+### Direct substitution preset
+
+In **Registry → Standard**, select **Direct substitution check** or add `--direct-check` to `verityprobe verify`. This optional preset needs all 12 V3 references. Use the matching native protocol and specify the reference ID when testing an alias. It enables the signed short-answer settings automatically. No official provider key is needed.
+
+The preset allows 256 output tokens per short answer and tokenizer probe, and 1,024 per behavior or hard task. The standard plan still has 203 probes, plus preflight and possible transport retries. **The larger limits may increase costs.** Truncated answers are excluded without raising the limit. When long-task limits differ from the regular signed setup, the initial alert is checked again without style and hard-task scores. See `reference_info.direct_check` for the limits and task completion counts. The [offline repeat experiment](benchmarks/direct_substitution.md) is separate and never triggers requests or alerts.
+
+**Handling truncated tokenizer replies**　The direct preset can retain a validated input count when one tokenizer reply hits its output limit. It discards the truncated text without requesting another answer. Some unresolved results show a reference to check next. The same reference must stay closest after any two prompts are omitted. This suggestion cannot establish the served model ID. See [measurement safeguards and retest criteria](benchmarks/direct_substitution.md).
+
+**Answer-only review**　The direct preset checks whether the 180 short answers differ from all four references for the declared provider. This step reuses existing responses and ignores token metering. A lead recommends another independent scan. It leaves the verdict and identity unchanged. Operators with separately collected controls can opt into a local comparison. The extra private data is excluded from the package. Without it, the review uses only the declared provider’s references. See [method and limitations](benchmarks/answer_review.md).
+
+When reasoning settings make a standard GPT or Gemini scan inconclusive, the report can suggest how to repeat it. Optional local v2 controls pair 12 input-token deltas with the short answers from the same enrollment. Only agreement on one control after quality checks can prioritize a retest. The review sends no additional requests and leaves the verdict unchanged.
+
+### Experimental repeat check
+
+This option is off by default. It cannot be combined with `--direct-check` or `--match-settings`. Use `--repeat-check` for ordinary standard GPT or Gemini registry checks. When reasoning settings differ and both short answers and token deltas shift, it may send up to 193 extra billable requests per target. Only reproducible shifts can add a warning. No private controls are required and no source is identified. See [conditions and limitations](benchmarks/answer_review.md).
 
 ### Match signed request settings
 
@@ -334,6 +352,12 @@ Given seven answers from one model, how often is the next answer new? Compare a 
 Each prompt needs at least two families and each included model needs at least eight valid answers with 80% coverage. A quick scan alone is too small. The gap describes the current library. It did not consistently predict higher detection rates than fixed focused sampling. See the [method and held-out comparisons](benchmarks/probe_quality.md).
 
 Run `verityprobe probe-lab --examples` to try bilingual [rule-switching tasks](benchmarks/rule_pairs.md) for Claude and Gemini. Use `--demo` to simulate screening and validation on fresh inputs. Add `--stops` to see how truncation removes affected comparisons. Ring updates now use one round. These offline exercises have no established identification accuracy and do not affect scan verdicts or request counts.
+
+Use `verityprobe probe-lab --lexical --examples --demo` to explore 16 [short word and naming prompts](benchmarks/lexical.md). The offline exercise uses synthetic answers to explain selection, new observations and abstention. It sends no requests and does not change verification results.
+
+Run `verityprobe probe-lab --paired-format --examples --demo` to compare [prompt language and output format](benchmarks/paired_format.md) on the same eight tasks. This offline demo separates truncation from malformed replies and missing observations. It uses synthetic outcomes only.
+
+Use `verityprobe probe-lab --choice --examples --demo` for [English multiple-choice comparisons](benchmarks/choice.md). Three short tasks illustrate paired scoring, missing data and independent confirmation. Synthetic examples never affect verification.
 
 **Long-form style experiment.** On six fixed prompts from EQ-Bench, the current style distance ranked the matching label first in 34 of 55 comparisons. An experimental measure reached 49, falling to 33 when the query used six different topics. The analysis used 4,437 public English writing samples across both cohorts. The new measure stays offline. See [topic changes, absent IDs and mixed routing](benchmarks/writing_style.md).
 

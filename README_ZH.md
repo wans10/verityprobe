@@ -4,7 +4,7 @@
 
 **[在线预览](https://wans10.github.io/verityprobe/)** · 使用模拟数据体验批量核验，无需 API 密钥。
 
-[快速开始](#快速开始) · [0.3.1 版本说明](CHANGELOG.md) · [English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
+[快速开始](#快速开始) · [0.4.1 版本说明](CHANGELOG.md) · [English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
 
 感谢 [LLM Hub](https://www.llmhub.com.cn/) 为 VerityProbe 提供模型支持。
 
@@ -64,6 +64,24 @@ uv run verityprobe verify --base-url https://relay.example/v1 --model gpt-6-luna
 **为什么建议复测**　从 `0.3.0` 起，报告可说明长题不足、用量缺失、分流提示或个别题目对结果的影响。对于大范围偏移，V3 标准档另行核对至少 11 项实测分词增量和四道完整难题的输入计数。两组短答在各自去掉任意两题后仍须显著偏离声明。缺失项保持缺失，不自动发起复测。详见[条件与限制](benchmarks/within_provider.md)、`reference_info.broad_shift` 和 `reference_info.retest_detail`。
 
 **复核路由告警**　在标准档指纹库核验中，若方向检查、少见回答检查或两项联合检查触发复测提示，且双方各 180 条短答完整、设置可比、没有已知不稳定信号，程序会用同一批回答把置换次数从 999 提高到 49,999。报告保留原提示，并说明复算时是否再次报警。复算不增加模型请求，不能替代独立采样。JSON 详情见 `reference_info.routing_precision`。
+
+**同厂商直接替换复核**　使用完整 V3 指纹库进行标准档核验时，程序会对照声明型号和同厂商另外三款型号。部分仍需复测的结果会多做一步检查，逐一去掉每道短答题，看剩余回答是否始终更接近同一份其他参考。这一步要求长题全部完成，复用已有回答，不增加 API 调用。告警无法确认实际型号。详见[判定条件与模拟](benchmarks/direct_substitution.md)。
+
+### 直接替换核验预设
+
+在「指纹库核验」选择标准档，勾选「直接替换核验」，或在 `verityprobe verify` 命令中加入 `--direct-check`。该预设默认关闭，需要完整的 12 份 V3 签名参考。使用对应的原生协议，别名需另填对照 ID。预设自动对齐签名库的短答参数，无需再勾选其他选项，也无需官方密钥。
+
+短答和分词题的输出上限为 256 Token，行为题和难题统一为 1,024 Token。每个目标仍为 203 次探针，预检和可能的网络重试另计。**提高上限可能增加费用。** 截断答案会被排除，截断后不自动扩额。如果长题上限与常规签名核验不同，初次告警还要去掉文风和难题成绩复核。单份报告的 `reference_info.direct_check` 与批量导出均记录上限和长题完成情况。[多轮离线实验](benchmarks/direct_substitution.md) 单独运行，不会触发额外采样或更新判定。
+
+**分词计数与复测建议**　仅在直接替换预设中，如果一条分词测量因输出触顶而截断，程序可保留通过检查的输入计数。截断文字仍被丢弃，不补发请求。部分“建议复测”结果还会说明同厂商四份参考中哪一份最接近。只有去掉任意两题后仍保持领先才给出这条新线索。建议的复测对象不能确认实际型号。详见[计数保护和复测条件](benchmarks/direct_substitution.md)。
+
+**短答独立复查**　启用“直接替换核验”时，程序还会单独查看 180 条短答，比较它们与声明厂商四份基准的分布。该步骤不使用分词用量，不发新请求。结果只提示是否值得另取样本复测，不能指认替代厂商，也不改变主判定。有独立对照统计的管理员可以选配本地交叉检查。安装包不含这些私有统计，未配置时只做声明厂商复查。详见[检查条件与局限](benchmarks/answer_review.md)。
+
+当普通标准档的 GPT 或 Gemini 核验因推理设置不一致而无法判定时，报告会提示复测协议。管理员可配置含 12 项分词增量的第二版本地对照。仅在短答与分词计数都支持同一份对照且通过质量检查时，才建议优先复测。不会自动发送新请求或改变正式结论。
+
+### 实验性双轮复核
+
+默认关闭，不能与 `--direct-check` 或 `--match-settings` 同时启用。常规标准档可选 `--repeat-check`。若 GPT 或 Gemini 推理设置不一致且短答、分词均明显偏移，每个目标最多追加 193 次请求，可能产生费用。两轮均通过严格复核才新增疑似替换告警。这个选项不需要国产参考文件，不能识别真实来源。详见[双轮条件与限制](benchmarks/answer_review.md)。
 
 ### 按签名基准设置请求参数
 
@@ -340,6 +358,12 @@ uv run verityprobe restore-fingerprint "$PROFILE_ID" --version "$VERSION" --curr
 每道题至少需要两个家族，每个计入的型号须有至少 8 条有效回答且有效率不低于 80%。快速档单份样本不足。差值只能反映本地库里的差异。在公开回答上，以评分自动选题没有稳定胜过现有集中采样。[查看计算方法和未采用自动换题的原因](benchmarks/probe_quality.md)。
 
 运行 `verityprobe probe-lab --examples` 查看为 Claude 和 Gemini 设计的[中英文规则切换题](benchmarks/rule_pairs.md)。添加 `--demo` 可离线模拟初筛和新题盲测，`--stops` 演示截断后如何停止无效的对照组。数字环改为一轮更新。上述命令均不调用模型。这套实验尚无可靠的真实识别率，不改变正式核验或默认请求量。
+
+运行 `verityprobe probe-lab --lexical --examples --demo` 查看 16 道[短答偏好实验题](benchmarks/lexical.md)，用模拟回答演练初筛、独立验证与保留判断。此命令不调用模型，也不会改变正式判定。
+
+运行 `verityprobe probe-lab --paired-format --examples --demo` 查看[提示语言与输出格式对照](benchmarks/paired_format.md)。同一任务分别用中英文提问，要求回答字母或汉字。离线演示用模拟数据区分截断、格式错误与缺失，不参与判定。
+
+运行 `verityprobe probe-lab --choice --examples --demo` 查看[英文选择题对照](benchmarks/choice.md)，用逻辑排序、指令筛选和队列操作演练初筛及新题验证。命令完全离线，不参与正式判定。
 
 **长文风格实验**使用 EQ-Bench 的 4,437 篇公开英文写作回答。固定六题，按现有风格距离排名，主组 55 次有 34 次正确型号排第一，实验方法有 49 次。把测试题换成另外六个题干后，实验方法降至 33 次。仅看文风容易把近似型号混淆，实验方法未用于默认扫描。[查看不同题组、型号缺席与部分分流的结果](benchmarks/writing_style.md)。
 

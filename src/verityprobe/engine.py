@@ -8,18 +8,22 @@ import time
 import uuid
 from collections.abc import Callable, Coroutine
 from contextlib import nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, TypeVar
 
-from verityprobe import native_usage, reasoning
+from verityprobe import native_usage, reasoning, repeat_run
+from verityprobe.answer_review import attach_answer_review
 from verityprobe.bursts import Rounds, burst_test
 from verityprobe.coded import CodedRow, align, coded, signed_version
 from verityprobe.config import find_secret_value, infer_family_from_model_name, sanitize_payload
 from verityprobe.count_conflict import attach_count_conflict
-from verityprobe.cross_provider import attach_cross_provider
+from verityprobe.cross_provider import _original_panel, attach_cross_provider
+from verityprobe.direct_substitution import attach_direct_substitution
 from verityprobe.directional_shift import attach_directional_shift
 from verityprobe.family_hint import with_family_hint
 from verityprobe.family_review import attach_family_review, metering_review
+from verityprobe.fixed_contrast import attach_fixed_contrast
 from verityprobe.models import (
     PROBE_PACK_VERSION,
     EndpointConfig,
@@ -62,12 +66,15 @@ from verityprobe.probes.tokenizer import (
 from verityprobe.profile_health import profile_health
 from verityprobe.prompt_shift import attach_prompt_shift
 from verityprobe.providers import (
+    DIRECT_LONG_LIMIT,
     MOCK_PERSONAS,
     MockLLMBackend,
     ReferenceSettingsError,
     UnifiedLLMClient,
+    reference_controls,
 )
 from verityprobe.registry import FingerprintRegistry, enrollment_id
+from verityprobe.retest_contrast import attach_retest_contrast
 from verityprobe.routing import (
     FOLLOWUP_LIMIT,
     FOLLOWUP_REPEATS,
@@ -86,6 +93,7 @@ from verityprobe.routing import (
     within_scan_drift,
 )
 from verityprobe.schedule import MAX_SPLIT_DELAY, SplitSchedule, reference_guard, window_quality
+from verityprobe.settings_review import attach_settings_review
 from verityprobe.sibling import identification_comparison, sibling_check
 from verityprobe.sibling_retest import attach_sibling_retest, sibling_retest
 from verityprobe.stats import (
@@ -110,20 +118,72 @@ ProgressCallback = Callable[[dict[str, Any]], None]
 _T = TypeVar("_T")
 
 
+# Forward fatal errors across directly awaited probe groups (both sides of
+# live A/B). A detached task may inherit a context but must not stop its creator.
+_Stop = Callable[[BaseException, asyncio.Task[Any] | None], None]
+_parent_stop: ContextVar[tuple[asyncio.Task[Any] | None, _Stop] | None] = ContextVar(
+    "verityprobe_parent_stop", default=None
+)
+
+
 async def _gather(*jobs: Coroutine[Any, Any, _T]) -> list[_T]:
     """Drain all siblings before propagating a failed or cancelled probe.
 
     Plain gather leaves its siblings running on an exception. Apply this at
     both levels so neither queued probes nor a peer at a barrier outlive a scan.
     """
-    tasks = [asyncio.create_task(job) for job in jobs]
+    # Cancel from the failing child. By the time gather wakes the parent,
+    # a released semaphore can already have admitted queued HTTP calls.
+    pending = dict(enumerate(jobs))
+    tasks: list[asyncio.Task[_T]] = []
+    failure: BaseException | None = None
+
+    parent = asyncio.current_task()
+    outer = _parent_stop.get()
+
+    def stop(exc: BaseException, source: asyncio.Task[Any] | None) -> None:
+        nonlocal failure
+        if failure is not None:
+            return
+        failure = exc
+        for sibling in tasks:
+            if sibling is not source and not sibling.done() and not sibling.cancelling():
+                sibling.cancel()
+        if outer is not None and outer[0] is parent:
+            outer[1](exc, parent)
+
+    async def run(index: int) -> _T:
+        if failure is not None:
+            raise asyncio.CancelledError
+        current = asyncio.current_task()
+        token = _parent_stop.set((current, stop))
+        try:
+            return await pending.pop(index)
+        except BaseException as exc:
+            stop(exc, current)
+            raise
+        finally:
+            _parent_stop.reset(token)
+
     try:
+        for index in range(len(jobs)):
+            tasks.append(asyncio.create_task(run(index)))
         return await asyncio.gather(*tasks)
-    except BaseException:
+    except BaseException as exc:
         for task in tasks:
-            task.cancel()
+            if not task.done() and not task.cancelling():
+                task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # A sibling's cancellation callback can arrive before the root error.
+        if failure is not None and isinstance(exc, asyncio.CancelledError) and not (
+            parent and parent.cancelling()
+        ):
+            raise failure from None
         raise
+    finally:
+        # A wrapper may be cancelled before its first instruction.
+        for job in pending.values():
+            job.close()
 
 
 def _emit(cb: ProgressCallback | None, event: dict[str, Any]) -> None:
@@ -218,6 +278,12 @@ def _compare_layers(
     return short, tokenizer, style, hard, tail
 
 
+def require_direct_panel(refs: list[FingerprintProfile]) -> None:
+    """Validate before preflight, including every entry in an enqueued batch."""
+    if not _original_panel(refs) or any(signed_version(p) != 3 for p in refs):
+        raise ReferenceSettingsError("直接替换核验需要完整的 12 份 V3 签名参考，本次未调用目标接口。")
+
+
 class VerityProbeEngine:
     """Collect and compare fingerprints for verification and attribution."""
 
@@ -244,6 +310,7 @@ class VerityProbeEngine:
         progress_offset: int = 0,
         progress_total_override: int | None = None,
         tokenizer_only: bool = False,
+        observation: repeat_run.Observation | None = None,
         followup_ids: list[str] | None = None,
         ordered_answers: Rounds | None = None,
         schedule: SplitSchedule | None = None,
@@ -259,6 +326,9 @@ class VerityProbeEngine:
         beh_probes = BEHAVIORAL_PROBES
         hard_probes = get_hard_probes_for_depth(depth)
 
+        repeating = observation is not None and observation.deltas is not None
+        if repeating:
+            beh_probes, hard_probes = [], []
         if followup_ids is not None:
             st_probes = [PROBE_BY_ID[pid] for pid in followup_ids]
             trials_per_probe = FOLLOWUP_REPEATS
@@ -273,7 +343,7 @@ class VerityProbeEngine:
             st_probes, beh_probes, hard_probes = [], [], []
             trials_per_probe = 0
 
-        sem = asyncio.Semaphore(self.concurrency)
+        sem = asyncio.Semaphore(1 if repeating else self.concurrency)
         all_responses: list[LLMResponse] = []
         task_observations = TaskObservations(capture_panel=capture_panel)
         total_prompt_tokens = 0
@@ -284,6 +354,8 @@ class VerityProbeEngine:
 
         def _record(resp: LLMResponse) -> None:
             nonlocal total_prompt_tokens, total_completion_tokens, error_count, empty_count, done_count
+            if observation is not None:
+                observation.record(resp, self.client.sampling_settings(endpoint))
             all_responses.append(resp)
             if resp.raw_error:
                 error_count += 1
@@ -303,6 +375,7 @@ class VerityProbeEngine:
 
         # 1) Layer 2: Differential tokenizer probing
         tok_prompt_counts: dict[str, int | None] = {}
+        truncated_counts: dict[str, int | None] = {}
 
         async def _run_tok(key: str, prompt: str) -> None:
             async with sem:
@@ -315,7 +388,16 @@ class VerityProbeEngine:
                     probe_kind="tokenizer",
                 )
             _record(resp)
-            tok_prompt_counts[key] = resp.prompt_tokens if not resp.raw_error and (resp.prompt_tokens or 0) > 0 else None
+            count = resp.prompt_tokens
+            if repeating and (
+                type(count) is not int or count <= 0
+                or (key != "__baseline__" and count - tok_prompt_counts["__baseline__"] != observation.deltas[key])
+            ):
+                raise repeat_run.EndRepeat("meter")
+            if resp.truncated and resp.raw_error:
+                measured = resp._measured_tokenizer_input
+                truncated_counts[key] = measured if measured == count else None
+            tok_prompt_counts[key] = count if not resp.raw_error and (count or 0) > 0 else None
             _emit(
                 progress_cb,
                 {
@@ -332,6 +414,18 @@ class VerityProbeEngine:
         ]
         await _gather(*tok_tasks)
 
+        # Accept a single metered input only in an otherwise complete panel.
+        # The baseline affects all deltas. Reject inconsistent or partial panels.
+        retained = False
+        if len(truncated_counts) == 1 and len(tok_ids) == len(TOKENIZER_PAYLOADS):
+            combined = {**tok_prompt_counts, **truncated_counts}
+            base = combined.get("__baseline__")
+            if (
+                type(base) is int and 0 < base <= 10_000_000
+                and all(type(combined[k]) is int and base < combined[k] <= 10_000_000 for k in tok_ids)
+            ):
+                tok_prompt_counts = combined
+                retained = True
         baseline_pt = tok_prompt_counts.get("__baseline__")
         deltas: dict[str, int] = {}
         if baseline_pt is not None and baseline_pt >= 0:
@@ -473,6 +567,8 @@ class VerityProbeEngine:
                     st_prompt_tokens[probe_id].add(int(resp.prompt_tokens))
                 raw_key = " ".join(resp.text.strip().lower().split())
                 ans = normalize_single_token_answer(probe_id, resp.text)
+                if repeating and not ans:
+                    raise repeat_run.EndRepeat("quality")
                 if ans:
                     st_counts[probe_id][ans] = st_counts[probe_id].get(ans, 0) + 1
                     task_observations.add("short", probe_id, resp)
@@ -609,6 +705,12 @@ class VerityProbeEngine:
             "completion_tokens": total_completion_tokens,
             "duration_s": round(time.perf_counter() - t_start, 2),
         }
+        if truncated_counts:
+            stats["tokenizer_truncation"] = {
+                "probes": sorted(truncated_counts),
+                "input_retained": retained,
+                "measured_deltas": len(deltas),
+            }
         if not protocol_dna.constant_template_suspect:
             if not tokenizer_only and followup_ids is None:
                 stats["_task_observations"] = task_observations.summary()
@@ -1041,6 +1143,8 @@ class VerityProbeEngine:
         candidate_profiles: list[FingerprintProfile] | None = None,
         mode_label: str = "registry",
         match_settings: bool = False,
+        direct_check: bool = False,
+        repeat_check: bool = False,
         recheck_siblings: bool = False,
         signed_pair: bool = False,
         reasoning_check: bool = False,
@@ -1058,13 +1162,26 @@ class VerityProbeEngine:
             signed_pair and (not identify_only or depth != "standard" or recheck_siblings)
         ):
             raise ReferenceSettingsError("签名库双型号比较仅限标准档溯源，不能同时开启逐题复核。")
-        if type(match_settings) is not bool or (match_settings and (depth != "standard" or mode_label != "registry")):
+        if type(direct_check) is not bool or type(match_settings) is not bool:
+            raise ReferenceSettingsError("采样开关必须为布尔值。")
+        if type(repeat_check) is not bool or (
+            repeat_check and (depth != "standard" or mode_label != "registry" or direct_check or match_settings)
+        ):
+            raise ReferenceSettingsError("双轮复核仅适用于普通标准档指纹库核验，不能同时选择参数对齐。")
+        match_settings = match_settings or direct_check
+        if match_settings and (depth != "standard" or mode_label != "registry"):
             raise ReferenceSettingsError("对齐签名参数仅适用于标准档指纹库核验。")
         if type(recheck_siblings) is not bool or (
             recheck_siblings and (not identify_only or depth not in ("standard", "deep"))
         ):
             raise ValueError("逐题复核仅适用于标准或深度溯源识别")
         snapshot = candidate_profiles if candidate_profiles is not None else self.registry.reference_profiles()
+        if repeat_check:
+            snapshot = [p.model_copy(deep=True) for p in snapshot if coded(p)]
+            require_direct_panel(snapshot)
+            repeat_run.require_claim(snapshot, claimed, target_endpoint.provider)
+        elif direct_check:
+            require_direct_panel([p for p in snapshot if coded(p)])
         pair = select_pair(target_endpoint, snapshot) if signed_pair else None
         ranges = reasoning.require_ranges(pair) if reasoning_check else None
         if usage_check:
@@ -1076,7 +1193,7 @@ class VerityProbeEngine:
         )
         exact = [p for p in candidates if p.model_id.strip().casefold() == claimed.strip().casefold()]
         ref = exact[0] if len(exact) == 1 and not identify_only else None
-        if match_settings and ref is None:
+        if (match_settings or repeat_check) and ref is None:
             raise ReferenceSettingsError("找不到唯一的同名签名基准，本次未调用目标接口。")
         local_tok = None
         if not identify_only and ref is None and infer_family_from_model_name(claimed) == "openai":
@@ -1106,7 +1223,21 @@ class VerityProbeEngine:
                 probe_stats={"total_calls": 0, "depth": depth, "duration_s": 0.0},
                 reference_info={"type": "identify" if identify_only else "none", "candidates_compared": 0},
             )
-        if pair:
+        plan = None
+        if direct_check:
+            _, defaults = reference_controls(target_endpoint, ref)
+            plan = {
+                "long_limit": DIRECT_LONG_LIMIT,
+                "baseline_behavior_limit": defaults.min_tokens_beh,
+                "baseline_hard_limit": defaults.min_tokens_hard,
+                "different_limits": (
+                    defaults.min_tokens_beh != DIRECT_LONG_LIMIT
+                    or defaults.min_tokens_hard != DIRECT_LONG_LIMIT
+                ),
+                "long_review": False,
+            }
+            scope = self.client.use_reference(target_endpoint, ref, direct_check=True)
+        elif pair:
             scope = self.client.use_reference(target_endpoint, pair[0], pair=True)
         elif match_settings:
             scope = self.client.use_reference(target_endpoint, ref)
@@ -1131,8 +1262,12 @@ class VerityProbeEngine:
             def on_initial(event):
                 _emit(progress_cb, {**event, "total": event["total"] + reasoning.LIMIT})
 
+            observation = (
+                repeat_run.Observation(settings=self.client.sampling_settings(scan_endpoint))
+                if repeat_check else None
+            )
             target_fp, t_stats = await self.collect_fingerprint(
-                scan_endpoint, depth=depth, label="目标接口",
+                scan_endpoint, **({"observation": observation, "progress_total_override": 396} if repeat_check else {}), depth=depth, label="目标接口",
                 progress_cb=on_initial if ranges else progress_cb,
                 tokenizer_only=ref is None and len(families) < 2,
                 capture_panel=bool(pair and all(p._task_panel for p in pair)),
@@ -1221,6 +1356,45 @@ class VerityProbeEngine:
                 st_cmp, tok_cmp, style_cmp, target_fp.protocol_dna, hard_cmp=hard_cmp, api_tail_cmp=api_tail_cmp,
                 sampling_mismatch=ref_sampling_mismatch,
             )
+            if plan:
+                plan["tasks"] = task_coverage(target_fp)
+                ref_info["direct_check"] = plan
+                # A changed ceiling can affect style and hard scores. Require
+                # independent short evidence before calling a substitution.
+                if (plan["different_limits"] and verdict == "FAKE_SPOOFED"
+                        and fuse_verification_verdict(
+                            st_cmp, tok_cmp, {}, target_fp.protocol_dna, api_tail_cmp=api_tail_cmp,
+                        )[0] != "FAKE_SPOOFED"):
+                    plan["long_review"] = True
+                    verdict, confidence = "SUSPICIOUS_MODIFIED", 0.0
+                    summary_zh = "长题输出上限与原配置不同，移除长题后告警不成立。请复核短答。"
+                    summary_en = (
+                        "The long-task ceiling changed. The alert did not persist without "
+                        "long tasks. Review the short answers."
+                    )
+                # A retained input may complete the panel, but must not create
+                # a count-driven alarm by itself. Removing the baseline removes
+                # all deltas. Preserve the separate long-ceiling guard as well.
+                truncation = t_stats.get("tokenizer_truncation", {})
+                if verdict == "FAKE_SPOOFED" and truncation.get("input_retained"):
+                    (probe,) = truncation["probes"]
+                    reduced = {}
+                    if probe != "__baseline__":
+                        tok = target_fp.tokenizer.model_copy(deep=True)
+                        tok.deltas.pop(probe)
+                        reduced = compare_tokenizer_profiles(tok, ref.tokenizer)
+                    if fuse_verification_verdict(
+                        st_cmp, reduced, {} if plan["different_limits"] else style_cmp,
+                        target_fp.protocol_dna, None if plan["different_limits"] else hard_cmp,
+                        api_tail_cmp, sampling_mismatch=ref_sampling_mismatch,
+                    )[0] != "FAKE_SPOOFED":
+                        plan["count_review"] = True
+                        verdict, confidence = "SUSPICIOUS_MODIFIED", 0.0
+                        summary_zh = "去掉截断项的输入计数后，告警证据不足。请独立复测分词计数。"
+                        summary_en = (
+                            "The alert depended on an input count from a truncated reply. "
+                            "Check token counts in a fresh scan."
+                        )
             # Confirm the strong warning needs the count layer before considering
             # any disagreement. Retain the original measurements and red flags.
             if (verdict == "FAKE_SPOOFED" and coded(ref) and not ref_sampling_mismatch
@@ -1422,6 +1596,41 @@ class VerityProbeEngine:
             if not unstable:
                 attach_within_provider(report, target_fp, ref, candidates)
             attach_retest_detail(report, target_fp, ref, candidates, unstable=unstable)
+            attach_direct_substitution(report, target_fp, ref, candidates)
+            attach_fixed_contrast(report, target_fp, ref, candidates)
+        if ref is not None and ref_sampling_mismatch and not match_settings:
+            if repeat_check:
+                attach_settings_review(report, target_fp, ref, candidates, allow_repeat=True)
+            else:
+                attach_settings_review(report, target_fp, ref, candidates)
+        if repeat_check:
+            await repeat_run.run(
+                self, target_endpoint, report, target_fp, t_stats, snapshot, observation, progress_cb, t0
+            )
+        if plan:
+            attach_retest_contrast(report, target_fp, ref, candidates)
+            attach_answer_review(report, target_fp)
+            tasks = plan["tasks"]
+            report.summary_zh += (
+                f" 直接替换核验使用 V3 短答参数，长题上限 {DIRECT_LONG_LIMIT:,} Token。"
+                f"完整行为题 {tasks['behavior_completed']}/6、难题 {tasks['hard_completed']}/4。"
+            )
+            report.summary_en += (
+                f" Direct check used V3 short-answer settings and {DIRECT_LONG_LIMIT:,} tokens per long task."
+                f" Completed {tasks['behavior_completed']}/6 behavior and {tasks['hard_completed']}/4 hard tasks."
+            )
+            if plan["different_limits"]:
+                report.summary_zh += " 长题上限与常规签名核验不同，可能影响评分。"
+                report.summary_en += " The changed long-task limits may affect scores."
+            if truncation := t_stats.get("tokenizer_truncation"):
+                plan["tokenizer_truncation"] = truncation
+                n = truncation["measured_deltas"]
+                if truncation["input_retained"]:
+                    report.summary_zh += f" 一次分词回复截断，仅使用接口实报的输入计数，已测得 {n}/12 项分词增量。"
+                    report.summary_en += f" One tokenizer reply was cut short. Only its reported input count was used. Measured {n}/12 token deltas."
+                else:
+                    report.summary_zh += f" 分词回复截断，未采用截断项的计数，已测得 {n}/12 项分词增量。"
+                    report.summary_en += f" Counts on truncated tokenizer replies were excluded. Measured {n}/12 token deltas."
         if pair:
             attach_pair_review(report)
             if ranges is not None:

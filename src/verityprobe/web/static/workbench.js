@@ -35,6 +35,16 @@ const workbench = (() => {
     model: ["模型 ID", "Model ID"],
     shared_model: ["共享模型 ID", "Shared model ID"],
     baseline: ["对照基准", "Reference"],
+    repeat_check: ["双轮复核（实验性，可能增加费用）", "Repeat check (experimental, may cost extra)"],
+    repeat_detail: [
+      "仅用于 GPT、Gemini 普通标准档。推理设置不一致且短答和分词均明显偏离时，按当前设置最多追加 193 次请求。每个目标首轮 203 次探针，预检及首轮重试另计。不能确认替代来源。",
+      "Standard GPT or Gemini checks only. If reasoning settings differ and both answers and counts shift, repeat up to 193 requests with the current settings. Each initial scan uses 203 probes, plus preflight and initial retries. No substitute is identified.",
+    ],
+    direct_check: ["直接替换核验（V3 标准档）", "Direct substitution check (V3 standard)"],
+    direct_detail: [
+      "适合检查整批换模。自动对齐签名库的短答参数，长题上限统一为 1,024 Token，以减少截断。可能增加费用。请选择对应的原生协议。短答复查复用本次回答，仅提示是否需要另取样本。",
+      "Check whole-model substitutions using signed short-answer settings and a 1,024-token ceiling for long tasks to reduce truncation. Costs may increase. Use the native protocol. The short-answer review reuses replies and may suggest a fresh scan.",
+    ],
     match_settings: ["按签名基准发送请求（标准档）", "Use signed request settings (standard)"],
     match_detail: [
       "仅用签名库。请选相同协议。对齐推理与温度，短答和分词每次最多 256 个输出 Token，V3 新增六款的行为题和难题每题最多 1,024 个输出 Token，费用可能增加。接口拒绝参数时不自动切换。",
@@ -185,7 +195,7 @@ const workbench = (() => {
   // Read only the active layout. Editing a model must not recreate credential fields.
   function referenceHints() {
     const kind = layout();
-    const signed = $("vMatchSettings").checked;
+    const signed = $("vMatchSettings").checked || $("vDirectCheck").checked;
     const matches = new Set();
     const opus = (id) => id.toLowerCase().replaceAll(".", "-") === "claude-opus-5-6";
     let largerBudget = false;
@@ -221,7 +231,15 @@ const workbench = (() => {
         ` References with incomplete tasks can only screen for drift (${limited.join(", ")}). Consider live A/B.`,
       );
     }
-    return largerBudget;
+    if (!live() && value("vDepth") === "standard" && !signed &&
+        [...matches].some((id) => ["gpt-6-luna", "gpt-6.1-terra"].includes(id) &&
+          state.profiles.some((p) => p.distributed && p.model_id.toLowerCase() === id))) {
+      $("registryNote").textContent += t(
+        " Luna 和 Terra 的默认推理设置可能与基准不同。建议选择直接替换核验或按签名基准发送请求。",
+        " Luna and Terra defaults can differ from the reference. Consider a direct check or signed settings.",
+      );
+    }
+    return largerBudget && !$("vDirectCheck").checked;
   }
 
   function estimate() {
@@ -231,10 +249,15 @@ const workbench = (() => {
     $("probeCount").textContent = probes.toLocaleString("en-US");
     const extra = live() && $("vAdaptive").checked ? count * 200 : 0;
     $("costHint").textContent =
+      ($("vRepeatCheck").checked
+        ? t(`双轮复核最多另加 ${count * 193} 次请求，可能增加费用。`, `Repeat checks may add up to ${count * 193} requests and incur fees. `)
+        : "") +
       (referenceHints()
         ? t("Opus 5.6 原生协议每道行为题上限 1,024 Token。", "Native Opus 5.6 allows 1,024 tokens per behavior task. ")
         : "") +
-      ($("vMatchSettings").checked
+      ($("vDirectCheck").checked
+        ? t("V3 短答和分词题上限 256，长题上限 1,024 Token，可能增加用量。", "V3 limits of 256 short-answer and tokenizer tokens and 1,024 long-task tokens may increase usage. ")
+        : $("vMatchSettings").checked
         ? t("已选择签名参数，可能增加用量。", "Signed settings may increase token usage. ")
         : "") +
       (extra ? t(`自动复测最多另加 ${extra} 次。`, `Retests can add up to ${extra} probes. `) : "") +
@@ -300,7 +323,13 @@ const workbench = (() => {
     $("liveAbOptions").classList.toggle("hidden", !live());
     const canMatch = !live() && value("vDepth") === "standard";
     $("matchSettingsGroup").hidden = !canMatch;
-    if (!canMatch) $("vMatchSettings").checked = false;
+    if (!canMatch) {
+      $("vMatchSettings").checked = false;
+      $("vDirectCheck").checked = false;
+      $("vRepeatCheck").checked = false;
+    }
+    $("matchDetail").hidden = $("vDirectCheck").checked || $("vRepeatCheck").checked;
+    $("repeatDetail").hidden = $("vDirectCheck").checked || $("vMatchSettings").checked;
     show($("officialCredentials"), !models && live());
     syncOfficialModes();
     if (models) vendorKeys();
@@ -404,7 +433,7 @@ const workbench = (() => {
       const label = r?.mode === "demo" ? t("模拟演示", "Demo") + " · " + (name || "") : r?.target_base_url;
       const target = `<strong>${escapeHtml(r?.claimed_model || name || "—")}</strong><small>${escapeHtml(label || "")}</small>`;
       let verdict;
-      if (r) verdict = verdictBadgeShort(r.verdict) + taskRoutingPanel(r, true) + crossProviderPanel(r, true) + withinProviderPanel(r, true) + directionalPanel(r, true) + promptShiftPanel(r, true) + (retestPanel(r, true) || claimCheckPanel(r, true) || reviewBadge(r) || siblingPanel(r, true));
+      if (r) verdict = verdictBadgeShort(r.verdict) + taskRoutingPanel(r, true) + crossProviderPanel(r, true) + substitutionPanel(r, true) + withinProviderPanel(r, true) + directionalPanel(r, true) + promptShiftPanel(r, true) + retestContrast(r, true) + repeatPanel(r, true) + settingsReviewPanel(r, true) + localControlPanel(r, true) + (retestPanel(r, true) || claimCheckPanel(r, true) || reviewBadge(r) || siblingPanel(r, true));
       else if (error) verdict = `<span class="fail">${escapeHtml(error)}</span>`;
       else if (status === "queued") verdict = t("等待执行", "Queued");
       else
@@ -615,11 +644,19 @@ const workbench = (() => {
       directional_shift: r?.reference_info?.directional_shift,
       within_provider: r?.reference_info?.within_provider,
       broad_shift: r?.reference_info?.broad_shift,
+      direct_substitution: r?.reference_info?.direct_substitution,
+      short_contrast: r?.reference_info?.short_contrast,
+      fixed_contrast: r?.reference_info?.fixed_contrast,
+      retest_contrast: r?.reference_info?.retest_contrast,
       retest_detail: r?.reference_info?.retest_detail,
       boundary_recheck: r?.reference_info?.boundary_recheck,
       similarity_status: r?.similarity_status,
       task_routing: r?.reference_info?.task_routing,
       matched_settings: r?.reference_info?.matched_settings,
+      direct_check: r?.reference_info?.direct_check,
+      answer_review: r?.reference_info?.answer_review,
+      settings_review: r?.reference_info?.settings_review,
+      repeat_check: r?.reference_info?.repeat_check,
       verdict: r?.verdict,
       similarity: r && hasMeasuredSimilarity(r) ? r.composite_similarity : null,
       duration_s: r?.probe_stats?.duration_s,
@@ -774,6 +811,10 @@ const workbench = (() => {
     };
     form.addEventListener("change", (e) => {
       if (e.target.name === "depthPick") updateDepth();
+      const presets = ["vDirectCheck", "vMatchSettings", "vRepeatCheck"];
+      if (e.target.checked && presets.includes(e.target.id)) {
+        for (const id of presets) if (id !== e.target.id) $(id).checked = false;
+      }
       if (e.target.id === "vOffPreset") targetFields.clearKey($("vOffKey"));
       if (e.target.name === "layout" || e.target.name === "vMode") $("verifyError").classList.add("hidden");
       refresh();
