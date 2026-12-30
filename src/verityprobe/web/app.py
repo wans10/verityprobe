@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from verityprobe import __version__, native_usage, reasoning
-from verityprobe.coded import coded
+from verityprobe.coded import coded, signed_version
 from verityprobe.config import (
     PROVIDER_PRESETS,
     get_preset_status,
@@ -229,6 +229,7 @@ class VerifyJobRequest(BaseModel):
     match_settings: bool = Field(default=False, strict=True)
     direct_check: bool = Field(default=False, strict=True)
     repeat_check: bool = Field(default=False, strict=True)
+    review_one_missing: bool = Field(default=False, strict=True)
     _signed_snapshot: list[FingerprintProfile] | None = PrivateAttr(default=None)
 
 
@@ -387,6 +388,7 @@ async def list_profiles() -> dict[str, Any]:
                 "depth": p.depth,
                 "source": p.source,
                 "distributed": coded(p),
+                "library_version": signed_version(p),
                 "pair_reference": coded(p) and p.profile_id in pair_ids,
                 "created_at": p.created_at,
                 "probe_count": len(p.single_token),
@@ -520,6 +522,8 @@ def _validate_verification(req: VerifyJobRequest, snapshot: list[FingerprintProf
         req.mode != "live_ab" or req.official_preset != "openai"
     ):
         raise HTTPException(status_code=400, detail="官方接口模式仅适用于 OpenAI 实时对照")
+    if req.review_one_missing and not req.repeat_check:
+        raise HTTPException(400, "缺答复核必须配合双轮复核使用。")
     if req.repeat_check:
         if req.mode != "registry" or req.depth != "standard" or req.match_settings or req.direct_check:
             raise HTTPException(400, "双轮复核仅用于普通标准档指纹库核验，请关闭参数对齐选项。")
@@ -615,6 +619,8 @@ async def _verify(job_id: str, req: VerifyJobRequest) -> None:
                 )
                 if req.repeat_check:
                     options = {"repeat_check": True, "candidate_profiles": req._signed_snapshot}
+                    if req.review_one_missing:
+                        options["review_one_missing"] = True
                 if req.direct_check:
                     options["direct_check"] = True
                 report = await engine.verify_against_registry(
@@ -720,6 +726,7 @@ def _prepare_batch(batch: VerifyBatchRequest) -> None:
         "match_settings",
         "direct_check",
         "repeat_check",
+        "review_one_missing",
     )
     stored: dict[str, str] = {}
     snapshot = _signed_profiles() if first.match_settings or first.direct_check or first.repeat_check else None

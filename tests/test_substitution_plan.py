@@ -25,9 +25,9 @@ def test_signed_plan_accounts_for_every_ordered_pair():
     }
     cases = result["cases"]
     assert result["library_version"] == 3
-    assert result["p0"] == {"cross_provider": 96, "downgrade": 3, "version_swap": 0}
-    assert result["controls"] == {"same_model": 12, "reverse_control": 3}
-    assert result["unclassified"] == 30
+    assert result["p0"] == {"cross_provider": 96, "downgrade": 18, "version_swap": 0}
+    assert result["controls"] == {"same_model": 12, "reverse_control": 18}
+    assert result["unclassified"] == 0
     assert len(cases) == len(providers) ** 2 == 144
     assert {(c["claimed"], c["routed"]) for c in cases} == set(product(providers, repeat=2))
     for c in cases:
@@ -82,9 +82,9 @@ def test_priority_inventory_and_matrix(monkeypatch):
     missing = set()
     assert set(report["missing_models"]) == missing
     assert all(item["in_bundle"] == (item["model"] not in missing) for item in report["models"])
-    assert report["p0"] == {"cross_provider": 96, "downgrade": 3, "version_swap": 0}
-    assert report["controls"] == {"same_model": 12, "reverse_control": 3}
-    assert report["unclassified"] == 30
+    assert report["p0"] == {"cross_provider": 96, "downgrade": 18, "version_swap": 0}
+    assert report["controls"] == {"same_model": 12, "reverse_control": 18}
+    assert report["unclassified"] == 0
     cases = report["cases"]
     assert len(cases) == len({(r["claimed"], r["routed"]) for r in cases}) == 144
     for r in cases:
@@ -119,8 +119,15 @@ def test_priority_preview_is_standard_and_uses_responses(tmp_path):
 @pytest.mark.parametrize(
     "suffix",
     [
-        None, "", "/v1/", "/v1beta", "/v1/responses", "/v1/chat/completions/",
-        "/v1/messages", "/v1beta/models/other:generateContent", "/v1beta/models",
+        None,
+        "",
+        "/v1/",
+        "/v1beta",
+        "/v1/responses",
+        "/v1/chat/completions/",
+        "/v1/messages",
+        "/v1beta/models/other:generateContent",
+        "/v1beta/models",
         "/v1/v1beta/",
     ],
 )
@@ -133,14 +140,23 @@ async def test_priority_model_request_uses_native_contract(entry, suffix):
 
     def serve(request):
         requests.append(request)
-        assert request.url.host == "offline.invalid" and request.url.port == (None if suffix is None else 8443)
-        assert request.url.query == (b"" if suffix is None else b"variant=blue") and not request.url.fragment
+        assert request.url.host == "offline.invalid" and request.url.port == (
+            None if suffix is None else 8443
+        )
+        assert (
+            request.url.query == (b"" if suffix is None else b"variant=blue")
+            and not request.url.fragment
+        )
         if request.method == "GET":
             version = "v1beta" if entry.provider == "gemini" else "v1"
             assert request.url.path == f"{prefix}/{version}/models"
-            return httpx.Response(200, json={
-                "data": [{"id": entry.model}], "models": [{"name": f"models/{entry.model}"}],
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "data": [{"id": entry.model}],
+                    "models": [{"name": f"models/{entry.model}"}],
+                },
+            )
         payload = json.loads(request.content)
         if entry.provider == "gemini":
             assert request.url.path == f"{prefix}/v1beta/models/{entry.model}:generateContent"
@@ -230,15 +246,27 @@ def test_ui_and_client_agree_on_batch_addresses_and_model_order():
     if not shutil.which("node"):
         pytest.skip("Node.js required for UI checks")
     paths = [
-        "", "/a/b", "/v1", "/V1beta/", "/v1beta//v1", "/edge/v1/messages",
-        "/v1/chat/completions", "/v1/responses", "/v1beta/models/x:generateContent/",
-        "/v3", "/v4", "/compatible-mode/v1", "/gateway/v1beta/models", "/gateway/v10",
+        "",
+        "/a/b",
+        "/v1",
+        "/V1beta/",
+        "/v1beta//v1",
+        "/edge/v1/messages",
+        "/v1/chat/completions",
+        "/v1/responses",
+        "/v1beta/models/x:generateContent/",
+        "/v3",
+        "/v4",
+        "/compatible-mode/v1",
+        "/gateway/v1beta/models",
+        "/gateway/v10",
     ]
     names = parse_plan(PRIORITY_FILE.read_bytes()).models
     ordered = [
         entry.model
         for provider in ["openai", "anthropic", "gemini"]
-        for entry in names if entry.provider == provider
+        for entry in names
+        if entry.provider == provider
     ]
     script = Path(__file__).parents[1] / "src/verityprobe/web/static/targets.js"
     check = """
@@ -250,5 +278,55 @@ models.forEach((name, i) => assert.equal(targetFields.rank(name), i));
     subprocess.run(
         ["node", "-e", script.read_text() + check],
         input=json.dumps({"paths": [(p, api_prefix(p)) for p in paths], "models": ordered}),
-        text=True, check=True,
+        text=True,
+        check=True,
     )
+
+
+def test_all_tiers_are_directional_without_inventing_versions():
+    from benchmarks.substitution_plan import EXPERIMENTAL_TIERS, LEGACY_DOWNGRADES, tier_plan
+
+    matrix = tier_plan()
+    assert matrix["experimental"] and matrix["model_calls"] == 0
+    assert matrix["directions_with_both_references"] == 18
+    assert len(matrix["normal_controls"]) == len(set(matrix["normal_controls"])) == 12
+    directions = {(r["claimed"], r["routed"]) for r in matrix["downgrades"]}
+    controls = {(r["claimed"], r["routed"]) for r in matrix["reverse_controls"]}
+    assert len(directions) == len(controls) == 18 and directions.isdisjoint(controls)
+    assert controls == {(b, a) for a, b in directions}
+    assert {(r["claimed"], r["routed"]) for r in matrix["downgrades"] if r["legacy"]} == set(
+        LEGACY_DOWNGRADES
+    )
+    assert ("claude-fable-5-2", "claude-opus-5-6") in directions
+    assert ("claude-sonnet-5-6", "claude-haiku-5-5") in directions
+    for provider, tier in EXPERIMENTAL_TIERS.items():
+        assert sum(r["provider"] == provider for r in matrix["downgrades"]) == 6
+        assert sum((x, y) in directions for x in tier for y in tier) == 6
+        assert plan(dict.fromkeys(tier, "unknown"))["unclassified"] == 12
+        assert plan(dict.fromkeys(tier, provider), downgrades=())["unclassified"] == 12
+    assert plan({"claude-sonnet-5-6": "anthropic", "claude-sonnet-5-5": "anthropic"})["p0"] == {
+        "cross_provider": 0,
+        "downgrade": 0,
+        "version_swap": 2,
+    }
+
+
+def test_tier_coverage_requires_a_matching_provider_and_complete_inventory(monkeypatch):
+    from benchmarks import substitution_plan as sp
+
+    inventory = sp.priority_plan()
+    models = inventory["models"]
+    models[0]["provider"] = "other"
+    models[4]["in_bundle"] = False
+    models.pop()
+    monkeypatch.setattr(sp, "priority_plan", lambda: inventory)
+    result = sp.tier_plan()
+    assert result["directions_with_both_references"] == 9
+    assert len(result["normal_controls"]) == 12
+    for fwd, rev in zip(result["downgrades"], result["reverse_controls"], strict=True):
+        assert fwd["missing_references"] == rev["missing_references"][::-1]
+        assert set(fwd["missing_references"]) == {fwd["claimed"], fwd["routed"]} & {
+            "claude-fable-5-2",
+            "gpt-6.3-astra",
+            "gemini-4-hydrogen",
+        }

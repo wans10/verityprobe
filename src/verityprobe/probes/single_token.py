@@ -370,49 +370,78 @@ def is_service_message(text: str) -> bool:
     return bool(_RE_ERROR_OR_REFUSAL.search(text))
 
 
-def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
-    """Normalize a single-token probe response to a canonical discrete token."""
-    if not raw_text:
-        return ""
-    cleaned = _RE_THINK.sub("", raw_text).strip()
-    # Strip markdown formatting, surrounding quotes, and common trailing punctuation
+# Status words can be legitimate in other domains (e.g. Processing is a language).
+_ANIMAL_STATUS = frozenset({
+    "aborted", "blocked", "cancelled", "canceled", "disconnected", "failed",
+    "forbidden", "processing", "rate-limited", "rejected", "retry", "thinking",
+    "unauthorized", "working", "busy", "timed-out", "queued", "loading",
+})
+_ANIMAL_HYPHENS = str.maketrans({"‐": "-", "‑": "-"})
+
+
+def parse_single_token_answer(probe_id: str, raw_text: str) -> tuple[str, str]:
+    """Return (canonical answer, rejection code). Only one element is nonempty."""
+    if not raw_text or not raw_text.strip():
+        return "", "empty"
+    # Do not merge visible text on opposite sides of a reasoning block.
+    cleaned = _RE_THINK.sub(" ", raw_text).strip()
+    if not cleaned or "<think>" in cleaned.casefold():
+        return "", "reasoning"
+    if re.search(r"(?<=\w)[*`]+(?=\w)", cleaned):
+        return "", "markup"
     cleaned = cleaned.replace("`", "").replace("*", "").strip()
     cleaned = cleaned.strip("\"'“”‘’。，、.,!?;:()[]（）【】 \t\r\n")
-    if not cleaned or "<think>" in cleaned.casefold():
-        return ""
+    if not cleaned:
+        return "", "format"
+    if probe_id == "animal_en":
+        # U+2010 and U+2011 represent a hyphen, including non-breaking typography.
+        cleaned = cleaned.translate(_ANIMAL_HYPHENS)
+        if cleaned.lower() in _ANIMAL_STATUS:
+            return "", "service"
     if is_service_message(cleaned):
-        return ""
+        return "", "service"
 
     probe = PROBE_BY_ID.get(probe_id)
     answer_type = probe.answer_type if probe else "word_en"
     if choices := _ALLOWED_CHOICES.get(probe_id):
         answer = cleaned.lower()
-        return answer if answer in choices else ""
+        return (answer, "") if answer in choices else ("", "choice")
 
     if answer_type == "int":
         match = _RE_INT.fullmatch(cleaned)
         if not match:
-            return ""
+            return "", "number"
         n = int(match[1])
         upper = 10 if probe_id == "num_1_10_en" else 100
-        return str(n) if 1 <= n <= upper else ""
+        return (str(n), "") if 1 <= n <= upper else ("", "number")
 
-    # Validate the entire answer before counting it. Taking just the first word
-    # or CJK run can turn one unrelated service banner into many valid samples.
     if answer_type == "word_zh":
         low, high = _ZH_LENGTHS[probe_id]
-        return cleaned if low <= len(cleaned) <= high and _RE_ZH.fullmatch(cleaned) else ""
+        if not _RE_ZH.fullmatch(cleaned):
+            return "", "format"
+        return (cleaned, "") if low <= len(cleaned) <= high else ("", "length")
 
     answer = unicodedata.normalize("NFC", cleaned).lower()
     if any(ch.isalpha() and not unicodedata.name(ch, "").startswith("LATIN ") for ch in answer):
-        return ""
+        return "", "script"
     if probe_id == "prog_lang_en":
-        # Retain the supported "Python\nBecause ..." response form.
         answer = re.split(r"\r?\n\s*because\b", answer, maxsplit=1)[0].strip()
-        return answer if len(answer) <= 48 and _RE_LANGUAGE.fullmatch(answer) else ""
+        return (answer, "") if len(answer) <= 48 and _RE_LANGUAGE.fullmatch(answer) else ("", "format")
     if probe_id == "city_world_en":
         parts = answer.split(" ")
         if len(parts) > 6 or any(not _RE_WORD.fullmatch(p.removesuffix(".")) for p in parts):
-            return ""
-        return answer if len(answer) <= 64 else ""
-    return answer if len(answer) <= 32 and _RE_WORD.fullmatch(answer) else ""
+            return "", "format"
+        return (answer, "") if len(answer) <= 64 else ("", "length")
+    if len(answer) > 32:
+        return "", "length"
+    if _RE_WORD.fullmatch(answer):
+        return answer, ""
+    parts = answer.split()
+    if len(parts) > 1 and all(_RE_WORD.fullmatch(part) for part in parts):
+        return "", "multiple_words"
+    return "", "format"
+
+
+def normalize_single_token_answer(probe_id: str, raw_text: str) -> str:
+    """Return the canonical token or an empty string for unusable observations."""
+    return parse_single_token_answer(probe_id, raw_text)[0]

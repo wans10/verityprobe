@@ -25,7 +25,7 @@ class Review:
     corroboration: str | None = None
 
 
-def _rows(sample: FingerprintProfile) -> dict | None:
+def _rows(sample: FingerprintProfile, *, missing: str | None = None) -> dict | None:
     """Use the same alphabet for observed answers and private coded replays."""
     if (
         sample.provider == "mock"
@@ -44,11 +44,14 @@ def _rows(sample: FingerprintProfile) -> dict | None:
         if (
             not consistent_row(k, row)
             or row.total_trials != 10
-            or row.error_count
-            or sum(row.counts.values()) != 10
+            or row.error_count != int(k == missing)
+            or sum(row.counts.values()) != 10 - int(k == missing)
             or isinstance(row, CodedRow) != encoded
         ):
             return None
+        if k == missing:
+            # Exclude the entire question, including all nine observed replies.
+            continue
         if encoded:
             if any(not re.fullmatch(r"~[a-f0-9]{64}", v) for v in row.counts):
                 return None
@@ -64,19 +67,19 @@ def _rows(sample: FingerprintProfile) -> dict | None:
     return rows
 
 
-def _separated(table, varied) -> str:
+def _separated(table, varied, *, keys: frozenset[str] = STANDARD) -> str:
     """Any single failed condition vetoes the review. Never pool correlated tests."""
     for group, limit, reason in (
-        (STANDARD, 0.001, "overall"),
-        (CHOICES, 0.01, "choices"),
-        (OTHER, 0.01, "other"),
-        (varied, 0.01, "varying"),
+        (keys, 0.001, "overall"),
+        (CHOICES & keys, 0.01, "choices"),
+        (OTHER & keys, 0.01, "other"),
+        (varied & keys, 0.01, "varying"),
     ):
         if not 0 < _tail(table, group) <= limit:
             return reason
-    # The intact group must still differ if any two of the 18 questions disappear.
-    for pair in combinations(sorted(STANDARD), 2):
-        if not 0 < _tail(table, STANDARD.difference(pair)) <= 0.01:
+    # Test every pair of deletions from the retained questions.
+    for pair in combinations(sorted(keys), 2):
+        if not 0 < _tail(table, keys.difference(pair)) <= 0.01:
             return "two_omitted"
     return ""
 

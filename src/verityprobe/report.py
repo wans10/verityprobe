@@ -6,6 +6,7 @@ import json
 
 from verityprobe.config import redact_secret_values
 from verityprobe.models import VerificationReport, followup_failure
+from verityprobe.probes.single_token import PROBE_BY_ID
 
 VERDICT_LABELS = {
     "VERIFIED_GENUINE": "✅ 未检出明显差异 / No substantial difference detected",
@@ -39,6 +40,50 @@ def similarity_text(report: VerificationReport) -> str:
     return f"不适用（{reasons[status]}）"
 
 
+_REJECTION_LABELS = {
+    "request_error": ("请求失败", "Request failed"),
+    "truncated": ("输出截断", "Truncated response"),
+    "empty": ("空回复", "Empty reply"),
+    "reasoning": ("思考标签未闭合或无可见答案", "Unfinished reasoning or no visible answer"),
+    "service": ("疑似服务提示或拒答", "Possible service message or refusal"),
+    "template": ("跨题重复模板", "Repeated template across prompts"),
+    "multiple_words": ("要求单词，收到多个词", "Multiple words in a single-word response"),
+    "markup": ("词内格式标记", "Formatting inside a word"),
+    "script": ("包含非拉丁字母", "Non-Latin letters"),
+    "length": ("长度不符", "Invalid length"),
+    "choice": ("不在可选范围内", "Outside the allowed choices"),
+    "number": ("整数格式或范围不符", "Invalid integer or range"),
+    "format": ("格式不符", "Unsupported format"),
+}
+
+def short_rejection_notes(report: VerificationReport, *, english: bool = False) -> list[str]:
+    """Render finite codes and counts only, also for imported reports."""
+    stats = report.probe_stats
+    scopes = (
+        (stats, "目标", "Target"),
+        (stats.get("target"), "中转站", "Relay"),
+        (stats.get("official"), "官方对照", "Official"),
+        (stats.get("repeat_usage"), "第二轮", "Second round"),
+    )
+    notes = []
+    for section, zh, en in scopes:
+        items = section.get("short_rejections") if isinstance(section, dict) else None
+        if not isinstance(items, dict):
+            continue
+        for probe_id, probe in PROBE_BY_ID.items():
+            counts = items.get(probe_id)
+            if not isinstance(counts, dict):
+                continue
+            for code, labels in _REJECTION_LABELS.items():
+                n = counts.get(code)
+                if type(n) is int and 1 <= n <= 30:
+                    name = probe.label_en if english else probe.label_zh
+                    notes.append(
+                        f"{en if english else zh} · {name} ({probe_id}) · {labels[int(english)]} × {n}"
+                    )
+    return notes
+
+
 def repeat_note(report: VerificationReport, *, english: bool = False) -> str:
     item = report.reference_info.get("repeat_check")
     if report.mode != "registry" or not isinstance(item, dict):
@@ -55,6 +100,37 @@ def repeat_note(report: VerificationReport, *, english: bool = False) -> str:
                 else "两轮均观察到相同方向的偏移，未指定替代来源。")
     if item.get("triggered") is not False or item.get("original_verdict") != report.verdict:
         return ""
+    if reason == "partial_retest":
+        key, turn = item.get("omitted_probe"), item.get("missing_round")
+        if (
+            n != 193 or item.get("review_one_missing") is not True
+            or report.verdict != "INCONCLUSIVE" or report.confidence != 0
+            or report.similarity_status != "sampling_mismatch"
+            or report.composite_similarity is not None or report.reference_info.get("library_version") != 3
+            or type(turn) is not int or turn not in (1, 2)
+            or key not in ("animal_en", "fruit_en", "color_en")
+            or item.get("retained_prompts") != 17 or item.get("paired_answers") != 170
+        ):
+            return ""
+        stats = report.probe_stats
+        repeat = stats.get("repeat_usage")
+        if not isinstance(repeat, dict) or repeat.get("total_calls") != n:
+            return ""
+        affected, other = (stats, repeat) if turn == 1 else (repeat, stats)
+        if affected.get("short_rejections") != {key: {"multiple_words": 1}} or other.get("short_rejections"):
+            return ""
+        if type(affected["short_rejections"][key]["multiple_words"]) is not int:
+            return ""
+        if english:
+            return (
+                f"Round {turn} had one multi-word reply. Excluded {key} from both rounds."
+                " A shift persisted across 17 prompts (170 answers per round). Inconclusive."
+                " Consider a separate retest with aligned settings. 193 additional requests."
+            )
+        return (
+            f"第 {turn} 轮有一条多词回复，双方均排除 {key} 整题。"
+            "保留 17 题，每轮 170 条短答，仍观察到偏移。证据不足，建议对齐设置另行复测。追加请求 193 次。"
+        )
     labels = {
         "not_needed": ("首轮未满足追加条件。", "The first scan did not qualify."),
         "quality": ("回答或稳定性检查不完整。", "Incomplete responses or stability checks."),
@@ -64,11 +140,71 @@ def repeat_note(report: VerificationReport, *, english: bool = False) -> str:
         "settings": ("请求设置发生变化。", "Request settings changed."),
         "replay": ("样本过于相似或回执重复，请排查缓存。", "Near-copy or repeated response ID. Check caching."),
         "shift": ("两轮回答分布不稳定。", "The answer distributions were unstable."),
-        "margin": ("删题后，两轮之间的相似性优势不足。", "The comparison did not survive prompt removal."),
+        "margin": ("两轮之间的相似性优势不足。", "Insufficient evidence of closer agreement between rounds."),
     }
     if not isinstance(reason, str) or reason not in labels:
         return ""
-    return labels[reason][int(english)] + (f" Extra requests: {n}." if english else f" 追加请求 {n} 次。")
+    # Older reports only recorded the broad reason. Never infer a specific failed test.
+    detail = item.get("detail")
+    message = labels[reason]
+    if isinstance(detail, str) and report.verdict == "INCONCLUSIVE":
+        if reason == "margin" and n == 193:
+            message = {
+                "round_distance": ("两轮短答分布的距离超出允许范围。", "The distance between rounds was outside the accepted range."),
+                "reference_data": ("签名参考数据不完整。", "Incomplete signed reference data."),
+                "reference_gap": ("两轮短答彼此接近的程度未达到相对签名参考的要求。", "The distance advantage over a signed reference was too small."),
+                "choices_omission": ("数字与选择题去掉两题后，相似性优势不足。", "Insufficient agreement after removing two number or choice prompts."),
+                "other_omission": ("其他短答去掉两题后，相似性优势不足。", "Insufficient agreement after removing two other short prompts."),
+            }.get(detail, message)
+        elif reason == "quality" and n == 0 and detail == "first_missing_id":
+            message = ("首轮缺少有效回执 ID，未启动第二轮。", "Missing or invalid first-round response ID. No second round.")
+        elif reason == "quality" and n > 0:
+            message = {
+                "truncated": ("第二轮输出被截断，已停止。", "A truncated response stopped the second round."),
+                "request_error": ("第二轮请求出错，已停止。", "A failed request stopped the second round."),
+                "empty": ("第二轮收到空回复，已停止。", "An empty reply stopped the second round."),
+                "invalid_answer": ("第二轮短答无效，已停止。", "An invalid short answer stopped the second round."),
+                "missing_id": ("第二轮缺少有效回执 ID，已停止。", "A missing or invalid response ID stopped the second round."),
+            }.get(detail, message)
+        elif reason == "not_needed" and n == 0 and detail == "first_incomplete":
+            message = ("首轮有效短答不足 180 条。", "Fewer than 180 valid short answers in the first round.")
+    note = message[int(english)]
+    if (
+        reason == "margin"
+        and detail in ("choices_omission", "other_omission")
+        and item.get("review") == "aligned_retest"
+        and report.verdict == "INCONCLUSIVE"
+        and report.similarity_status == "sampling_mismatch"
+        and report.composite_similarity is None
+        and n == 193
+    ):
+        note += (
+            " The full set still shows a shift after any two omissions. Evidence remains inconclusive."
+            " Consider a separate scan with aligned settings. It may incur charges."
+            if english else
+            "全卷去掉任意两题后仍有偏移，证据仍不足。建议对齐推理设置后另行复测，可能产生费用。"
+        )
+        prior = report.reference_info.get("settings_review")
+        if (
+            isinstance(prior, dict)
+            and prior.get("reason") == "priority"
+            and prior.get("corroboration") == "supported"
+            and report.reference_info.get("library_version") == 3
+            and report.confidence == 0
+        ):
+            if item.get("control_check") == "supported":
+                note += (
+                    " Both rounds also agreed with the same independent local control."
+                    " This cannot identify the model."
+                    if english else
+                    "两轮短答和分词增量都与同一份独立本地对照相符，无法确认实际型号。"
+                )
+            elif item.get("control_check") == "unconfirmed":
+                note += (
+                    " The independent local control did not corroborate both rounds."
+                    if english else "独立本地对照未能同时印证两轮结果。"
+                )
+    return note + (f" Extra requests: {n}." if english else f" 追加请求 {n} 次。")
 
 
 def settings_note(report: VerificationReport, *, english: bool = False) -> str:
@@ -497,6 +633,11 @@ def report_to_markdown(report: VerificationReport) -> str:
                    else "## 推理用量复核 / Reasoning usage")
         lines.extend([heading, "", usage["summary_zh"], "",
                       usage["summary_en"], ""])
+    if rejected := short_rejection_notes(report):
+        lines.extend(["## 未计入的短答 / Excluded short answers", ""])
+        for zh, en in zip(rejected, short_rejection_notes(report, english=True), strict=True):
+            lines.append(f"- {zh} / {en}")
+        lines.append("")
     if note := repeat_note(report):
         lines.extend(["## 双轮复核 / Repeat check", "", note, "", repeat_note(report, english=True), ""])
     if note := settings_note(report):

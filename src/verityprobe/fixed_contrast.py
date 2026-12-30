@@ -27,14 +27,16 @@ def _probability(p: object, upper: float = 1) -> bool:
     return type(p) in (float, int) and 0 < p <= upper
 
 
-def _peer_tails(rows: Answers, peer: Answers) -> tuple[float, float]:
+def _peer_tails(
+    rows: Answers, peer: Answers, *, keys: frozenset[str] = STANDARD
+) -> tuple[float, float]:
     """Both inclusive tails. A near-copy may be as uninformative as a bad fit."""
-    evidence = _records(rows, peer)
-    high = _tail(evidence, STANDARD)
+    evidence = _records(rows, peer, keys=keys)
+    high = _tail(evidence, keys)
     # Reverse integer scores as well as each histogram to avoid cancellation
     # from subtracting a probability close to 1. The observed tie stays in both.
     flipped = {k: (len(hist) - 1 - score, hist[::-1]) for k, (score, hist) in evidence.items()}
-    return high, _tail(flipped, STANDARD)
+    return high, _tail(flipped, keys)
 
 
 def contrast(rows: Answers, claim: Answers, others: list[Answers]) -> dict | None:

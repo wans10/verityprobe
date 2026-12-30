@@ -1,3 +1,20 @@
+# VerityProbe 0.5.0
+
+## 从 0.4.1 升级
+
+- 工作台支持一键配置直接替换核验。标准档指纹库匹配所有目标后，可按 V3 参考调整协议和推理设置。保留地址、别名与密钥。应用设置不会启动任务。点击开始后，长题上限为 1,024 Token，可能增加用量。
+- 指纹库新增离线自检。网页点击「指纹库自检」，或运行 `verityprobe audit-library --json`。模拟隐藏正确型号和家族，查看库内混淆风险。证据不足与误认分开统计。自检不调用模型。
+- 过滤带有明确拒答、错误、中断或安全过滤标记的回复。排除无效文本，报告缺答原因和可取得的用量。直接核验可解释去掉两题后最近参考为何不稳定。
+- 双轮复核会核对两轮回执。可选 `--review-one-missing` 仅适用于一次符合条件的多词回答，不能用它确认换模。须同时启用 `--repeat-check`，每个目标仍可能追加最多 193 次收费请求。
+- 内置 12 份 V3 签名指纹保持不变。管理员可另配五款私有对照，安装包不包含私有样本。Gemini 拆分实验只用于离线研究。换模告警描述样本差异，无法单独证明真实型号或平台意图。
+
+## Changes since 0.4.1
+
+- Configure the V3 direct check for single targets, multiple models or multiple endpoints. Applying settings sends no requests. Starting a check can increase usage.
+- Run the offline library audit in the browser or with `verityprobe audit-library --json`. It checks confusion when a model or an entire family is missing.
+- Exclude malformed or interrupted replies, explain missing answers and report unstable retest comparisons. Repeat checks require distinct receipts. The optional one-missing-answer review can only suggest a retest. Repeat checks may add up to 193 billable requests per target.
+- The same twelve V3 references ship with the app. Private controls stay outside the distribution. The Gemini split experiment is offline only. An alert cannot prove the upstream model or intent.
+
 # VerityProbe 0.4.1
 
 ## 从 0.3.1 升级

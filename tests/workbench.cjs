@@ -77,7 +77,7 @@ async function visit(browser, width = 1440, server = false, expanded = false) {
     if (path === "/api/profiles" && expanded) {
       const entries = JSON.parse(fs.readFileSync("examples/p0-models.json")).models;
       return json({ profiles: entries.reverse().map(({ model, provider }) => ({
-        profile_id: "test_" + model, model_id: model, provider, distributed: true,
+        profile_id: "test_" + model, model_id: model, provider, distributed: true, library_version:3,
         family: provider === "gemini" ? "google" : provider, depth: "standard", source: "official",
         health: { usable: true, valid: 180, planned: 180, age_days: 1, zh: "短答可用", en: "Usable" },
       })) });
@@ -226,6 +226,10 @@ async function visit(browser, width = 1440, server = false, expanded = false) {
           sibling_check: { reason: "settings", available: false, claim: "canonical", other: "alternative" },
         };
       }
+      if (result.mode === "live_ab" && j.i === 0) {
+        result.probe_stats.target = {short_rejections: {animal_en: {multiple_words: 1, "private-input": 1}}};
+        result.probe_stats.official = {short_rejections: {city_world_en: {empty: 1}}};
+      }
       if (j.i === 2) {
         result.verdict = "INCONCLUSIVE";
         result.similarity_status = "insufficient_data";
@@ -264,21 +268,49 @@ async function visit(browser, width = 1440, server = false, expanded = false) {
       await pairPage.close();
     }
     for (const width of [390, 1440]) {
+      await checkDirectSetup(browser, width);
       const q = await visit(browser, width, false, true);
       await q.click('input[name="vMode"][value="registry"]');
       await q.waitForSelector('#enrolledModels option', { state: "attached" });
       await q.fill("#vBaseUrl","https://relay.example");
+      await q.fill("#vModel","gateway-opaque");
+      await q.fill("#vOffModel","gpt-6-luna");
+      await q.selectOption("#vProvider","openai_compat");
+      assert.match(await q.innerText("#registryNote"), /网关别名/);
+      assert.match(await q.innerText("#singleTarget .route-line code"), /v1\/responses/);
+      await q.fill("#vBaseUrl","https://relay.example/v1/chat/completions");
+      assert.match(await q.innerText("#singleTarget .route-line code"), /v1\/chat\/completions/);
+      await q.fill("#vBaseUrl","https://relay.example");
+      await q.fill("#vOffModel","");
+      assert.match(await q.innerText("#singleTarget .route-line code"), /v1\/chat\/completions/);
       await q.fill("#vModel","gpt-6-luna");
       await q.fill("#vApiKey","sample-key");
       await q.selectOption("#vProvider","responses");
-      assert.match(await q.innerText("#registryNote"), /Luna/);
+      assert.match(await q.innerText("#directSetupText"), /Luna.*low/);
+      assert.equal(await q.isChecked("#vDirectCheck"), false);
       assert.ok(!await q.isChecked("#vRepeatCheck"));
       await q.check("#vRepeatCheck");
       assert.match(await q.innerText("#costHint"), /193/);
+      assert.ok(await q.isVisible("#oneMissingGroup"));
+      assert.ok(!await q.isChecked("#vReviewOneMissing"));
+      await q.check("#vReviewOneMissing");
+      assert.match(await q.innerText("#oneMissingDetail"), /193/);
+      let limited;
+      await q.route("**/api/jobs/verify", (r) => {
+        limited = r.request().postDataJSON();
+        return r.fulfill({status:400,json:{detail:"mock validation"}});
+      }, {times:1});
+      await q.click("#verifySubmitBtn");
+      await q.waitForSelector("#verifyError:not(.hidden)");
+      assert.ok(limited.review_one_missing && limited.repeat_check && !limited.match_settings);
+      assert.ok(await q.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       assert.equal(await q.innerText("#probeCount"), "203");
       await q.check("#vMatchSettings");
       assert.ok(!await q.isChecked("#vRepeatCheck"));
+      assert.ok(!await q.isChecked("#vReviewOneMissing"));
+      assert.ok(!await q.isVisible("#oneMissingGroup"));
       await q.check("#vRepeatCheck");
+      assert.ok(!await q.isChecked("#vReviewOneMissing"));
       assert.ok(!await q.isChecked("#vMatchSettings"));
       await q.check("#vDirectCheck");
       assert.ok(!await q.isChecked("#vRepeatCheck"));
@@ -413,6 +445,29 @@ async function visit(browser, width = 1440, server = false, expanded = false) {
       assert.match(within[0],/10 prompts/);
       assert.match(within[1],/同厂商复核/);
       assert.equal(within.slice(2).join(""),"");
+      const excluded = await page.evaluate(() => {
+        const report = {probe_stats: {
+          short_rejections: {animal_en:{multiple_words:1, bad:2, script:true}, "<bad>":{empty:3}},
+          repeat_usage: {short_rejections: {animal_en:{request_error:1}, num_1_100_en:{number:31}}}
+        }};
+        const saved = state.lang;
+        state.lang = "zh";
+        const zh = rejectionPanel(report);
+        state.lang = "en";
+        const en = rejectionPanel(report);
+        state.lang = saved;
+        return [zh, en, shortRejections(report).result, rejectionPanel({})];
+      });
+      assert.match(excluded[0], /收到多个词/);
+      assert.match(excluded[0], /第二轮/);
+      assert.match(excluded[1], /Multiple words/);
+      assert.match(excluded[1], /Request failed/);
+      assert.doesNotMatch(JSON.stringify(excluded), /bad|script|num_1_100_en/);
+      assert.deepEqual(excluded[2], [
+        {scope:"target",probe:"animal_en",code:"multiple_words",count:1},
+        {scope:"repeat",probe:"animal_en",code:"request_error",count:1}
+      ]);
+      assert.equal(excluded[3], "");
       const repeated = await page.evaluate(() => {
         const v = {reason:"replicated", triggered:true, extra_calls:193, limit:193, original_verdict:"INCONCLUSIVE"};
         const r = {mode:"registry",verdict:"FAKE_SPOOFED",similarity_status:"sampling_mismatch",
@@ -433,6 +488,108 @@ async function visit(browser, width = 1440, server = false, expanded = false) {
       assert.match(repeated[1],/两轮均偏离/);
       assert.match(repeated[2],/追加 2 次/);
       assert.equal(repeated.slice(3).join(""),"");
+      const partial = await page.evaluate(() => {
+        const item = {reason:"partial_retest",review_one_missing:true,original_verdict:"INCONCLUSIVE",
+          triggered:false,extra_calls:193,limit:193,retained_prompts:17,paired_answers:170,
+          omitted_probe:"animal_en",missing_round:1};
+        const report = {mode:"registry",verdict:"INCONCLUSIVE",similarity_status:"sampling_mismatch",
+          composite_similarity:null,confidence:0,reference_info:{library_version:3,repeat_check:item},
+          probe_stats:{short_rejections:{animal_en:{multiple_words:1}},repeat_usage:{total_calls:193}}};
+        const en = repeatPanel(report);
+        state.lang="zh";
+        const zh = repeatPanel(report,true);
+        const vetoes=[{omitted_probe:"<bad>"},{paired_answers:179},{triggered:true},
+          {extra_calls:183},{missing_round:2},{review_one_missing:1}].map(change=>
+            repeatPanel({...report,reference_info:{library_version:3,repeat_check:{...item,...change}}}));
+        item.missing_round=2;
+        report.probe_stats.repeat_usage.short_rejections=report.probe_stats.short_rejections;
+        delete report.probe_stats.short_rejections;
+        const second=repeatPanel(report);
+        state.lang="en";
+        return [en,zh,second,...vetoes];
+      });
+      assert.match(partial[0], /170 answers/);
+      assert.match(partial[1], /17 题仍有偏移，证据不足/);
+      assert.match(partial[2], /第 2 轮/);
+      assert.equal(partial.slice(3).join(""),"");
+      const diagnostics = await page.evaluate(() => {
+        const v = {reason:"margin",triggered:false,extra_calls:193,limit:193,original_verdict:"INCONCLUSIVE"};
+        const r = {mode:"registry",verdict:"INCONCLUSIVE",reference_info:{repeat_check:v}};
+        const phrases = [];
+        for (const lang of ["zh","en"]) {
+          state.lang = lang;
+          for (const detail of [undefined,"round_distance","reference_gap","choices_omission","other_omission","<bad>"]) {
+            Object.assign(v,{reason:"margin",extra_calls:193,detail});
+            phrases.push(repeatPanel(r,true));
+          }
+          Object.assign(v,{reason:"quality",extra_calls:193,detail:"invalid_answer"});
+          phrases.push(repeatPanel(r));
+          Object.assign(v,{reason:"not_needed",extra_calls:0,detail:"first_incomplete"});
+          phrases.push(repeatPanel(r,true));
+        }
+        return phrases;
+      });
+      assert.doesNotMatch(diagnostics.join(""), /<bad>/);
+      assert.equal(diagnostics[0],diagnostics[5]);
+      assert.equal(diagnostics[8],diagnostics[13]);
+      assert.doesNotMatch(diagnostics[0]+diagnostics[1]+diagnostics[2], /删题|去掉两题/);
+      assert.match(diagnostics[1], /距离超出/);
+      assert.match(diagnostics[2], /相对签名参考/);
+      assert.match(diagnostics[3], /数字与选择题/);
+      assert.match(diagnostics[4], /其他短答/);
+      assert.match(diagnostics[6], /短答无效/);
+      assert.match(diagnostics[7], /不足 180/);
+      assert.match(diagnostics[9], /Distance between rounds/);
+      assert.match(diagnostics[10], /signed reference/);
+      assert.match(diagnostics[11], /number or choice/);
+      assert.match(diagnostics[12], /other short/);
+      assert.match(diagnostics[14], /invalid short answer/);
+      assert.match(diagnostics[15], /Fewer than 180/);
+      const repeatLead = await page.evaluate(() => {
+        const v = {reason:"margin",triggered:false,extra_calls:193,limit:193,original_verdict:"INCONCLUSIVE",
+          detail:"other_omission",review:"aligned_retest"};
+        const r = {mode:"registry",verdict:"INCONCLUSIVE",similarity_status:"sampling_mismatch",
+          composite_similarity:null,reference_info:{repeat_check:v}};
+        const en=repeatPanel(r);
+        state.lang="zh";
+        const zh=repeatPanel(r), compact=repeatPanel(r,true);
+        const bad=[{detail:"reference_gap"},{review:true},{extra_calls:192},{triggered:true}].map(changes=>
+          repeatPanel({...r,reference_info:{repeat_check:{...v,...changes}}}));
+        bad.push(repeatPanel({...r,composite_similarity:0.5}));
+        state.lang="en";
+        return [en,zh,compact,...bad];
+      });
+      assert.match(repeatLead[0], /aligned settings/);
+      assert.match(repeatLead[1], /证据仍不足/);
+      assert.match(repeatLead[2], /建议对齐设置复测/);
+      assert.doesNotMatch(repeatLead.slice(3).join(""), /建议对齐/);
+      const paired = await page.evaluate(() => {
+        const v = {reason:"margin",triggered:false,extra_calls:193,limit:193,original_verdict:"INCONCLUSIVE",
+          detail:"other_omission",review:"aligned_retest",control_check:"supported"};
+        const r = {mode:"registry",verdict:"INCONCLUSIVE",similarity_status:"sampling_mismatch",
+          composite_similarity:null,confidence:0,reference_info:{repeat_check:v,library_version:3,
+            settings_review:{reason:"priority",corroboration:"supported"}}};
+        const en=repeatPanel(r);
+        state.lang="zh";
+        const zh=repeatPanel(r,true);
+        v.control_check="unconfirmed";
+        const no=repeatPanel(r);
+        v.control_check="supported";
+        r.reference_info.settings_review.corroboration="unavailable";
+        const bad=repeatPanel(r);
+        Object.assign(v,{reason:"quality",extra_calls:0,detail:"first_missing_id"});
+        const early=repeatPanel(r,true);
+        Object.assign(v,{extra_calls:4,detail:"missing_id"});
+        const late=repeatPanel(r);
+        state.lang="en";
+        return [en,zh,no,bad,early,late];
+      });
+      assert.match(paired[0], /same independent local control/);
+      assert.match(paired[1], /同一份独立本地对照/);
+      assert.match(paired[2], /未能同时印证/);
+      assert.doesNotMatch(paired[3], /独立本地对照/);
+      assert.match(paired[4], /首轮缺少有效回执/);
+      assert.match(paired[5], /第二轮缺少有效回执/);
       const settings = await page.evaluate(() => {
         const data = {changes_verdict:false,same_samples:true,reason:"priority",
           corroboration:"supported",protocol:"generateContent"};
@@ -518,6 +675,26 @@ async function visit(browser, width = 1440, server = false, expanded = false) {
       assert.doesNotMatch(hints.join(""),/<no-inject>/);
       assert.match(hints[2],/声明型号仍最接近/);
       assert.equal(hints.slice(3).join(""),"");
+      const omissions = await page.evaluate(() => {
+        const item = {checks:153,lead_changes:17,claim_comparison_changes:0,
+          claim_nearest:false,same_samples:true};
+        const r = {mode:"registry",verdict:"SUSPICIOUS_MODIFIED",similarity_status:"measured",
+          reference_info:{library_version:3,matched_settings:true,direct_check:{},sampling_mismatch:false,
+            retest_omissions:item}};
+        const en = retestContrast(r);
+        state.lang="zh";
+        const zh= retestContrast(r,true);
+        const invalid=[{lead_changes:0},{checks:152},{lead_changes:"<tag>"},{lead_changes:154},
+          {claim_comparison_changes:18},{lead_changes:true},{claim_nearest:true},{same_samples:1}].map(changes =>
+            retestContrast({...r,reference_info:{...r.reference_info,retest_omissions:{...item,...changes}}}));
+        invalid.push(retestContrast({...r,verdict:"FAKE_SPOOFED"}));
+        invalid.push(retestContrast({...r,reference_info:{...r.reference_info,retest_contrast:{}}}));
+        state.lang="en";
+        return [en,zh,...invalid];
+      });
+      assert.match(omissions[0], /ties and reversals/);
+      assert.match(omissions[1], /最近参考不稳定 · 17\/153/);
+      assert.equal(omissions.slice(2).join(""),"");
       const retest = await page.evaluate(() => {
         const s = {original_verdict:"SUSPICIOUS_MODIFIED",same_samples:true,tokenizer_items:11,hard_counts:4,
           overall_p:0.0001,choice_p:0.001,other_p:0.001,varying_p:0.001,worst_deletion_p:0.05,two_deletion_p:0.01,varying_prompts:9};
@@ -767,6 +944,14 @@ async function tests(p, mobile) {
     out = JSON.parse(raw);
   assert.equal(out.length, 3);
   assert.equal(out[2].similarity, null);
+  assert.deepEqual(out[0].short_rejections, [
+    {scope:"relay",probe:"animal_en",code:"multiple_words",count:1},
+    {scope:"official",probe:"city_world_en",code:"empty",count:1}
+  ]);
+  assert.equal(out[1].short_rejections.length, 0);
+  assert.doesNotMatch(raw, /private-input/);
+  assert.match(await p.innerText("#reportContainer"), /收到多个词/);
+  assert.match(await p.innerText("#reportContainer"), /空回复/);
   assert.equal(out[1].status, "failed");
   assert.ok(!/secret-|temp-shared-key/.test(raw));
   await p.getByText("多址同模型", { exact: true }).click();
@@ -808,6 +993,10 @@ async function tests(p, mobile) {
   await eq("#probeCount", "142");
   assert.equal(await p.isVisible("#vMatchSettings"), false);
   assert.equal(await p.isChecked("#vMatchSettings"), false);
+  await p.locator("[data-i18n=depth_standard]").click();
+  await p.check("#vRepeatCheck");
+  await p.check("#vReviewOneMissing");
+  assert.match(await p.innerText("#costHint"), /386/);
   await p.click("#verifySubmitBtn");
   await p.waitForSelector("#comparison progress");
   assert.equal(posts.length, 2);
@@ -825,6 +1014,7 @@ async function tests(p, mobile) {
   );
   assert.ok(posts[1].items.every((x) => x.official_api_key === "" && x.official_model === "canonical"));
   assert.ok(posts[1].items.every((x) => x.match_settings === false && x.direct_check === false));
+  assert.ok(posts[1].items.every((x) => x.repeat_check && x.review_one_missing));
   await p.reload();
   await p.waitForFunction(() => document.querySelector("#batchCount").textContent.includes("2 / 2"));
   assert.equal(posts.length, 2);
@@ -1217,4 +1407,89 @@ async function checkNativeUsage(p) {
   assert.match(await box.innerText(),/Total output usage.*Inconclusive/s);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   console.log("Passed both native usage protocols and abstention at",p.viewportSize().width);
+}
+
+async function checkDirectSetup(browser, width) {
+  const p = await visit(browser, width, false, true);
+  const outbound = [];
+  p.on("request", r => { if (r.method() === "POST") outbound.push(r.url()); });
+  const click = () => p.click("#applyDirectSetup");
+  const option = "#vDirectCheck";
+  const active = () => p.isVisible("#applyDirectSetup");
+  const row = (container, i, key) => p.locator("#" + container + "Rows .target-row").nth(i).locator('[data-input="' + key + '"]');
+  await p.waitForSelector('#enrolledModels option', {state: "attached"});
+  await p.click('input[name="vMode"][value="registry"]');
+  await p.fill("#vBaseUrl", "https://relay.example");
+  await p.fill("#vApiKey", "sample-never-echo");
+  await p.fill("#vModel", "private-alias");
+  assert.ok(!await active());
+  await p.fill("#vOffModel", "GPT-6-LUNA");
+  await p.selectOption("#vProvider", "chat_completions");
+  assert.ok(await active());
+  assert.match(await p.innerText("#directSetupText"), /low.*Responses/);
+  assert.doesNotMatch(await p.innerText("#directSetup"), /sample-never-echo|private-alias/);
+  await p.fill("#vBaseUrl", "https://relay.example/v1/chat/completions/");
+  assert.ok(!await active());
+  assert.match(await p.innerText("#directSetupText"), /原生接口/);
+  await p.fill("#vBaseUrl", "https://relay.example");
+  await click();
+  assert.ok(await p.isChecked(option));
+  assert.equal(await p.inputValue("#vProvider"), "responses");
+  assert.equal(await p.inputValue("#vBaseUrl"),"https://relay.example");
+  assert.equal(await p.inputValue("#vModel"), "private-alias");
+  assert.equal(await p.inputValue("#vApiKey"), "sample-never-echo");
+  assert.ok(!await active());
+  await p.uncheck(option);
+  await p.check("#vRepeatCheck");
+  assert.ok(!await active());
+  await p.uncheck("#vRepeatCheck");
+  await p.check("#vMatchSettings");
+  assert.ok(!await active());
+  await p.uncheck("#vMatchSettings");
+  await p.fill("#vOffModel", "");
+  await p.click('input[name="layout"][value="models"]');
+  await p.click("#addTarget");
+  const entries=["gpt-6.1-terra","claude-haiku-5-5","gemini-4-carbon"];
+  for (const [i, id] of entries.entries()) {
+    await row("model",i,"model").fill("alias-"+i);
+    await row("model",i,"ref").fill(id);
+    await row("model",i,"protocol").selectOption("chat_completions");
+  }
+  assert.match(await p.innerText("#directSetupText"), /low.*1,024.*3 项协议/);
+  await p.click("#langToggle");
+  assert.match(await p.innerText("#directSetupText"), /low.*1,024.*3 protocol.*Usage may increase/);
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth<=innerWidth));
+  await row("model",2,"ref").fill("unknown-private-name");
+  assert.ok(!await active());
+  await row("model",2,"ref").fill(entries[2]);
+  await click();
+  assert.ok(await p.isChecked(option));
+  for (const [i,protocol] of ["responses","anthropic","gemini"].entries()) {
+    assert.equal(await row("model",i,"protocol").inputValue(),protocol);
+    assert.equal(await row("model",i,"model").inputValue(),"alias-"+i);
+  }
+  assert.equal(await p.innerText("#probeCount"),"609");
+  await p.uncheck(option);
+  await p.click('input[name="layout"][value="endpoints"]');
+  await p.fill("#sharedModelId","gemini-helium");
+  for (let i=0;i<2;i++) {
+    await row("endpoint",i,"protocol").selectOption("responses");
+    await row("endpoint",i,"url").fill("https://api"+i+".example");
+    await row("endpoint",i,"key").fill("fake-"+i);
+  }
+  await row("endpoint",1,"url").fill("https://api1.example/v1/messages");
+  assert.ok(!await active());
+  assert.match(await p.innerText("#directSetupText"), /row.*2/);
+  await row("endpoint",1,"url").fill("https://api1.example");
+  await click();
+  for (let i=0;i<2;i++) {
+    assert.equal(await row("endpoint",i,"key").inputValue(),"fake-"+i);
+    assert.equal(await row("endpoint",i,"protocol").inputValue(),"gemini");
+  }
+  await p.uncheck(option);
+  await p.evaluate(()=>{state.profiles.pop();workbench.refresh();});
+  assert.ok(!await active());
+  assert.deepEqual(outbound,[]);
+  await p.close();
+  console.log("Verified opt-in V3 setup in all layouts with zero submissions at",width);
 }

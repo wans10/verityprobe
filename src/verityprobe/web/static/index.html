@@ -362,6 +362,10 @@
                   </details>
                 </div>
                 <div id="registryNote" class="tip" hidden></div>
+                <div id="directSetup" hidden>
+                  <p id="directSetupText" class="tip" role="status"></p>
+                  <button type="button" id="applyDirectSetup" aria-describedby="directSetupText"></button>
+                </div>
                 <div id="matchSettingsGroup" class="advanced" hidden>
                   <label class="card-hint">
                     <input id="vDirectCheck" type="checkbox" aria-describedby="directDetail" />
@@ -378,6 +382,13 @@
                     <span data-i18n="repeat_check"></span>
                   </label>
                   <p id="repeatDetail" class="tip" data-i18n="repeat_detail"></p>
+                  <div id="oneMissingGroup" hidden>
+                    <label class="card-hint">
+                      <input type="checkbox" id="vReviewOneMissing" aria-describedby="oneMissingDetail" />
+                      <span data-i18n="one_missing"></span>
+                    </label>
+                    <p id="oneMissingDetail" class="tip" data-i18n="one_missing_detail"></p>
+                  </div>
                 </div>
               </div>
               <aside class="settings">

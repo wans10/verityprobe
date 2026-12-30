@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections import Counter
-from itertools import product
+from itertools import combinations, product
 from pathlib import Path
 
 from verityprobe.enrollment_plan import parse_plan
@@ -16,11 +16,19 @@ PRIORITY_FILE = Path(__file__).resolve().parents[1] / "examples" / "p0-models.js
 
 # Experimental tier assignments, not inferred from price, model names or output length.
 # Each pair is (advertised, routed). Require explicit same-tier versions for version tests.
-DOWNGRADES = (
+LEGACY_DOWNGRADES = (
     ("gpt-6.3-astra", "gpt-6-luna"),
     ("claude-opus-5-6", "claude-haiku-5-5"),
     ("gemini-4-carbon", "gemini-4-hydrogen"),
 )
+# Ordered explicitly for the P0 benchmark. Never derive a relationship from
+# a UI index, a version number, or the current order of the signed release.
+EXPERIMENTAL_TIERS = {
+    "anthropic": ("claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"),
+    "openai": ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"),
+    "gemini": ("gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"),
+}
+DOWNGRADES = tuple(pair for tiers in EXPERIMENTAL_TIERS.values() for pair in combinations(tiers, 2))
 VERSIONS = (
     ("claude-sonnet-5-6", "claude-sonnet-5-5"),
     ("claude-opus-5-6", "claude-opus-5-5"),
@@ -28,8 +36,15 @@ VERSIONS = (
 P0 = ("cross_provider", "downgrade", "version_swap")
 
 
-def plan(providers: dict[str, str], *, downgrades=DOWNGRADES, versions=None) -> dict:
+def plan(providers: dict[str, str], *, downgrades=None, versions=None) -> dict:
     """Never treat a different model ID or collection date as proof of a version change."""
+    if downgrades is None:
+        downgrades = tuple(
+            (a, b)
+            for provider, tiers in EXPERIMENTAL_TIERS.items()
+            for a, b in combinations(tiers, 2)
+            if providers.get(a) == providers.get(b) == provider
+        )
     if versions is None:
         versions = tuple(
             (a, b) for a, b in VERSIONS if providers.get(a) == providers.get(b) == "anthropic"
@@ -139,6 +154,44 @@ def version_plan() -> dict:
     }
 
 
+def tier_plan() -> dict:
+    """Separate primary downgrades, reverse comparisons and normal claims."""
+    signed = priority_plan()
+    inventory = {
+        (entry["provider"], entry["model"]) for entry in signed["models"] if entry["in_bundle"]
+    }
+    directions = []
+    for provider, tiers in EXPERIMENTAL_TIERS.items():
+        for high, low in combinations(tiers, 2):
+            directions.append(
+                {
+                    "provider": provider,
+                    "claimed": high,
+                    "routed": low,
+                    "missing_references": [
+                        name for name in (high, low) if (provider, name) not in inventory
+                    ],
+                    "legacy": (high, low) in LEGACY_DOWNGRADES,
+                }
+            )
+    return {
+        "library_version": signed["library_version"],
+        "experimental": True,
+        "model_calls": 0,
+        "downgrades": directions,
+        "reverse_controls": [
+            {
+                "claimed": row["routed"],
+                "routed": row["claimed"],
+                "missing_references": row["missing_references"][::-1],
+            }
+            for row in directions
+        ],
+        "normal_controls": [model for tiers in EXPERIMENTAL_TIERS.values() for model in tiers],
+        "directions_with_both_references": sum(not row["missing_references"] for row in directions),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
@@ -150,9 +203,20 @@ def main():
         action="store_true",
         help="Inventory version-swap directions and same-version controls, including missing references",
     )
+    group.add_argument(
+        "--tiers",
+        action="store_true",
+        help="Show directed tier tests, historical subset and controls",
+    )
     args = parser.parse_args()
     report = (
-        version_plan() if args.versions else priority_plan() if args.priority else bundled_plan()
+        tier_plan()
+        if args.tiers
+        else version_plan()
+        if args.versions
+        else priority_plan()
+        if args.priority
+        else bundled_plan()
     )
     print(json.dumps(report, indent=2))
 

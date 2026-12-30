@@ -156,3 +156,99 @@ def test_offline_simulation_is_reproducible():
     for kind, counts in a["totals"].items():
         assert counts["total"] == (36 if kind == "substitution" else 12)
         assert sum(counts.values()) == 2 * counts["total"]
+
+
+def test_omissions_count_deletions_once_and_distinguish_the_claim(tmp_path, monkeypatch):
+    from verityprobe.retest_contrast import omission_counts
+
+    q, _, refs = example(tmp_path, monkeypatch)
+    rows = q.single_token
+    tables = [align(p, q).single_token for p in refs if p.family == refs[1].family]
+    assert omission_counts(rows, tables, 0) == (0, 0)
+    assert omission_counts(rows, tables[1:], 0) is None
+    assert omission_counts(rows, tables, True) is None
+    assert omission_counts(rows, tables, 1) is None
+    assert omission_counts(rows, [rows, *tables[1:]], 0) is None
+    assert omission_counts(rows, [*tables[:3], {}], 0) is None
+    k = sorted(STANDARD)[0]
+    tie = {**tables[0], k: panel(6)[k]}
+    # Removing this one key leaves the original leader tied with two peers.
+    # Exactly 17 deletion pairs contain it, irrespective of how many peers tie.
+    for order in permutations(range(4)):
+        original = [tables[0], tie, tables[1], tie]
+        assert omission_counts(rows, [original[t] for t in order], order.index(0)) == (
+            17,
+            0 if order[0] == 2 else 17,
+        )
+
+
+@pytest.mark.parametrize("bad", [True, False, None, math.nan, math.inf, -1.0, 1.01, "0.4"])
+def test_invalid_lower_tail_blocks_both_names_and_omission_counts(tmp_path, monkeypatch, bad):
+    from verityprobe import retest_contrast as review
+
+    q, _, refs = example(tmp_path, monkeypatch)
+    tables = [align(p, q).single_token for p in refs if p.family == refs[1].family]
+    monkeypatch.setattr(review, "_peer_tails", lambda *_: (0.9, bad))
+    assert review.stable_lead(q.single_token, tables, 0) is None
+    assert review.omission_counts(q.single_token, tables, 0) is None
+
+
+async def test_abstention_explains_fragile_winner_without_naming_or_promoting(
+    tmp_path, monkeypatch
+):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from verityprobe import cross_provider, library
+    from verityprobe.coded import answer_code
+
+    q, ep, refs = example(tmp_path, monkeypatch)
+    body = json.loads(cross_provider.V3.read_bytes())["payload"]
+    alternate = panel(7)
+    k = sorted(STANDARD)[0]
+    alternate[k] = panel(6)[k]
+    body["profiles"][6]["rows"] = {
+        k: {answer_code(k, w)[1:]: c for w, c in row.counts.items()} for k, row in alternate.items()
+    }
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(library, "PUBLIC_KEY", key.public_key().public_bytes_raw())
+    data = library.canonical(
+        {"payload": body, "signature": key.sign(library.canonical(body)).hex()}
+    )
+    cross_provider.V3.write_bytes(data)
+    refs = list(library.decode_release(data).profiles)
+    app = offline(monkeypatch, q)
+
+    async def run():
+        return await app.verify_against_registry(
+            ep, claimed_model=refs[1].model_id, candidate_profiles=refs, direct_check=True
+        )
+
+    first = await run()
+    assert first.verdict == "SUSPICIOUS_MODIFIED" and first.probe_stats["total_calls"] == 203
+    info = first.reference_info
+    assert "retest_contrast" not in info
+    assert info["retest_omissions"] == dict(
+        checks=153,
+        lead_changes=17,
+        claim_comparison_changes=0,
+        claim_nearest=False,
+        same_samples=True,
+    )
+    history = HistoryStore(tmp_path / "history.json")
+    history.add_report(first)
+    saved = history.get_report(first.report_id)
+    assert saved.reference_info == info
+    assert "153 种组合中有 17 种" in report_to_markdown(saved)
+    assert "17 of 153" in report_to_markdown(saved)
+    monkeypatch.setattr(engine, "attach_retest_contrast", lambda *args: None)
+    base = await run()
+    for k in (
+        "verdict",
+        "confidence",
+        "identification",
+        "composite_similarity",
+        "layers",
+        "red_flags",
+        "probe_stats",
+    ):
+        assert getattr(first, k) == getattr(base, k)

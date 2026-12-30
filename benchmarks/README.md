@@ -20,6 +20,8 @@
 
 [同厂商直接替换核验](direct_substitution.md)对比完整的四份同厂商参考，分别记录疑似换模和复测线索。
 
+[Gemini 短答拆分实验](claim_omissions.md)用公开频数检查基于其他型号偏好词的方向检验。达到条件的次数与正式告警分开统计。
+
 [两次采样的方向一致性](within_provider.md#两次独立采样的一致性实验)用一轮回答检查另一轮的偏移方向，单列研究结果，不写回正式判定。
 
 [规则切换题与独立盲测](rule_pairs.md)用同一份输入考察两条规则，初筛后锁定方向，再用全新题目验证。可运行 `python -m benchmarks.rule_pair_audit` 独立复算题面和检查统计门槛。另可用 `verityprobe probe-lab --stops` 查看模拟停发计数。

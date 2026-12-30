@@ -148,6 +148,17 @@ dialog [data-close] { top: 14px; right: 14px; }
 .add-row { color: var(--accent); background: white; border: 1px dashed #96bdb6; padding: 9px 16px; justify-content: center; gap: 6px; border-radius: var(--radius-sm); width: 100%; font-weight: 550; font-size: 14px; }
 .add-row:hover { background: #f0faf8; }
 .add-row:disabled { opacity: .5; }
+#directSetup {
+  margin-top: 10px; padding: 12px 14px; border-left: 3px solid var(--accent);
+  background: var(--bg-elev); border-radius: 6px;
+}
+#directSetup .tip { margin: 0; color: var(--text); }
+#applyDirectSetup {
+  margin-top: 6px; padding: 5px 0; border: 0; font: inherit;
+  font-size: 13px; font-weight: 600; color: var(--accent); background: transparent;
+  cursor: pointer; text-align: left;
+}
+#applyDirectSetup:hover { text-decoration: underline; }
 #registryNote { padding: 12px; background: var(--bg-elev); border-radius: 8px; }
 .comparison { margin-top: 22px; scroll-margin-top: 16px; }
 .comparison .section-head { margin-bottom: 14px; }

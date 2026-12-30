@@ -167,3 +167,93 @@ async def test_rotating_statuses_cannot_verify_or_overwrite_reference(depth, tmp
         with pytest.raises(RuntimeError):
             await engine.enroll_official(ep, family="openai", depth=depth)
         assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("probe", "text", "token", "reason"),
+    [
+        ("animal_en", "snow leopard", "", "multiple_words"),
+        ("animal_en", "red\u00a0panda", "", "multiple_words"),
+        ("animal_en", "polar\nbear", "", "multiple_words"),
+        ("animal_en", "雪豹", "", "script"),
+        ("animal_en", "🦊", "", "format"),
+        ("animal_en", "🐱 cat", "", "format"),
+        ("animal_en", "Snow‐leopard", "snow-leopard", ""),
+        ("animal_en", "Snow‑leopard", "snow-leopard", ""),
+        ("animal_en", "Snow—leopard", "", "format"),
+        ("animal_en", "Processing", "", "service"),
+        ("animal_en", "Retry!", "", "service"),
+        ("animal_en", "rate‑limited", "", "service"),
+        ("animal_en", "**Lion**", "lion", ""),
+        ("animal_en", "cat**dog", "", "markup"),
+        ("animal_en", "cat`dog", "", "markup"),
+        ("animal_en", "cat<think>stuff</think>dog", "", "multiple_words"),
+        ("animal_en", "<think>stuff</think> **cat**.", "cat", ""),
+        ("animal_en", "<think>stuff</think>", "", "reasoning"),
+        ("animal_en", " ", "", "empty"),
+        ("animal_en", "Please wait", "", "service"),
+        ("animal_en", "a" * 33, "", "length"),
+        ("prog_lang_en", "Processing", "processing", ""),
+        ("city_world_en", "São Paulo", "são paulo", ""),
+        ("month_en", "Smarch", "", "choice"),
+        ("num_1_10_en", "0", "", "number"),
+        ("num_1_10_en", "1**0", "", "markup"),
+        ("coin_flip_en", "hea<think>private</think>ds", "", "choice"),
+    ],
+)
+def test_rejection_categories(probe, text, token, reason):
+    from verityprobe.probes.single_token import parse_single_token_answer
+
+    assert parse_single_token_answer(probe, text) == (token, reason)
+    assert normalize_single_token_answer(probe, text) == token
+    if token:
+        assert parse_single_token_answer(probe, token) == (token, "")
+
+
+async def test_short_rejection_counts_match_excluded_draws_and_hide_text(tmp_path, monkeypatch):
+    from test_similarity_reporting import render_cli
+
+    from verityprobe.history import HistoryStore
+    from verityprobe.report import report_to_json, report_to_markdown, short_rejection_notes
+
+    samples = iter(["private multiple words", "Retry", "cat**dog", "猫"] + ["Snow‑leopard"] * 6)
+    prompts = {p.prompt: p.probe_id for p in get_probes_for_depth("standard")[0]}
+    persona = MOCK_PERSONAS["sim-gpt-flagship"]["single_token"]
+
+    def reply(req):
+        if req.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "fixture"}]})
+        query = json.loads(req.content)["messages"][0]["content"]
+        pid = prompts.get(query)
+        if pid == "animal_en" and req.url.host == "relay.test":
+            text = next(samples)
+        else:
+            text = next(iter(persona[pid])) if pid else "7"
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+        )
+
+    a = EndpointConfig(base_url="https://relay.test", model="fixture")
+    b = a.model_copy(update={"base_url": "https://ref.test"})
+    async with UnifiedLLMClient(transport=httpx.MockTransport(reply)) as client:
+        report = await VerityProbeEngine(client=client).verify_live_ab(a, b, depth="standard")
+    stats = report.probe_stats
+    assert stats["target"]["usable_answers"] == 176 and stats["target"]["rejected_answers"] == 4
+    assert stats["target"]["short_rejections"] == {
+        "animal_en": {"multiple_words": 1, "service": 1, "markup": 1, "script": 1}
+    }
+    assert "short_rejections" not in stats["official"]
+    assert len(short_rejection_notes(report)) == 4
+    store = HistoryStore(tmp_path / "history.json")
+    store.add_report(report)
+    saved = store.get_report(report.report_id)
+    assert short_rejection_notes(saved) == short_rejection_notes(report)
+    for text in [report_to_markdown(saved), render_cli(saved, monkeypatch), report_to_json(saved)]:
+        assert "animal_en" in text
+        assert "private multiple words" not in text and "cat**dog" not in text
+    assert "Multiple words" in report_to_markdown(saved)
+    saved.probe_stats = {"short_rejections": {
+        "<unsafe>": {"format": 1}, "animal_en": {"raw": 1, "format": True, "script": 31},
+        "month_en": ["bad"], "color_en": {"format": "2"},
+    }}
+    assert not short_rejection_notes(saved)
