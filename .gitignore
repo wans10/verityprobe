@@ -28,3 +28,6 @@ signing.key
 library.sqlite3*
 reasoning-ranges.json
 native-usage-ranges.json
+# Visitor portal runtime state
+/deploy/visitor/private-stats/
+/deploy/visitor/.env

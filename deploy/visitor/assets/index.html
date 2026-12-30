@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>VerityProbe · 核验工作台</title>
+<link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/site.css">
+<script defer src="/site.js"></script></head>
+  <body>
+    <svg width="0" height="0" class="sprite" aria-hidden="true">
+      <defs>
+        <symbol id="ic-scan" viewBox="0 0 24 24">
+          <path
+            d="M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4m-6 0H5a2 2 0 0 1-2-2v-4M7.5 12l3.2 3.2L17 9"
+          />
+        </symbol>
+        <symbol id="ic-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></symbol>
+        <symbol id="ic-book" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14" /></symbol>
+        <symbol id="ic-finger" viewBox="0 0 24 24">
+          <path
+            d="M4 12a8 8 0 0 1 16 0v3m-18-8a12 12 0 0 1 20 0M7 20q1.5-3 1.5-8a3.5 3.5 0 0 1 7 0q0 7-2 10m-3-.5Q12 18 12 12m6.5 7 .5-2M4 15l-.7 2"
+          />
+        </symbol>
+        <symbol id="ic-db" viewBox="0 0 24 24">
+          <path d="M4 6c0-4 16-4 16 0S4 10 4 6v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0" />
+        </symbol>
+        <symbol id="ic-clock" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2" /></symbol>
+        <symbol id="ic-globe" viewBox="0 0 24 24">
+          <path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-8 10 0 20 8-10 0-20" />
+        </symbol>
+        <symbol id="ic-target" viewBox="0 0 24 24">
+          <path d="M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9ZM12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10Zm0 5h.01" />
+        </symbol>
+        <symbol id="ic-box" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5ZM3 7l9 5 9-5m-9 5v10" /></symbol>
+        <symbol id="ic-stack" viewBox="0 0 24 24">
+          <path d="M12 2 2 7l10 5 10-5-10-5ZM2 12l10 5 10-5M2 17l10 5 10-5" />
+        </symbol>
+        <symbol id="ic-servers" viewBox="0 0 24 24"><path d="M3 4h18v6H3zM3 14h18v6H3zM7 7h.1M7 17h.1" /></symbol>
+        <symbol id="ic-link" viewBox="0 0 24 24">
+          <path d="M9 15l6-6m-4-2 2-2a4.3 4.3 0 0 1 6 6l-2 2M7 11l-2 2a4.3 4.3 0 0 0 6 6l2-2" />
+        </symbol>
+        <symbol id="ic-key" viewBox="0 0 24 24">
+          <path d="M13 6a5 5 0 1 1 2 8l-3 3H9v3H6v1H3v-4l8-8a5 5 0 0 1 2-3Zm4 2h.1" />
+        </symbol>
+        <symbol id="ic-eye" viewBox="0 0 24 24">
+          <path d="M2 12Q12 -3 22 12 12 27 2 12ZM9 12a3 3 0 1 1 6 0 3 3 0 1 1-6 0" />
+        </symbol>
+        <symbol id="ic-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" /></symbol>
+        <symbol id="ic-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></symbol>
+        <symbol id="ic-bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7l1-8Z" /></symbol>
+        <symbol id="ic-sliders" viewBox="0 0 24 24">
+          <path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h3m4 0h11M7 4h4v4H7zM13 10h4v4h-4zM6 16h4v4H6z" />
+        </symbol>
+        <symbol id="ic-live" viewBox="0 0 24 24"><path d="M3 12h5l3-9 3 18 3-9h4" /></symbol>
+        <symbol id="ic-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" /></symbol>
+        <symbol id="ic-reset" viewBox="0 0 24 24"><path d="M3 9a9 9 0 1 1 2 9M3 4v5h5" /></symbol>
+        <symbol id="ic-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6" /></symbol>
+        <symbol id="ic-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M8 15v-4m5 4V6m5 9V9" /></symbol>
+        <symbol id="ic-dl" viewBox="0 0 24 24"><path d="M4 16v4h16v-4M12 3v12l-5-5m5 5 5-5" /></symbol>
+        <symbol id="ic-shield" viewBox="0 0 24 24">
+          <path d="M12 2 3.5 5.5V11Q4 18 12 22q8-4 8.5-11V5.5ZM8.5 11.5l2.5 2.5 5-5" />
+        </symbol>
+        <symbol id="ic-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7" /></symbol>
+      </defs>
+    </svg>
+    <header class="topbar">
+      <div class="bar-inner">
+        <div class="brand">
+          <img src="./favicon.svg" alt="" width="36" height="36" />
+          VerityProbe
+        </div>
+<nav class="tabs" aria-label="工作台">
+<button class="tab-btn active" data-tab="verify" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#ic-scan"/></svg> 模型核验</button>
+<button class="tab-btn" data-tab="registry" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#ic-db"/></svg> 指纹库</button>
+<button class="tab-btn" data-tab="history" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#ic-clock"/></svg> 检测历史</button>
+<button class="tab-btn" data-tab="privacy" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#ic-shield"/></svg> 数据说明</button>
+</nav><div class="bar-tools"><span id="serviceHealth" role="status">正在连接</span></div>
+</div></header>
+<main class="app-shell">
+<noscript>请启用 JavaScript 后使用检测工作台。</noscript>
+<section id="verify" class="tab-panel active">
+<div class="page-head"><div><h1 class="page-title">核验工作台</h1>
+<p>填写有权测试的第三方中转站，使用官方直连采集的指纹核验模型。</p></div>
+<button type="button" class="btn btn-secondary" id="guide"><svg class="ico" aria-hidden="true"><use href="#ic-book"/></svg> 检测原理</button></div>
+<form id="check" autocomplete="off" novalidate>
+<fieldset disabled class="work-grid" id="inputs">
+<div class="card config">
+<div class="section-head"><h2><svg class="ico" aria-hidden="true"><use href="#ic-target"/></svg> 检测目标</h2>
+<button type="button" id="reset" class="quiet-btn"><svg class="ico" aria-hidden="true"><use href="#ic-reset"/></svg> 重置</button></div>
+                <div class="segments" role="radiogroup" aria-label="检测模式">
+                  <label>
+                    <input type="radio" name="layout" value="single" checked />
+                    <span>
+                      <svg class="ico" aria-hidden="true"><use href="#ic-box" /></svg>
+                      <span data-i18n="layout_single">单项核验</span>
+                    </span>
+                  </label>
+                  <label>
+                    <input type="radio" name="layout" value="models" />
+                    <span>
+                      <svg class="ico" aria-hidden="true"><use href="#ic-stack" /></svg>
+                      <span data-i18n="layout_models">同址多模型</span>
+                    </span>
+                  </label>
+                  <label>
+                    <input type="radio" name="layout" value="endpoints" />
+                    <span>
+                      <svg class="ico" aria-hidden="true"><use href="#ic-servers" /></svg>
+                      <span data-i18n="layout_endpoints">多址同模型</span>
+                    </span>
+                  </label>
+                </div>
+<div class="target-fields" id="targets"></div>
+<p class="tip" id="protocolTip" hidden>所选协议与官方指纹不同，可能影响短答和用量统计。跨协议结果只作参考，发现偏差时建议用原生协议复测。</p>
+<p class="tip" id="domainTip">填写第三方 HTTPS 根地址。修改地址后需要重新输入该站密钥。</p>
+<section class="baseline"><div class="section-head"><h2><svg class="ico" aria-hidden="true"><use href="#ic-db"/></svg> 对照基准</h2>
+<button type="button" class="quiet-btn" id="library">查看指纹库 <svg class="ico" aria-hidden="true"><use href="#ic-arrow"/></svg></button></div>
+<div class="reference"><span class="seal"><svg class="ico" aria-hidden="true"><use href="#ic-shield"/></svg></span><div><strong>本地指纹库</strong>
+<p>按声明型号自动匹配官方参考，无需官方 API Key。</p></div><b>V3 · 12 款</b></div></section>
+<div class="baseline"><div class="section-head"><h2><svg class="ico" aria-hidden="true"><use href="#ic-finger"/></svg> 数据贡献</h2><span class="optional">自愿参与</span></div>
+<label class="choice"><input type="checkbox" id="contribute"><span>同意将本批检测摘要提供给 VerityProbe，用于研究第三方模型替换。</span></label>
+<p class="indent tip">仅私下保留域名、型号、日期、结论和计数，最多 90 天。拒绝不影响检测。<button type="button" id="details" class="quiet-btn">了解详情</button></p>
+</div>
+</div>
+<aside class="settings"><div class="card tuning">
+<div class="section-head"><h2><svg class="ico" aria-hidden="true"><use href="#ic-sliders"/></svg> 检测设置</h2></div>
+<div class="label">检测深度</div>
+<div class="depth-choice active-depth"><span class="ticks t2"><i></i><i></i><i></i></span>标准<small>最多 204 次 / 项</small><b></b></div>
+<div class="estimate">
+<div>检测任务<strong id="tasks">1</strong></div>
+<div>请求上限<strong id="probeCount">204</strong></div></div>
+<p class="tip" id="costHint">含预检。按目标平台实际用量计费，任务依次执行。</p>
+<label class="choice fee"><input type="checkbox" id="confirm" required><span>我有权检测这些接口，已核对密钥所属域名并接受产生的费用。</span></label>
+<button id="verifySubmitBtn" class="btn btn-primary" type="submit"><svg class="ico" aria-hidden="true"><use href="#ic-scan"/></svg> 开始核验</button>
+<p id="issue" role="alert" hidden></p></div>
+<div class="tryout"><div class="print-art" aria-hidden="true"></div>
+<h2>密钥如何处理？</h2><p>浏览器先加密，本站在内存中解密后仅发给你核对的中转站。建议使用临时低额度密钥。</p>
+<button type="button" class="btn try-btn" id="how"><svg class="ico" aria-hidden="true"><use href="#ic-shield"/></svg> 数据说明</button></div>
+</aside></fieldset></form>
+<section id="running" class="card" hidden tabindex="-1">
+<div class="section-head"><h2><svg class="ico" aria-hidden="true"><use href="#ic-live"/></svg> <span id="notice"></span></h2><button type="button" id="stop" class="btn btn-secondary">停止全部</button></div>
+<progress id="progress" value="0" max="204"></progress>
+<div id="results"></div><button id="save" type="button" class="btn btn-secondary" hidden><svg class="ico" aria-hidden="true"><use href="#ic-dl"/></svg> 下载摘要</button>
+</section>
+</section>
+<section id="registry" class="tab-panel"><h1 class="page-title">指纹库</h1>
+<p class="card-hint">V3 签名指纹库 · 12 份官方直连参考 · 标准档。选择型号可返回单项核验。</p>
+<div id="catalog"></div></section>
+<section id="history" class="tab-panel"><div class="page-head"><div><h1 class="page-title">检测历史</h1><p>仅在本标签页内存中保留，刷新或关闭后清空。</p></div>
+<button type="button" id="clearHistory" class="btn btn-secondary"><svg class="ico" aria-hidden="true"><use href="#ic-trash"/></svg> 清空</button></div>
+<div class="card"><p class="tip">清空此页不会删除已自愿贡献的数据。</p><div id="previous"></div></div></section>
+<section id="privacy" class="tab-panel"><h1 class="page-title">数据说明</h1><div class="card prose">
+<h2>你决定是否贡献</h2><p>核验时，浏览器把你输入的中转站域名、型号、密钥和选择一起加密。本站会在服务器内存中解密，只向你确认的目标发送该目标的密钥及测试题。请核对域名拼写，使用仅限测试的低额度密钥。如果不愿密钥经过本站，请使用本地版。</p>
+<h2>默认不保存检测结果</h2><p>未勾选数据贡献时，检测服务不保留结果。勾选后，项目运营方私下留存本批每项已完成检测的域名、声明型号、日期、结论及请求和回答计数，用于研究第三方模型替换，按北京时间分日清理，最多 90 天。贡献记录不含 API Key、原始回答、个人账号或访客 IP，页面不公开其他人的结果。</p>
+<p>服务器及防火墙保留独立的安全访问日志，可能包含 IP、请求路径和时间。中转站的计费与日志由该平台管理。请勿在地址中填写密钥、路径参数或个人信息。</p>
+<h2>核验范围和费用</h2><p>仅接受第三方公网 HTTPS 域名。仅使用 443 端口，不跟随重定向。每批最多 6 项，按顺序执行。同一 IP 同时 1 项，每小时最多 6 项。每项最多 204 次请求，包含 1 次预检。关闭页面或停止可取消后续请求，已经发出的请求仍可能计费。</p>
+<button type="button" class="btn btn-secondary back">返回工作台</button></div></section>
+<footer>VerityProbe · 仅限已获授权的接口<span>核验结果只反映本次抽样</span></footer></main>
+<dialog id="guideDialog"><h2>检测原理</h2><button type="button" aria-label="关闭" data-close><svg class="ico" aria-hidden="true"><use href="#ic-close"/></svg></button>
+<p>把待测模型的短答分布、分词计数和行为表现与同型号的签名参考比较。标准档最多 204 次请求，包含 1 次预检、180 次短答、13 次分词计数和 10 次行为及难题。</p>
+<p>「未见明显差异」不能证明每次请求的底层型号。「疑似换模」也可能源于版本、推理设置或提示词差异。建议独立复测，不能仅凭一次结果认定平台造假。</p>
+<p>默认按型号匹配签名指纹使用的协议。可为每个目标改选 OpenAI Responses、Chat Completions、Anthropic Messages 或 Gemini generateContent。请求只走所选路径，不自动切换到其他协议。跨协议的差异不能单独证明换模。</p>
+</dialog></body></html>
