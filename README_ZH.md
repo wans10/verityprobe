@@ -4,7 +4,7 @@
 
 **[在线预览](https://wans10.github.io/verityprobe/)** · 使用模拟数据体验批量核验，无需 API 密钥。
 
-[快速开始](#快速开始) · [0.5.0 版本说明](CHANGELOG.md) · [English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
+[快速开始](#快速开始) · [0.6.0 版本说明](CHANGELOG.md) · [English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
 
 感谢 [LLM Hub](https://www.llmhub.com.cn/) 为 VerityProbe 提供模型支持。
 
