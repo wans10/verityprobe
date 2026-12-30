@@ -232,5 +232,6 @@ def test_web_inventory_and_offline_pin(tmp_path, monkeypatch):
             )
             rows = tc.get("/api/profiles").json()["profiles"]
             assert len([row for row in rows if row["distributed"]]) == n
+            assert {row["library_version"] for row in rows if row["distributed"]} == {version}
             assert sum(row["pair_reference"] for row in rows) == 6
             assert len(FingerprintRegistry().reference_profiles()) == n

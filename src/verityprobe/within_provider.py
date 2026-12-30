@@ -60,9 +60,11 @@ def _tail(records: dict[str, tuple[int, tuple[int, ...]]], keys: frozenset[str])
     return sum(ways[observed:]) / TOTAL ** len(keys)
 
 
-def _records(query: Answers, claim: Answers) -> dict[str, tuple[int, tuple[int, ...]]]:
+def _records(
+    query: Answers, claim: Answers, *, keys: frozenset[str] = STANDARD
+) -> dict[str, tuple[int, tuple[int, ...]]]:
     rows = {}
-    for k in STANDARD:
+    for k in keys:
         a, b = query[k].counts, claim[k].counts
         pool = tuple(sorted((Counter(a) + Counter(b)).values()))
         rows[k] = (_tv_count(a, b), _histogram(pool))

@@ -305,3 +305,109 @@ def test_cli_rejects_incompatible_options_before_billing():
             ],
         )
         assert result.exit_code == 2 and SECRET not in result.output
+
+
+@pytest.mark.parametrize("index", range(12))
+async def test_v3_ordinary_alias_matches_canonical_preflight(index):
+    from test_release_three import expanded
+
+    refs = expanded()
+    ref = refs[index]
+    seen = []
+
+    def receive(req):
+        assert req.url.host == "relay.example"
+        payload = json.loads(req.content)
+        if ref.provider == "gemini":
+            name = req.url.path.split("/models/")[-1].split(":")[0]
+            route = req.url.path.replace(f"/models/{name}:", "/models/*:")
+        else:
+            name = payload.pop("model")
+            route = req.url.path
+        seen.append((name, route, payload))
+        return httpx.Response(401, text="Cannot use this endpoint")
+
+    async with UnifiedLLMClient(transport=httpx.MockTransport(receive)) as client:
+        engine = VerityProbeEngine(client=client)
+        for hidden in (False, True):
+            ep = endpoint(ref, alias=hidden)
+            before = client.sampling_settings(ep)
+            r = await engine.verify_against_registry(
+                ep, candidate_profiles=refs, claimed_model=ref.model_id
+            )
+            assert r.verdict == "INCONCLUSIVE" and r.similarity_status == "preflight_failed"
+            assert client.sampling_settings(ep) == before and not client._scoped_caps
+    assert [x[0] for x in seen] == [ref.model_id, "opaque"]
+    assert seen[0][1:] == seen[1][1:]
+    if ref.provider == "gemini":
+        assert seen[1][2]["generationConfig"] == {
+            "thinkingConfig": {"thinkingLevel": "low"},
+            "maxOutputTokens": 256,
+        }
+    if ref.provider == "openai":
+        assert seen[1][1].endswith("/responses")
+
+
+@pytest.mark.parametrize(
+    "path,mode", [("/v1", "chat_completions"), ("/v1/chat/completions", "auto")]
+)
+async def test_v3_ordinary_alias_keeps_explicit_chat_and_concurrent_defaults(path, mode):
+    from test_release_three import expanded
+
+    rows = []
+    refs = expanded()
+    ep = EndpointConfig(
+        model="opaque",
+        api_mode=mode,
+        provider="openai_compat",
+        base_url="https://relay.example" + path,
+    )
+
+    async def receive(req):
+        await asyncio.sleep(0)
+        body = json.loads(req.content)
+        assert req.url.path == "/v1/chat/completions" and body["model"] == "opaque"
+        rows.append(
+            (body["reasoning_effort"], body["max_completion_tokens"], "temperature" in body)
+        )
+        return httpx.Response(401, text="not available")
+
+    async with UnifiedLLMClient(transport=httpx.MockTransport(receive)) as client:
+        engine = VerityProbeEngine(client=client)
+        initial = client.sampling_settings(ep)
+        await asyncio.gather(
+            *[
+                engine.verify_against_registry(ep, claimed_model=name, candidate_profiles=refs)
+                for name in ("gpt-6-luna", "gpt-6.3-astra")
+            ]
+        )
+        assert not client._scoped_caps and client.sampling_settings(ep) == initial
+    assert sorted(rows) == [("low", 256, False), ("none", 16, True)]
+
+
+@pytest.mark.parametrize("alias", [True, False])
+async def test_rejected_gemini_thinking_does_not_double_adequate_token_limit(alias):
+    from test_release_three import expanded
+
+    refs = expanded()
+    ref = next(x for x in refs if x.model_id == "gemini-4-hydrogen")
+    ep = endpoint(ref, alias=alias)
+    requests = []
+
+    def handler(req):
+        assert req.url.path.endswith(f"/{ep.model}:generateContent")
+        cfg = json.loads(req.content)["generationConfig"]
+        requests.append(cfg)
+        if "thinkingConfig" in cfg:
+            return httpx.Response(400, text="unsupported thinkingConfig")
+        return httpx.Response(401, text="stop")
+
+    async with UnifiedLLMClient(transport=httpx.MockTransport(handler)) as client:
+        r = await VerityProbeEngine(client=client).verify_against_registry(
+            ep, claimed_model=ref.model_id, candidate_profiles=refs
+        )
+        assert not client._scoped_caps and r.similarity_status == "preflight_failed"
+    assert requests == [
+        {"thinkingConfig": {"thinkingLevel": "low"}, "maxOutputTokens": 256},
+        {"maxOutputTokens": 256},
+    ]

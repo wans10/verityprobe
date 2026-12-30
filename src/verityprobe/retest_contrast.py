@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from itertools import combinations
 
 from verityprobe.coded import coded
 from verityprobe.cross_provider import _original_panel
@@ -73,7 +74,8 @@ def stable_lead(rows: Answers, refs: list[Answers], winner: int) -> float | None
     if type(winner) is not int or winner not in range(4) or len(refs) != 4:
         return None
     leader = refs[winner]
-    if _peer_tails(rows, leader)[1] < 0.01:
+    lower = _peer_tails(rows, leader)[1]
+    if type(lower) not in (float, int) or not 0.01 <= lower <= 1:
         return None
     near = {k: jensen_shannon_divergence(rows[k].counts, leader[k].counts) for k in STANDARD}
     worst = 1.0
@@ -90,6 +92,68 @@ def stable_lead(rows: Answers, refs: list[Answers], winner: int) -> float | None
             return None
         worst = min(worst, margin)
     return worst
+
+
+def omission_counts(rows: Answers, refs: list[Answers], winner: int) -> tuple[int, int] | None:
+    """Count ties and reversals once per deletion, not once per losing rival.
+
+    Index zero is the fixed claim. Never choose a new peer after a deletion.
+    When the winner is the claim, every change also affects the claim.
+    """
+    if type(winner) is not int or winner not in range(4) or len(refs) != 4:
+        return None
+    if rows.keys() != STANDARD or any(r.keys() != STANDARD for r in refs):
+        return None
+    lower = _peer_tails(rows, refs[winner])[1]
+    if type(lower) not in (int, float) or not 0.01 <= lower <= 1:
+        return None
+    keys = sorted(STANDARD)
+    distances = [
+        {k: jensen_shannon_divergence(rows[k].counts, r[k].counts) for k in keys} for r in refs
+    ]
+    if any(not 0 <= d <= 1 for values in distances for d in values.values()):
+        return None
+    gaps = {
+        j: {k: distances[j][k] - distances[winner][k] for k in keys}
+        for j in range(4)
+        if j != winner
+    }
+    if any(math.fsum(row.values()) / len(keys) <= 1e-12 for row in gaps.values()):
+        return None
+    changed = claim_changed = 0
+    for pair in combinations(keys, 2):
+        lost = {
+            j
+            for j, row in gaps.items()
+            if math.fsum(row[k] for k in keys if k not in pair) / (len(keys) - 2) <= 1e-12
+        }
+        if lost:
+            changed += 1
+            claim_changed += int(winner == 0 or 0 in lost)
+    return changed, claim_changed
+
+
+def _explain_omissions(report, rows, tables, first):
+    counts = omission_counts(rows, tables, first)
+    if not counts or not counts[0]:
+        return
+    changes, claim_changes = counts
+    checks = math.comb(len(STANDARD), 2)
+    report.reference_info["retest_omissions"] = {
+        "same_samples": True,
+        "checks": checks,
+        "lead_changes": changes,
+        "claim_comparison_changes": claim_changes,
+        "claim_nearest": first == 0,
+    }
+    report.summary_zh += (
+        f" 逐次去掉两道短答题，{checks} 种组合中有 {changes} 种让原来最近的参考失去单独领先。"
+        "本批无法稳定指定复测型号，建议使用相同设置另取样本。"
+    )
+    report.summary_en += (
+        f" The closest reference lost its sole lead in {changes} of {checks} two-prompt omissions."
+        " Repeat with fresh samples and the same settings before choosing a comparison model."
+    )
 
 
 def attach_retest_contrast(
@@ -118,6 +182,7 @@ def attach_retest_contrast(
             info.get(k)
             for k in (
                 "retest_contrast",
+                "retest_omissions",
                 "metering_review",
                 "count_conflict",
                 "claim_check",
@@ -165,6 +230,7 @@ def attach_retest_contrast(
     closest = group[first]
     margin = stable_lead(rows, tables, first)
     if margin is None:
+        _explain_omissions(report, rows, tables, first)
         return
     info["retest_contrast"] = {
         "same_samples": True,

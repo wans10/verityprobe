@@ -752,6 +752,53 @@ class ReferenceSettingsError(ValueError):
     """A signed reference cannot be applied to the selected target."""
 
 
+def _reported_usage(data: dict, protocol: str) -> tuple[int | None, int | None]:
+    """Retain only measured, non-negative integer counts on failed attempts."""
+    usage = data.get("usageMetadata" if protocol == "gemini" else "usage")
+    if not isinstance(usage, dict):
+        usage = {}
+
+    def count(key: str) -> int | None:
+        n = usage.get(key)
+        return n if type(n) is int and n >= 0 else None
+
+    if protocol == "gemini":
+        prompt, output = count("promptTokenCount"), count("candidatesTokenCount")
+        if "thoughtsTokenCount" in usage:
+            thoughts = count("thoughtsTokenCount")
+            output = output + thoughts if output is not None and thoughts is not None else None
+    elif protocol == "chat":
+        prompt, output = count("prompt_tokens"), count("completion_tokens")
+    else:
+        prompt, output = count("input_tokens"), count("output_tokens")
+    return prompt, output
+
+
+def _rejected_reply(
+    data: dict, protocol: str, latency_ms: float, error: str = "Provider did not return a complete answer",
+) -> LLMResponse:
+    """Count reported usage without admitting rejected text, IDs or arbitrary error strings."""
+    prompt, output = _reported_usage(data, protocol)
+    return LLMResponse(
+        raw_error=error, prompt_tokens=prompt, completion_tokens=output, latency_ms=latency_ms,
+    )
+
+
+def _failed_envelope(data: dict) -> bool:
+    return (
+        (data.get("error") is not None and data.get("error") is not False)
+        or data.get("type") == "error"
+    )
+
+
+def _unfinished(data: dict, at_limit: bool) -> bool:
+    """Respect a reported failure while preserving the protocol's truncation marker."""
+    status = data.get("status")
+    return _failed_envelope(data) or (
+        status not in (None, "completed") and not (at_limit and status == "incomplete")
+    )
+
+
 def _signed_truncation(
     data: dict, reason: str, latency_ms: float, *, tokenizer: bool = False,
 ) -> LLMResponse:
@@ -765,11 +812,7 @@ def _signed_truncation(
         value = usage.get(key)
         return value if type(value) is int and value >= 0 else None
 
-    prompt = count("promptTokenCount" if gemini else "input_tokens")
-    output = count("candidatesTokenCount" if gemini else "output_tokens")
-    if gemini and "thoughtsTokenCount" in usage:
-        thoughts = count("thoughtsTokenCount")
-        output = output + thoughts if output is not None and thoughts is not None else None
+    prompt, output = _reported_usage(data, "gemini" if gemini else "messages")
     response = LLMResponse(
         raw_error="Output truncated with signed reference settings",
         truncated=True,
@@ -783,8 +826,7 @@ def _signed_truncation(
     if (
         tokenizer
         and reason in {"max_output_tokens", "max_tokens", "MAX_TOKENS"}
-        and not data.get("error")
-        and data.get("type") != "error"
+        and not _failed_envelope(data)
         and data.get("status") in (None, "incomplete")
         and prompt is not None and 0 < prompt <= 10_000_000
         and output is not None and 0 < output <= 256
@@ -936,6 +978,15 @@ class UnifiedLLMClient:
             # One budget for either Claude model, independent of the requested alias.
             caps.min_tokens_beh = OPUS_BEHAVIOR_LIMIT
             caps.min_tokens_hard = 1024
+        with self.use_capabilities(ep, caps) as bound:
+            yield bound
+
+    @contextmanager
+    def use_capabilities(
+        self, target: EndpointConfig, caps: EndpointCapabilities
+    ) -> Iterator[EndpointConfig]:
+        """Keep alias negotiation private to one scan, including its optional repeat."""
+        ep = target.model_copy()
         self._scoped_caps[id(ep)] = caps
         try:
             yield ep
@@ -945,14 +996,9 @@ class UnifiedLLMClient:
     @contextmanager
     def repeat_settings(self, target: EndpointConfig) -> Iterator[EndpointConfig]:
         """Freeze the negotiated protocol for one follow-up without mutating the cache."""
-        copy = target.model_copy()
-        self._scoped_caps[id(copy)] = replace(
-            self._get_caps(target), negotiated=True, pinned=True, single_attempt=True,
-        )
-        try:
-            yield copy
-        finally:
-            del self._scoped_caps[id(copy)]
+        caps = replace(self._get_caps(target), negotiated=True, pinned=True, single_attempt=True)
+        with self.use_capabilities(target, caps) as bound:
+            yield bound
 
     def _get_caps(self, endpoint: EndpointConfig) -> EndpointCapabilities:
         if id(endpoint) in self._scoped_caps:
@@ -1365,35 +1411,43 @@ class UnifiedLLMClient:
             except Exception as exc:  # noqa: BLE001
                 return LLMResponse(raw_error=f"Invalid JSON: {exc}", latency_ms=latency_ms)
 
-            if not isinstance(data, dict) or data.get("error"):
+            if not isinstance(data, dict):
                 return LLMResponse(raw_error="Invalid Responses result", latency_ms=latency_ms)
+            if _failed_envelope(data) or data.get("refusal"):
+                return _rejected_reply(data, "responses", latency_ms, "Invalid Responses result")
             status = data.get("status")
             incomplete = (data.get("incomplete_details") or {}).get("reason")
             is_truncated = incomplete == "max_output_tokens"
             if status not in (None, "completed", "incomplete") or (
                 not is_truncated and (status == "incomplete" or incomplete)
             ):
-                return LLMResponse(raw_error="Response did not complete", latency_ms=latency_ms)
+                return _rejected_reply(data, "responses", latency_ms, "Response did not complete")
             # Raw HTTP returns output items. Ignore reasoning and tool calls.
             # Some compatible servers instead expose only the SDK-style output_text.
             chunks: list[str] = []
             for item in data.get("output") or []:
-                if not isinstance(item, dict) or item.get("type") not in (None, "message"):
+                if not isinstance(item, dict) or item.get("type") == "refusal" or item.get("refusal"):
+                    return _rejected_reply(data, "responses", latency_ms)
+                if item.get("type") not in (None, "message"):
                     continue
                 if item.get("role") not in (None, "assistant"):
                     continue
                 if not is_truncated and item.get("status") not in (None, "completed"):
-                    return LLMResponse(raw_error="Incomplete output message", latency_ms=latency_ms)
+                    return _rejected_reply(data, "responses", latency_ms, "Incomplete output message")
                 for part in item.get("content") or []:
                     if not isinstance(part, dict):
-                        continue
-                    if part.get("type") == "refusal":
-                        return LLMResponse(raw_error="Response refused", latency_ms=latency_ms)
-                    if part.get("type") in ("output_text", "text") and isinstance(part.get("text"), str):
+                        return _rejected_reply(data, "responses", latency_ms)
+                    if part.get("type") == "refusal" or part.get("refusal"):
+                        return _rejected_reply(data, "responses", latency_ms, "Response refused")
+                    if part.get("type") in ("output_text", "text"):
+                        if not isinstance(part.get("text"), str):
+                            return _rejected_reply(data, "responses", latency_ms)
                         chunks.append(part["text"])
             text = "".join(chunks)
-            if not text and not data.get("output") and isinstance(data.get("output_text"), str):
-                text = data["output_text"]
+            if not data.get("output") and "output_text" in data:
+                if not isinstance(data["output_text"], str) and not is_truncated:
+                    return _rejected_reply(data, "responses", latency_ms)
+                text = data["output_text"] if isinstance(data["output_text"], str) else ""
             if is_truncated and caps.fixed_limit(probe_kind):
                 return _signed_truncation(
                     data, incomplete, latency_ms,
@@ -1547,18 +1601,33 @@ class UnifiedLLMClient:
                 return LLMResponse(raw_error=f"Invalid JSON: {exc}", latency_ms=latency_ms)
 
             choices = data.get("choices") or []
+            finish_reason = choices[0].get("finish_reason") if choices else None
+            if _unfinished(data, finish_reason == "length"):
+                return _rejected_reply(data, "chat", latency_ms)
             text = ""
-            finish_reason = None
             if choices:
-                finish_reason = choices[0].get("finish_reason")
                 msg = choices[0].get("message") or {}
+                if (
+                    finish_reason not in (None, "stop", "length")
+                    or msg.get("role") not in (None, "assistant")
+                    or msg.get("refusal") or msg.get("tool_calls") or msg.get("function_call")
+                ):
+                    return _rejected_reply(data, "chat", latency_ms)
                 content = msg.get("content")
                 if isinstance(content, str):
                     text = content
                 elif isinstance(content, list):
-                    text = "".join(
-                        part.get("text", "") for part in content if isinstance(part, dict)
-                    )
+                    parts = []
+                    for part in content:
+                        if not isinstance(part, dict) or part.get("type") == "refusal":
+                            return _rejected_reply(data, "chat", latency_ms)
+                        if part.get("type") in (None, "text", "output_text"):
+                            if not isinstance(part.get("text"), str):
+                                return _rejected_reply(data, "chat", latency_ms)
+                            parts.append(part["text"])
+                    text = "".join(parts)
+                elif finish_reason != "length" and "content" in msg:
+                    return _rejected_reply(data, "chat", latency_ms)
 
             is_truncated = finish_reason == "length"
             if is_truncated and caps.single_attempt:
@@ -1665,10 +1734,6 @@ class UnifiedLLMClient:
                 )
 
             data = resp.json()
-            blocks = data.get("content") or []
-            text = "".join(
-                str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text"
-            )
             stop_reason = data.get("stop_reason")
             is_truncated = stop_reason == "max_tokens"
             if is_truncated and caps.fixed_limit(probe_kind):
@@ -1676,6 +1741,20 @@ class UnifiedLLMClient:
                     data, stop_reason, latency_ms,
                     tokenizer=caps.direct_check and probe_kind == "tokenizer" and resp.status_code == 200,
                 )
+            if (
+                _unfinished(data, is_truncated) or data.get("role") not in (None, "assistant")
+                or stop_reason not in (None, "end_turn", "stop_sequence", "max_tokens")
+            ):
+                return _rejected_reply(data, "messages", latency_ms)
+            chunks = []
+            for block in data.get("content") or []:
+                if not isinstance(block, dict) or block.get("type") in ("refusal", "tool_use", "server_tool_use"):
+                    return _rejected_reply(data, "messages", latency_ms)
+                if block.get("type") == "text":
+                    if not isinstance(block.get("text"), str):
+                        return _rejected_reply(data, "messages", latency_ms)
+                    chunks.append(block["text"])
+            text = "".join(chunks)
             if is_truncated and (not text.strip() or probe_kind == "single_token"):
                 if probe_kind == "behavioral" and caps.min_tokens_beh == OPUS_BEHAVIOR_LIMIT:
                     return LLMResponse(
@@ -1762,7 +1841,9 @@ class UnifiedLLMClient:
                 if ("thinkingconfig" in body_lower or "thinkingbudget" in body_lower or "thinking" in body_lower) and ("thinkingConfig" in gen_cfg):
                     caps.gemini_disable_thinking = False
                     caps.reasoning_effort = None
-                    cur_limit = max(cur_limit * 2, 640 if probe_kind == "behavioral" else 256)
+                    # A rejected thinking parameter is not evidence of truncation.
+                    # Keep the existing floor without doubling an adequate budget.
+                    cur_limit = max(cur_limit, 640 if probe_kind == "behavioral" else 256)
                     self._bump_min_tokens(caps, probe_kind, cur_limit)
                     continue
 
@@ -1785,12 +1866,31 @@ class UnifiedLLMClient:
 
             data = resp.json()
             candidates = data.get("candidates") or []
+            finish_reason = candidates[0].get("finishReason") if candidates else None
+            if (
+                _unfinished(data, finish_reason == "MAX_TOKENS")
+                or (data.get("promptFeedback") or {}).get("blockReason")
+            ):
+                return _rejected_reply(data, "gemini", latency_ms)
             text = ""
-            finish_reason = None
             if candidates:
-                finish_reason = candidates[0].get("finishReason")
-                parts = (candidates[0].get("content") or {}).get("parts") or []
-                text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and not p.get("thought"))
+                candidate = candidates[0]
+                content = candidate.get("content") or {}
+                if (
+                    finish_reason not in (None, "STOP", "MAX_TOKENS")
+                    or content.get("role") not in (None, "model")
+                    or any(r.get("blocked") for r in candidate.get("safetyRatings") or [])
+                ):
+                    return _rejected_reply(data, "gemini", latency_ms)
+                chunks = []
+                for part in content.get("parts") or []:
+                    if not isinstance(part, dict) or "functionCall" in part:
+                        return _rejected_reply(data, "gemini", latency_ms)
+                    if not part.get("thought") and "text" in part:
+                        if not isinstance(part["text"], str):
+                            return _rejected_reply(data, "gemini", latency_ms)
+                        chunks.append(part["text"])
+                text = "".join(chunks)
 
             is_truncated = finish_reason == "MAX_TOKENS"
             if is_truncated and caps.fixed_limit(probe_kind):

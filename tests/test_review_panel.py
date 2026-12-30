@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from copy import deepcopy
 
 import pytest
@@ -238,3 +239,153 @@ def test_broken_history_cannot_assert_support(monkeypatch):
         row[name] = previous
     r.reference_info["sampling_mismatch"] = True
     assert not control_note(r)
+
+
+def extended():
+    from test_settings_review import metered
+
+    doc = metered()
+    doc["format"] = review_panel.EXTENDED_FORMAT
+    old, newest = review_panel.MEMBERS[0], review_panel.EXTENDED_MEMBERS[-1]
+    assert newest == "doubao-seed-2-1-turbo-260628"
+    for field in ("controls", "deltas"):
+        doc[field][newest] = doc[field][old]
+    doc["controls"][old] = {k: {answer_code(k, "unrelated"): 10} for k in doc["controls"][newest]}
+    doc["deltas"][old] = {k: x + 8 for k, x in doc["deltas"][newest].items()}
+    return doc
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_extended_control_joins_deltas_without_disclosing_identity(
+    tmp_path, monkeypatch, reverse
+):
+    from test_settings_review import profile, scan
+
+    data = extended()
+    if reverse:
+        data["deltas"] = dict(reversed(data["deltas"].items()))
+    else:
+        data["controls"] = dict(reversed(data["controls"].items()))
+    path = pin(tmp_path, monkeypatch, data)
+    q = profile()
+    report = await scan(monkeypatch, q)
+    assert report.reference_info["settings_review"]["reason"] == "priority"
+    assert report.verdict == "INCONCLUSIVE" and report.confidence == 0
+    assert report.identification.model_id is None and report.composite_similarity is None
+    assert report.probe_stats["total_calls"] == 203
+    rendered = report.model_dump_json() + report_to_markdown(report)
+    assert all(x not in rendered for x in [str(path), *review_panel.EXTENDED_MEMBERS])
+    assert not re.search(r"~[0-9a-f]{64}", rendered)
+    assert all(
+        value not in rendered
+        for rows in data["controls"].values()
+        for row in rows.values()
+        for value in row
+    )
+    assert attach(query()).reference_info["answer_review"]["corroboration"] == "supported"
+    # Deliberately give a different competitor the correct meter.
+    m = data["deltas"]
+    first, fifth = review_panel.MEMBERS[0], review_panel.EXTENDED_MEMBERS[-1]
+    m[first], m[fifth] = m[fifth], m[first]
+    pin(tmp_path, monkeypatch, data)
+    report = await scan(monkeypatch, q)
+    assert report.reference_info["settings_review"]["corroboration"] == "no_support"
+    assert report.verdict == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "wrong_format",
+        "v2",
+        "v1",
+        "alias",
+        "other_version",
+        "missing_deltas",
+        "missing_peer",
+        "missing_meter",
+        "only_alias",
+        "unrelated",
+        "duplicate_meter",
+        "duplicate_control",
+        "malformed_meter",
+        "missing_answer",
+        "raw",
+        "unknown_version",
+        "wrong_pin",
+    ],
+)
+def test_reject_partial_or_ambiguous_extension(case, tmp_path, monkeypatch):
+    d = extended()
+    first, fifth = review_panel.MEMBERS[0], review_panel.EXTENDED_MEMBERS[-1]
+    peers, meters = d["controls"], d["deltas"]
+    if case == "wrong_format":
+        d["format"] = []
+    if case == "v1":
+        d["format"] = review_panel.FORMAT
+        del d["deltas"]
+    if case == "v2":
+        d["format"] = review_panel.METERED_FORMAT
+    if case == "unknown_version":
+        d["format"] = "verityprobe-review-v4"
+    if case in ("alias", "other_version"):
+        name = "doubao-seed-2.1-turbo" if case == "alias" else "doubao-seed-2-2-turbo-261215"
+        for obj in (peers, meters):
+            obj[name] = obj.pop(fifth)
+    if case == "only_alias":
+        del peers[first], meters[first]
+    if case == "missing_deltas":
+        del d["deltas"]
+    if case == "missing_peer":
+        del peers[fifth]
+    if case == "missing_meter":
+        del meters[fifth]
+    if case == "duplicate_control":
+        peers[fifth] = peers[first]
+    if case == "duplicate_meter":
+        meters[fifth] = meters[first]
+    if case == "malformed_meter":
+        meters[fifth][next(iter(meters[fifth]))] = True
+    if case == "missing_answer":
+        peers[fifth]["animal_en"] = {answer_code("animal_en", "bear"): 9}
+    if case == "raw":
+        peers[fifth]["animal_en"] = {"secret": 10}
+    if case == "unrelated":
+        peers["another"] = peers[first]
+        meters["another"] = meters[first]
+    pin(tmp_path, monkeypatch, d)
+    if case == "wrong_pin":
+        monkeypatch.setenv(PIN, "0" * 64)
+    assert review_panel.corroborate({}, []) == "unavailable"
+
+
+def test_extended_controls_cannot_rescue_tie_or_reuse(tmp_path, monkeypatch):
+    rows = answer_review._rows(query())
+    refs = [answer_review._rows(r) for r in expanded()]
+    d = extended()
+    first, fifth = review_panel.MEMBERS[0], review_panel.EXTENDED_MEMBERS[-1]
+    q = d["controls"][fifth]
+    d["controls"][first] = {k: {v: 10 - n for v, n in item.items()} for k, item in q.items()}
+    pin(tmp_path, monkeypatch, d)
+    assert review_panel.corroborate(rows, refs, deltas=d["deltas"][fifth]) == "no_support"
+    d = extended()
+    d["controls"][fifth] = {k: v.counts for k, v in rows.items()}
+    pin(tmp_path, monkeypatch, d)
+    assert review_panel.corroborate(rows, refs) == "no_support"
+
+
+def test_extended_repeat_uses_distinct_official_control(tmp_path, monkeypatch):
+    from test_repeat_check import _three_samples
+
+    from verityprobe import repeat_check
+
+    a, b, refs, legacy = _three_samples()
+    doc = extended()
+    fifth = review_panel.EXTENDED_MEMBERS[-1]
+    doc["controls"][fifth] = legacy["controls"][review_panel.MEMBERS[0]]
+    pin(tmp_path, monkeypatch, doc)
+    assert repeat_check.control_support(a, b, refs)
+    assert repeat_check.control_support(b, a, refs)
+    doc["controls"][fifth] = {k: v.counts for k, v in a.single_token.items()}
+    pin(tmp_path, monkeypatch, doc)
+    assert not repeat_check.control_support(a, b, refs)

@@ -55,7 +55,7 @@ from verityprobe.probes.single_token import (
     PROBE_BY_ID,
     get_probes_for_depth,
     is_service_message,
-    normalize_single_token_answer,
+    parse_single_token_answer,
 )
 from verityprobe.probes.tokenizer import (
     BASELINE_PROMPT,
@@ -71,6 +71,7 @@ from verityprobe.providers import (
     MockLLMBackend,
     ReferenceSettingsError,
     UnifiedLLMClient,
+    initial_capabilities,
     reference_controls,
 )
 from verityprobe.registry import FingerprintRegistry, enrollment_id
@@ -548,6 +549,14 @@ class VerityProbeEngine:
         rounds: dict[str, list[str]] = {p.probe_id: [] for p in st_probes}
         st_raw_records: list[tuple[str, str, str]] = []  # (probe_id, raw_key, normalized_ans)
 
+        # Per-question, bounded reason counts only. Never put rejected text in this map.
+        rejections: dict[str, dict[str, int]] = {}
+
+        def reject(probe_id: str, reason: str) -> None:
+            st_errors[probe_id] += 1
+            counts = rejections.setdefault(probe_id, {})
+            counts[reason] = counts.get(reason, 0) + 1
+
         async def _run_st(probe_id: str, prompt: str) -> None:
             async with sem:
                 resp = await self.client.complete(
@@ -558,23 +567,30 @@ class VerityProbeEngine:
                     probe_id=probe_id,
                     probe_kind="single_token",
                 )
-            _record(resp)
+            try:
+                _record(resp)
+            except repeat_run.EndRepeat as exc:
+                if exc.detail in ("empty", "request_error", "truncated"):
+                    observation.reject(probe_id, exc.detail)
+                raise
             ans = ""
             if resp.raw_error or resp.truncated:
-                st_errors[probe_id] += 1
+                reject(probe_id, "truncated" if resp.truncated else "request_error")
             else:
                 if resp.prompt_tokens is not None and resp.prompt_tokens > 0:
                     st_prompt_tokens[probe_id].add(int(resp.prompt_tokens))
                 raw_key = " ".join(resp.text.strip().lower().split())
-                ans = normalize_single_token_answer(probe_id, resp.text)
-                if repeating and not ans:
-                    raise repeat_run.EndRepeat("quality")
+                ans, reason = parse_single_token_answer(probe_id, resp.text)
+                if observation is not None and observation.review_one_missing and reason == "multiple_words":
+                    observation.check_format(probe_id, resp.text)
+                if repeating and not ans and not observation.reject(probe_id, reason):
+                    raise repeat_run.EndRepeat("quality", "invalid_answer")
                 if ans:
                     st_counts[probe_id][ans] = st_counts[probe_id].get(ans, 0) + 1
                     task_observations.add("short", probe_id, resp)
                     st_raw_records.append((probe_id, raw_key, ans))
                 else:
-                    st_errors[probe_id] += 1
+                    reject(probe_id, reason)
                     if raw_key:
                         st_raw_records.append((probe_id, raw_key, ""))
             rounds[probe_id].append(ans)
@@ -644,7 +660,7 @@ class VerityProbeEngine:
                         st_counts[pid][ans] = st_counts[pid].get(ans, 0) - 1
                         if st_counts[pid][ans] <= 0:
                             st_counts[pid].pop(ans, None)
-                        st_errors[pid] += 1
+                        reject(pid, "template")
                 protocol_dna.red_flags.append(
                     "检测到跨题重复固定/动态模板回复（疑似网关错误页或排队提示），已拒绝将其计为有效模型指纹。"
                 )
@@ -705,6 +721,8 @@ class VerityProbeEngine:
             "completion_tokens": total_completion_tokens,
             "duration_s": round(time.perf_counter() - t_start, 2),
         }
+        if rejections:
+            stats["short_rejections"] = rejections
         if truncated_counts:
             stats["tokenizer_truncation"] = {
                 "probes": sorted(truncated_counts),
@@ -997,6 +1015,10 @@ class VerityProbeEngine:
             )
             for initial, extra in ((t_stats, t_extra), (o_stats, r_extra)):
                 initial["followup_calls"] = extra["total_calls"]
+                for pid, reasons in extra.get("short_rejections", {}).items():
+                    merged = initial.setdefault("short_rejections", {}).setdefault(pid, {})
+                    for code, count in reasons.items():
+                        merged[code] = merged.get(code, 0) + count
                 for key in ("total_calls", "error_count", "empty_count", "prompt_tokens",
                             "completion_tokens", "usable_answers", "rejected_answers", "duration_s"):
                     initial[key] += extra[key]
@@ -1145,6 +1167,7 @@ class VerityProbeEngine:
         match_settings: bool = False,
         direct_check: bool = False,
         repeat_check: bool = False,
+        review_one_missing: bool = False,
         recheck_siblings: bool = False,
         signed_pair: bool = False,
         reasoning_check: bool = False,
@@ -1164,6 +1187,8 @@ class VerityProbeEngine:
             raise ReferenceSettingsError("签名库双型号比较仅限标准档溯源，不能同时开启逐题复核。")
         if type(direct_check) is not bool or type(match_settings) is not bool:
             raise ReferenceSettingsError("采样开关必须为布尔值。")
+        if type(review_one_missing) is not bool or (review_one_missing and repeat_check is not True):
+            raise ReferenceSettingsError("缺答复核需要同时启用双轮复核。")
         if type(repeat_check) is not bool or (
             repeat_check and (depth != "standard" or mode_label != "registry" or direct_check or match_settings)
         ):
@@ -1224,6 +1249,7 @@ class VerityProbeEngine:
                 reference_info={"type": "identify" if identify_only else "none", "candidates_compared": 0},
             )
         plan = None
+        alias_caps = None
         if direct_check:
             _, defaults = reference_controls(target_endpoint, ref)
             plan = {
@@ -1241,11 +1267,23 @@ class VerityProbeEngine:
             scope = self.client.use_reference(target_endpoint, pair[0], pair=True)
         elif match_settings:
             scope = self.client.use_reference(target_endpoint, ref)
+        elif (
+            ref is not None and ref.model_id != target_endpoint.model
+            and signed_version(ref) == 3
+            and (
+                ref.provider == target_endpoint.provider
+                or (ref.provider == "openai" and target_endpoint.provider == "openai_compat")
+            )
+        ):
+            # Use the declared name only to look up ordinary provider defaults.
+            # Keep the gateway alias, credentials, URL and explicit route on the wire.
+            alias_caps = initial_capabilities(target_endpoint.model_copy(update={"model": ref.model_id}))
+            scope = self.client.use_capabilities(target_endpoint, alias_caps)
         else:
+            if ref and ref.model_id != target_endpoint.model:
+                self.client.configure_alias(target_endpoint, ref)
             scope = nullcontext(target_endpoint)
         with scope as scan_endpoint:
-            if not match_settings and ref and ref.model_id != target_endpoint.model:
-                self.client.configure_alias(target_endpoint, ref)
             _emit(progress_cb, {"stage": "preflight", "done": 0, "total": 100, "message": "正在预检目标接口连通性..."})
             target_pf = await self.client.preflight(scan_endpoint)
             if not target_pf["ok"]:
@@ -1263,7 +1301,10 @@ class VerityProbeEngine:
                 _emit(progress_cb, {**event, "total": event["total"] + reasoning.LIMIT})
 
             observation = (
-                repeat_run.Observation(settings=self.client.sampling_settings(scan_endpoint))
+                repeat_run.Observation(
+                    settings=self.client.sampling_settings(scan_endpoint),
+                    review_one_missing=review_one_missing,
+                )
                 if repeat_check else None
             )
             target_fp, t_stats = await self.collect_fingerprint(
@@ -1604,9 +1645,14 @@ class VerityProbeEngine:
             else:
                 attach_settings_review(report, target_fp, ref, candidates)
         if repeat_check:
-            await repeat_run.run(
-                self, target_endpoint, report, target_fp, t_stats, snapshot, observation, progress_cb, t0
+            repeat_scope = (
+                self.client.use_capabilities(target_endpoint, alias_caps)
+                if alias_caps is not None else nullcontext(target_endpoint)
             )
+            with repeat_scope as repeat_target:
+                await repeat_run.run(
+                    self, repeat_target, report, target_fp, t_stats, snapshot, observation, progress_cb, t0
+                )
         if plan:
             attach_retest_contrast(report, target_fp, ref, candidates)
             attach_answer_review(report, target_fp)

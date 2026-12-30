@@ -4,7 +4,7 @@ Compare an LLM relay with a direct provider endpoint, then look for candidate fa
 
 **[Live demo · 在线预览](https://wans10.github.io/verityprobe/)** · Try batch verification with simulated data. No API key required.
 
-[Get started](#quick-start) · [0.4.1 release notes](CHANGELOG.md) · [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
+[Get started](#quick-start) · [0.5.0 release notes](CHANGELOG.md) · [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
 
 We thank [LLM Hub](https://www.llmhub.com.cn/) for providing access to language models.
 
@@ -20,9 +20,17 @@ A relay can rewrite self-descriptions, model IDs and usage fields. VerityProbe r
 
 **[P0 priorities](ROADMAP.md)**　Cross-provider substitution, same-provider tier downgrades and version swaps share the highest priority. Each evaluation will report detections, false alarms, misses and inconclusive results separately. The [12 priority models](examples/p0-models.json) include four per provider. All twelve have bundled V3 references. Use `uv run python -m benchmarks.substitution_plan --priority` to list coverage gaps offline.
 
+Use `--tiers` for 18 experimental downgrade directions and their reverse controls, or `--versions` for the separate version inventory. The tier order only groups tests. Direct checks can explain [how often the closest reference changes after dropping two prompts](benchmarks/direct_substitution.md).
+
 ## Check a relay with its key alone
 
 Select **Local registry** or **Server registry** in the verification workspace. Enter the target URL, protocol and model ID. If the target has an alias, enter a reference ID below. A standard check plans 203 probes plus preflight, negotiation and retries. Target calls may incur charges. Live A/B also requires direct provider credentials.
+
+**Gateway aliases** keep their wire name. With a matching native protocol and V3 signed reference, an ordinary registry check uses the canonical model’s initial settings. OpenAI auto mode prefers Responses and honors explicit route choices. Luna and Terra ordinarily use `none` while their signed references use `low`. Native Gemini V3 aliases start at `low` with a 256-token short-answer limit. Costs can change compared with previous alias handling. Select the direct substitution check to use the signed short-answer settings.
+
+**Before a scan**, choose the registry and standard depth. When the complete V3 catalog covers every target, **Apply direct check settings** sets each row's native protocol and enables the direct check. URLs, model names, aliases and keys stay in place. Review conflicting API paths first. Applying settings sends no requests. Starting verification uses `low` for Luna and Terra and allows 1,024 tokens per long task. Costs may increase.
+
+Explicit refusals, filtering, suspended turns, tool interruptions and provider errors exclude the affected answer even when text is present. Null fields cannot become word samples. Excluded tasks reduce coverage and receive no score. Failed attempts can still incur charges.
 
 | Direct source in release 3 | Reference IDs |
 |---|---|
@@ -65,7 +73,7 @@ A first-place ranking measures relative similarity. When a rival family's decodi
 
 **Routing alert precision.** Standard registry verification checks the sensitivity of a directional, rare-answer or joint alert when the verdict calls for a retest, both sets have 180 valid short answers, recorded settings are comparable and no instability was detected. It reruns the same comparisons with 49,999 permutations instead of 999. The report keeps the original warning and records whether the alert recurs under `reference_info.routing_precision`. No additional model calls are made. The repeated calculation uses the same observations.
 
-**Direct substitution in 0.4.1**　A standard scan with the complete V3 library compares the declared model with three alternatives from the same provider. For unresolved cases, one additional check asks whether the answers still favor the same alternative over the claim after removing each prompt in turn. The check reuses existing answers, requires complete long tasks and makes no additional API calls. A warning cannot establish the actual model ID. See the [criteria and simulations](benchmarks/direct_substitution.md).
+**Direct substitution in 0.5.0**　A standard scan with the complete V3 library compares the declared model with three alternatives from the same provider. For unresolved cases, one additional check asks whether the answers still favor the same alternative over the claim after removing each prompt in turn. The check reuses existing answers, requires complete long tasks and makes no additional API calls. A warning cannot establish the actual model ID. See the [criteria and simulations](benchmarks/direct_substitution.md).
 
 ### Direct substitution preset
 
@@ -77,11 +85,15 @@ The preset allows 256 output tokens per short answer and tokenizer probe, and 1,
 
 **Answer-only review**　The direct preset checks whether the 180 short answers differ from all four references for the declared provider. This step reuses existing responses and ignores token metering. A lead recommends another independent scan. It leaves the verdict and identity unchanged. Operators with separately collected controls can opt into a local comparison. The extra private data is excluded from the package. Without it, the review uses only the declared provider’s references. See [method and limitations](benchmarks/answer_review.md).
 
-When reasoning settings make a standard GPT or Gemini scan inconclusive, the report can suggest how to repeat it. Optional local v2 controls pair 12 input-token deltas with the short answers from the same enrollment. Only agreement on one control after quality checks can prioritize a retest. The review sends no additional requests and leaves the verdict unchanged.
+When reasoning settings make a standard GPT or Gemini scan inconclusive, the report can suggest how to repeat it. Optional local v2 and v3 controls pair 12 input-token deltas with the short answers from the same enrollment. The [private v3 format](benchmarks/answer_review.md) adds a separately collected Doubao control for evaluating claims about other models. Operators supply this file. Only agreement on one control after quality checks can prioritize a retest. The review sends no additional requests and leaves the verdict unchanged.
 
 ### Experimental repeat check
 
 This option is off by default. It cannot be combined with `--direct-check` or `--match-settings`. Use `--repeat-check` for ordinary standard GPT or Gemini registry checks. When reasoning settings differ and both short answers and token deltas shift, it may send up to 193 extra billable requests per target. Only reproducible shifts can add a warning. No private controls are required and no source is identified. See [conditions and limitations](benchmarks/answer_review.md).
+
+Repeat checks require a valid, distinct response ID for every probe in both rounds. A missing or invalid receipt prevents the second round or stops it at the affected probe. Gateways that omit IDs cannot complete this check. With a local v2 or v3 control panel configured, some inconclusive full pairs also report whether both rounds agree with the same separate control. This adds no requests and only informs a retest.
+
+**One missing short answer** normally stops the repeat check. Select “Continue after one recognized multi-word name” or combine `--repeat-check --review-one-missing` to allow a single listed English animal, fruit or color name. Both rounds and all references omit that prompt, leaving 17 prompts and 170 answers per round. A partial comparison can only recommend an independent retest. Its verdict remains inconclusive. The same limit of 193 extra billable requests per target applies. An old record with an unknown rejection reason cannot qualify.
 
 ### Match signed request settings
 

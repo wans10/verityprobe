@@ -173,7 +173,32 @@ const targetFields = (() => {
     routeLine(row);
   }
 
-  function preview(line, input, selection, model) {
+  function aliasReference(name, reference, protocol) {
+    if (!name || !reference || !document.querySelector('input[name="vMode"][value="registry"]').checked) return null;
+    const provider = ["responses", "openai_compat", "chat_completions"].includes(protocol)
+      ? "openai" : protocol;
+    return state.profiles.find(p => p.distributed && p.library_version === 3 &&
+      p.provider === provider && p.model_id !== name &&
+      p.model_id.toLowerCase() === reference.trim().toLowerCase());
+  }
+
+  // A shortcut may change a protocol selector, never a pasted resource or host.
+  function directRoute(reference, raw) {
+    const id = reference.toLowerCase(), group = groupFor(id);
+    const signed = state.profiles.filter(p => p.distributed && p.library_version === 3);
+    if (!group || signed.length !== ids.length || !ids.every(name =>
+      signed.some(p => p.model_id === name && p.provider === groupFor(name)[1] &&
+        p.depth === "standard" && p.health?.usable !== false))) return null;
+    const protocol = group[2], url = address(raw);
+    if (raw && !url) return null;
+    const path = (url?.pathname || "").replace(/\/+$/, "").toLowerCase();
+    const explicit = path.endsWith("/chat/completions") || path.endsWith("/completions") ? "chat_completions"
+      : path.endsWith("/responses") ? "responses" : path.endsWith("/messages") ? "anthropic"
+      : path.endsWith(":generatecontent") ? "gemini" : null;
+    return { id, protocol, conflict: !!explicit && explicit !== protocol };
+  }
+
+  function preview(line, input, selection, model, reference = "") {
     const url = address(input.value);
     const name = model.trim();
     line.hidden = !url || !name;
@@ -184,6 +209,7 @@ const targetFields = (() => {
     if (mode === "openai_compat") {
       const path = url.pathname.replace(/\/+$/, "").toLowerCase();
       const prefer = path.endsWith("/responses") || url.hostname === "api.openai.com" ||
+        aliasReference(name, reference, selection) ||
         /^(?:openai\/)?(?:gpt-|chatgpt-|o[134](?:-|$))/i.test(name);
       mode = prefer && !path.endsWith("/chat/completions") ? "responses" : "chat_completions";
     }
@@ -207,10 +233,12 @@ const targetFields = (() => {
   function routes() {
     const layout = document.querySelector('input[name="layout"]:checked').value;
     const single = $("singleTarget").querySelector(".route-line");
-    if (layout === "single") preview(single, $("vBaseUrl"), $("vProvider").value, $("vModel").value);
+    if (layout === "single") preview(single, $("vBaseUrl"), $("vProvider").value,
+      $("vModel").value, $("vOffModel").value);
     else for (const row of $(layout === "models" ? "modelRows" : "endpointRows").children) {
       preview(row.querySelector(".route-line"), field(row, "url") || $("vBaseUrl"),
-        field(row, "protocol").value, (field(row, "model") || $("sharedModelId")).value);
+        field(row, "protocol").value, (field(row, "model") || $("sharedModelId")).value,
+        (field(row, "ref") || $("vOffModel")).value);
     }
     preview($("identifyPath"), $("iBaseUrl"), $("iProvider").value, $("iModel").value);
   }
@@ -236,5 +264,5 @@ const targetFields = (() => {
       reload();
     });
   }
-  return { setup, addRow, routes, reload, rank, clearKey, prefix };
+  return { setup, addRow, routes, reload, rank, clearKey, prefix, aliasReference, directRoute };
 })();

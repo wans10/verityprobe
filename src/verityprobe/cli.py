@@ -47,6 +47,7 @@ from verityprobe.report import (
     report_to_markdown,
     settings_note,
     short_answer_evidence,
+    short_rejection_notes,
     sibling_evidence,
     similarity_text,
     substitution_evidence,
@@ -118,6 +119,8 @@ def _render_report(report: VerificationReport) -> None:
     if usage := report.reference_info.get("reasoning_check"):
         label = "输出用量复核" if usage.get("metric") == "total_output" else "推理用量复核"
         console.print(label + " · " + usage["summary_zh"], markup=False)
+    for rejection in short_rejection_notes(report):
+        console.print("未计入的短答 · " + rejection, markup=False)
     if note := repeat_note(report):
         console.print("双轮复核 · " + note, markup=False)
     if note := settings_note(report):
@@ -351,7 +354,11 @@ def verify(
     provider: str = typer.Option("openai_compat", help="中转站协议: openai_compat | anthropic | gemini"),
     repeat_check: bool = typer.Option(
         False, "--repeat-check",
-        help="实验性双轮复核。仅普通标准档 GPT 或 Gemini 指纹库核验。首轮异常时最多追加 193 次请求，可能产生费用。",
+        help="实验性双轮复核。仅普通标准档 GPT 或 Gemini 指纹库核验。两轮都需完整且不重复的回执 ID。首轮异常时最多追加 193 次请求，可能产生费用。",
+    ),
+    review_one_missing: bool = typer.Option(
+        False, "--review-one-missing",
+        help="配合 --repeat-check。仅限一次名单内的多词英文动物、水果或颜色名。最多追加 193 次收费请求。缺答时只建议复测。",
     ),
     direct_check: bool = typer.Option(
         False, "--direct-check",
@@ -391,6 +398,8 @@ def verify(
     ),
 ) -> None:
     """鉴定某个中转站接口的模型真伪。"""
+    if review_one_missing and not repeat_check:
+        raise typer.BadParameter("--review-one-missing 必须配合 --repeat-check 使用")
     if repeat_check and (official_provider or depth != "standard" or direct_check or match_settings):
         raise typer.BadParameter("--repeat-check 仅用于普通标准档指纹库核验，请关闭参数对齐选项")
     if direct_check and (official_provider or depth != "standard"):
@@ -459,6 +468,8 @@ def verify(
             options = {"match_settings": True} if match_settings else {}
             if repeat_check:
                 options["repeat_check"] = True
+                if review_one_missing:
+                    options["review_one_missing"] = True
             if direct_check:
                 options["direct_check"] = True
             return await engine.verify_against_registry(

@@ -26,6 +26,8 @@ from verityprobe.within_provider import _records, _tail, _tv_count
 MEMBERS = ("deepseek-flash", "kimi-k2.6", "qwen3.8-flash", "glm-4.5-air")
 FORMAT = "verityprobe-review-v1"
 METERED_FORMAT = "verityprobe-review-v2"
+EXTENDED_FORMAT = "verityprobe-review-v3"
+EXTENDED_MEMBERS = (*MEMBERS, "doubao-seed-2-1-turbo-260628")
 MAX_BYTES = 96 * 1024
 
 
@@ -50,9 +52,16 @@ def _read_panel(raw: bytes, pin: str) -> tuple[list[Answers], list[dict[str, int
     if len(raw) > MAX_BYTES or hashlib.sha256(raw).hexdigest() != pin:
         raise ValueError("wrong local panel")
     doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
-    if not isinstance(doc, dict) or doc.get("format") not in (FORMAT, METERED_FORMAT):
+    if not isinstance(doc, dict) or doc.get("format") not in (
+        FORMAT,
+        METERED_FORMAT,
+        EXTENDED_FORMAT,
+    ):
         raise ValueError("unexpected panel format")
-    metered = doc["format"] == METERED_FORMAT
+    # A v3 file must include the exact dated direct control and paired meter.
+    # Do not silently fall back to the smaller panel when one entry is missing.
+    members = EXTENDED_MEMBERS if doc["format"] == EXTENDED_FORMAT else MEMBERS
+    metered = doc["format"] != FORMAT
     fields = {"format", "pack", "controls"}
     if metered:
         fields.add("deltas")
@@ -60,21 +69,21 @@ def _read_panel(raw: bytes, pin: str) -> tuple[list[Answers], list[dict[str, int
         doc.keys() != fields
         or doc["pack"] != PROBE_PACK_VERSION
         or not isinstance(doc["controls"], dict)
-        or doc["controls"].keys() != set(MEMBERS)
+        or doc["controls"].keys() != set(members)
     ):
         raise ValueError("unexpected panel")
     meters = []
     if metered:
         extra = doc["deltas"]
-        if not isinstance(extra, dict) or extra.keys() != set(MEMBERS):
+        if not isinstance(extra, dict) or extra.keys() != set(members):
             raise ValueError("missing metering controls")
-        for name in MEMBERS:
+        for name in members:
             values = extra[name]
             if not valid_deltas(values) or values in meters:
                 raise ValueError("invalid or ambiguous metering control")
             meters.append(values)
     panel: list[Answers] = []
-    for name in MEMBERS:
+    for name in members:
         incoming = doc["controls"][name]
         if not isinstance(incoming, dict) or incoming.keys() != STANDARD:
             raise ValueError("missing questions")
@@ -101,19 +110,25 @@ def _decode(raw: bytes, pin: str) -> list[Answers]:
     return _read_panel(raw, pin)[0]
 
 
-def _distance(query: Answers, ref: Answers) -> tuple[float, dict[str, float], dict[str, float]]:
+def _distance(
+    query: Answers, ref: Answers, *, keys: frozenset[str] = STANDARD
+) -> tuple[float, dict[str, float], dict[str, float]]:
     js, tv = {}, {}
-    for key in STANDARD:
+    for key in keys:
         a, b = query[key].counts, ref[key].counts
         js[key] = jensen_shannon_divergence(a, b)
         tv[key] = _tv_count(a, b) / 10
-    return math.fsum(js.values()) / len(STANDARD), js, tv
+    return math.fsum(js.values()) / len(keys), js, tv
 
 
 def _supports(
     query: Answers, refs: list[Answers], panel: list[Answers], *, required: Answers | None = None
 ) -> bool:
-    if len(refs) != 12 or len(panel) != 4 or len(STANDARD) != 18:
+    if (
+        len(refs) != 12
+        or len(panel) not in (len(MEMBERS), len(EXTENDED_MEMBERS))
+        or len(STANDARD) != 18
+    ):
         return False
     ranked = sorted(((_distance(query, p), p) for p in panel), key=lambda v: v[0][0])
     (mean, js, tv), chosen = ranked[0]
@@ -138,10 +153,8 @@ def _supports(
     return True
 
 
-def corroborate(
-    query: Answers, refs: list[Answers], *, deltas: dict[str, int] | None = None
-) -> str:
-    """Read the local operator's pinned file only for a pre-existing lead."""
+def _load_local() -> tuple[list[Answers], list[dict[str, int]]] | str:
+    """Load the complete pinned snapshot or a non-identifying failure reason."""
     name = os.environ.get("VERITYPROBE_REVIEW_PANEL")
     pin = os.environ.get("VERITYPROBE_REVIEW_SHA256")
     if name is None and pin is None:
@@ -153,17 +166,27 @@ def corroborate(
         if not path.is_absolute() or path.is_symlink() or not path.is_file():
             return "unavailable"
         with path.open("rb") as f:
-            panel, meters = _read_panel(f.read(MAX_BYTES + 1), pin)
-        required = None
-        if deltas is not None:
-            if not meters:
-                return "unmetered"
-            if not valid_deltas(deltas) or deltas not in meters:
-                return "no_support"
-            # Keep all four competitors. Picking a winner by metering alone
-            # would let a contradictory answer distribution escape review.
-            required = panel[meters.index(deltas)]
-        return "supported" if _supports(query, refs, panel, required=required) else "no_support"
+            return _read_panel(f.read(MAX_BYTES + 1), pin)
     except (OSError, ValueError, RecursionError):
         # Do not disclose local paths, parser errors, control names or counts.
         return "unavailable"
+
+
+def corroborate(
+    query: Answers, refs: list[Answers], *, deltas: dict[str, int] | None = None
+) -> str:
+    """Read the local operator's pinned file only for a pre-existing lead."""
+    snapshot = _load_local()
+    if isinstance(snapshot, str):
+        return snapshot
+    panel, meters = snapshot
+    required = None
+    if deltas is not None:
+        if not meters:
+            return "unmetered"
+        if not valid_deltas(deltas) or deltas not in meters:
+            return "no_support"
+        # Keep every competitor. Picking a winner by metering alone
+        # would let a contradictory answer distribution escape review.
+        required = panel[meters.index(deltas)]
+    return "supported" if _supports(query, refs, panel, required=required) else "no_support"

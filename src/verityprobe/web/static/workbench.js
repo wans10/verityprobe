@@ -36,9 +36,14 @@ const workbench = (() => {
     shared_model: ["共享模型 ID", "Shared model ID"],
     baseline: ["对照基准", "Reference"],
     repeat_check: ["双轮复核（实验性，可能增加费用）", "Repeat check (experimental, may cost extra)"],
+    one_missing: ["允许一次已知多词名称后继续复核", "Continue after one recognized multi-word name"],
+    one_missing_detail: [
+      "仅限名单内的英文动物、水果或颜色名，如 red panda。仍可能追加最多 193 次收费请求。两轮都排除该题，只给复测建议。",
+      "Only listed English animal, fruit or color names, such as red panda. Up to 193 extra billable requests may still run. Exclude the prompt from both rounds for retest guidance only.",
+    ],
     repeat_detail: [
-      "仅用于 GPT、Gemini 普通标准档。推理设置不一致且短答和分词均明显偏离时，按当前设置最多追加 193 次请求。每个目标首轮 203 次探针，预检及首轮重试另计。不能确认替代来源。",
-      "Standard GPT or Gemini checks only. If reasoning settings differ and both answers and counts shift, repeat up to 193 requests with the current settings. Each initial scan uses 203 probes, plus preflight and initial retries. No substitute is identified.",
+      "仅用于 GPT、Gemini 普通标准档。推理设置不一致且短答和分词均明显偏离时，按当前设置最多追加 193 次请求。每个目标首轮 203 次探针，预检及首轮重试另计。两轮都需完整且不重复的回执 ID。不能确认替代来源。",
+      "Standard GPT or Gemini checks only. If reasoning settings differ and both answers and counts shift, repeat up to 193 requests with the current settings. Each initial scan uses 203 probes, plus preflight and initial retries. Both rounds require distinct response IDs for every probe. No substitute is identified.",
     ],
     direct_check: ["直接替换核验（V3 标准档）", "Direct substitution check (V3 standard)"],
     direct_detail: [
@@ -192,13 +197,65 @@ const workbench = (() => {
     refresh();
   }
 
+  // Plan from the active fields each time. Never capture a key, submit a job or change a URL.
+  function directPlan() {
+    if (live() || value("vDepth") !== "standard" || $("vRepeatCheck").checked ||
+        $("vMatchSettings").checked) return null;
+    const kind = layout(), rows = kind === "single" ? [null] : rowsOf(kind);
+    const changes = [], conflicts = [], protocols = new Set();
+    let effort = false, claude = false;
+    for (const [i, row] of rows.entries()) {
+      const model = kind === "models" ? field(row, "model").value.trim()
+        : value(kind === "single" ? "vModel" : "sharedModelId");
+      const ref = (kind === "models" ? field(row, "ref").value.trim() : value("vOffModel")) || model;
+      const raw = kind === "endpoints" ? field(row, "url").value.trim() : value("vBaseUrl");
+      const select = row ? field(row, "protocol") : $("vProvider");
+      const route = targetFields.directRoute(ref, raw);
+      if (!model || !route || ![...select.options].some(o => o.value === route.protocol)) return null;
+      if (route.conflict) conflicts.push(i + 1);
+      if (select.value !== route.protocol && !(route.protocol === "responses" && select.value === "openai_compat"))
+        changes.push([select, route.protocol]);
+      protocols.add({responses: "Responses", anthropic: "Messages", gemini: "generateContent"}[route.protocol]);
+      if (["gpt-6-luna", "gpt-6.1-terra"].includes(route.id)) effort = true;
+      if (route.protocol === "anthropic") claude = true;
+    }
+    if (!rows.length || ($("vDirectCheck").checked && !changes.length && !conflicts.length)) return null;
+    return {changes, conflicts, protocols: [...protocols].join(" / "), effort, claude};
+  }
+
+  function directHint() {
+    const panel = $("directSetup"), apply = $("applyDirectSetup"), plan = directPlan();
+    panel.hidden = !plan;
+    apply.hidden = !plan || !!plan.conflicts.length;
+    const text = $("directSetupText");
+    text.textContent = "";
+    if (!plan) return;
+    if (plan.conflicts.length) {
+      const list = plan.conflicts.join(", ");
+      text.textContent = t(
+        `第 ${list} 项的地址指定了其他协议。直接替换核验需要对应的原生接口，请核对地址或填写服务根地址。`,
+        `The URL in row(s) ${list} specifies another protocol. Check the native route or use the service base URL for a direct check.`);
+      return;
+    }
+    const reasons = [];
+    if (plan.effort) reasons.push(t("Luna 和 Terra 按基准使用 low 推理。", "Use low reasoning for Luna and Terra."));
+    if (plan.claude) reasons.push(t("Claude 长题上限提高到 1,024 Token 可减少截断。", "Allow 1,024 tokens on Claude long tasks to reduce truncation."));
+    if (plan.changes.length) reasons.push(t(
+      `将调整 ${plan.changes.length} 项协议。本批使用 ${plan.protocols}。`,
+      `Change ${plan.changes.length} protocol selection(s). This set uses ${plan.protocols}.`));
+    if (!reasons.length) reasons.push(t("可按官方基准设置检查整批替换。", "Use reference settings to check whole-model substitution."));
+    reasons.push(t("可能增加用量。应用后仍需点击开始核验。", "Usage may increase. Start verification separately."));
+    text.textContent = reasons.join(state.lang === "zh" ? "" : " ");
+    apply.textContent = t("应用直接替换核验设置", "Apply direct check settings");
+  }
+
   // Read only the active layout. Editing a model must not recreate credential fields.
   function referenceHints() {
     const kind = layout();
     const signed = $("vMatchSettings").checked || $("vDirectCheck").checked;
     const matches = new Set();
     const opus = (id) => id.toLowerCase().replaceAll(".", "-") === "claude-opus-5-6";
-    let largerBudget = false;
+    let largerBudget = false, hasAlias = false;
     for (const row of kind === "single" ? [null] : rowsOf(kind)) {
       const model = kind === "models" ? field(row, "model").value.trim()
         : value(kind === "single" ? "vModel" : "sharedModelId");
@@ -206,6 +263,7 @@ const workbench = (() => {
       const protocol = row ? field(row, "protocol").value : value("vProvider");
       const provider = kind === "models" ? field(row, "preset").value : value("vOffPreset");
       if (ref) matches.add(ref.toLowerCase());
+      if (!signed && targetFields.aliasReference(model, ref, protocol)) hasAlias = true;
       const nativeReference = live() ? provider === "anthropic"
         : state.profiles.some((p) => p.model_id.toLowerCase() === ref.toLowerCase() &&
             (!signed || p.distributed) && p.family === "anthropic");
@@ -231,12 +289,19 @@ const workbench = (() => {
         ` References with incomplete tasks can only screen for drift (${limited.join(", ")}). Consider live A/B.`,
       );
     }
-    if (!live() && value("vDepth") === "standard" && !signed &&
+    directHint();
+    if ($("directSetup").hidden && !live() && value("vDepth") === "standard" && !signed &&
         [...matches].some((id) => ["gpt-6-luna", "gpt-6.1-terra"].includes(id) &&
           state.profiles.some((p) => p.distributed && p.model_id.toLowerCase() === id))) {
       $("registryNote").textContent += t(
         " Luna 和 Terra 的默认推理设置可能与基准不同。建议选择直接替换核验或按签名基准发送请求。",
         " Luna and Terra defaults can differ from the reference. Consider a direct check or signed settings.",
+      );
+    }
+    if (hasAlias) {
+      $("registryNote").textContent += t(
+        " 仍请求网关别名，初始参数按对照型号的常规默认值设置。推理和输出用量可能变化。",
+        " The gateway receives the alias. Initial settings use the reference model’s ordinary defaults. Reasoning and output costs may change.",
       );
     }
     return largerBudget && !$("vDirectCheck").checked;
@@ -330,6 +395,8 @@ const workbench = (() => {
     }
     $("matchDetail").hidden = $("vDirectCheck").checked || $("vRepeatCheck").checked;
     $("repeatDetail").hidden = $("vDirectCheck").checked || $("vMatchSettings").checked;
+    $("oneMissingGroup").hidden = !$("vRepeatCheck").checked;
+    if (!$("vRepeatCheck").checked) $("vReviewOneMissing").checked = false;
     show($("officialCredentials"), !models && live());
     syncOfficialModes();
     if (models) vendorKeys();
@@ -648,6 +715,7 @@ const workbench = (() => {
       short_contrast: r?.reference_info?.short_contrast,
       fixed_contrast: r?.reference_info?.fixed_contrast,
       retest_contrast: r?.reference_info?.retest_contrast,
+      retest_omissions: r?.reference_info?.retest_omissions,
       retest_detail: r?.reference_info?.retest_detail,
       boundary_recheck: r?.reference_info?.boundary_recheck,
       similarity_status: r?.similarity_status,
@@ -657,6 +725,7 @@ const workbench = (() => {
       answer_review: r?.reference_info?.answer_review,
       settings_review: r?.reference_info?.settings_review,
       repeat_check: r?.reference_info?.repeat_check,
+      short_rejections: shortRejections(r).result,
       verdict: r?.verdict,
       similarity: r && hasMeasuredSimilarity(r) ? r.composite_similarity : null,
       duration_s: r?.probe_stats?.duration_s,
@@ -801,8 +870,16 @@ const workbench = (() => {
     ready = true;
     const form = $("verifyForm");
     targetFields.setup();
+    $("applyDirectSetup").onclick = () => {
+      const plan = directPlan();
+      if (busy || !plan || plan.conflicts.length) return;
+      for (const [select, protocol] of plan.changes) select.value = protocol;
+      $("vDirectCheck").checked = true;
+      $("vDirectCheck").dispatchEvent(new Event("change", { bubbles: true }));
+      $("vDirectCheck").focus({ preventScroll: true });
+    };
     form.addEventListener("input", ({ target }) => {
-      if (target.matches('#vModel, #sharedModelId, #vOffModel, [data-input="model"], [data-input="ref"]'))
+      if (target.matches('#vModel, #sharedModelId, #vOffModel, [data-input="model"], [data-input="ref"], #vBaseUrl, [data-input="url"]'))
         estimate();
     });
     const updateDepth = () => {

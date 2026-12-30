@@ -890,6 +890,78 @@ function taskRoutingPanel(report, compact = false) {
   </section>`;
 }
 
+// Use the same finite vocabulary as the short-answer parser. Do not render raw replies.
+function shortRejections(report) {
+  const stats = report?.probe_stats || {};
+  const sections = [
+    ["target", stats], ["relay", stats.target], ["official", stats.official], ["repeat", stats.repeat_usage],
+  ];
+  const names = new Map([
+    ["num_1_100_en", ["1-100 随机整数 (英)", "Random integer 1-100 (EN)"]],
+    ["num_1_100_zh", ["1-100 随机整数 (中)", "Random integer 1-100 (ZH)"]],
+    ["num_1_10_en", ["1-10 随机整数 (英)", "Random integer 1-10 (EN)"]],
+    ["coin_flip_en", ["抛硬币正反面 (英)", "Coin flip (EN)"]],
+    ["coin_flip_zh", ["抛硬币正反面 (中)", "Coin flip (ZH)"]],
+    ["rps_en", ["石头剪刀布 (英)", "Rock-Paper-Scissors (EN)"]],
+    ["rps_zh", ["石头剪刀布 (中)", "Rock-Paper-Scissors (ZH)"]],
+    ["color_en", ["首先想到的颜色 (英)", "First color (EN)"]],
+    ["color_zh", ["首先想到的颜色 (中)", "First color (ZH)"]],
+    ["city_world_en", ["随机世界城市 (英)", "Random world city (EN)"]],
+    ["city_cn_zh", ["随机中国城市 (中)", "Random Chinese city (ZH)"]],
+    ["surname_zh", ["随机中文姓氏 (中)", "Random Chinese surname (ZH)"]],
+    ["fruit_en", ["随机水果 (英)", "Random fruit (EN)"]],
+    ["animal_en", ["随机动物 (英)", "Random animal (EN)"]],
+    ["prog_lang_en", ["随机编程语言 (英)", "Random programming language (EN)"]],
+    ["letter_az_en", ["随机字母 A-Z (英)", "Random letter A-Z (EN)"]],
+    ["month_en", ["随机月份 (英)", "Random month (EN)"]],
+    ["planet_en", ["随机太阳系行星 (英)", "Random planet (EN)"]],
+    ["element_en", ["随机化学元素 (英)", "Random element (EN)"]],
+    ["sport_en", ["随机运动 (英)", "Random sport (EN)"]],
+    ["idiom_zh", ["随机四字成语 (中)", "Random Chinese idiom (ZH)"]],
+    ["dynasty_zh", ["随机中国朝代 (中)", "Random Chinese dynasty (ZH)"]],
+    ["card_suit_en", ["扑克花色 (英)", "Card suit (EN)"]],
+    ["word_random_en", ["完全随机英文名词", "Random English noun"]],
+  ]);
+  const labels = new Map([
+    ["request_error", ["请求失败", "Request failed"]],
+    ["truncated", ["输出截断", "Truncated response"]],
+    ["empty", ["空回复", "Empty reply"]],
+    ["reasoning", ["思考标签未闭合或无可见答案", "Unfinished reasoning or no visible answer"]],
+    ["service", ["疑似服务提示或拒答", "Possible service message or refusal"]],
+    ["template", ["跨题重复模板", "Repeated template across prompts"]],
+    ["multiple_words", ["要求单词，收到多个词", "Multiple words in a single-word response"]],
+    ["markup", ["词内格式标记", "Formatting inside a word"]],
+    ["script", ["包含非拉丁字母", "Non-Latin letters"]],
+    ["length", ["长度不符", "Invalid length"]],
+    ["choice", ["不在可选范围内", "Outside the allowed choices"]],
+    ["number", ["整数格式或范围不符", "Invalid integer or range"]],
+    ["format", ["格式不符", "Unsupported format"]],
+  ]);
+  const result = [];
+  for (const [scope, side] of sections) {
+    if (!side?.short_rejections) continue;
+    for (const [probe, values] of Object.entries(side.short_rejections)) {
+      if (!names.has(probe) || !values || typeof values !== "object") continue;
+      for (const [code, count] of Object.entries(values)) {
+        if (!labels.has(code) || !Number.isInteger(count) || count < 1 || count > 30) continue;
+        result.push({scope, probe, code, count});
+      }
+    }
+  }
+  return {result, names, labels};
+}
+
+function rejectionPanel(report) {
+  const {result, names, labels} = shortRejections(report);
+  if (!result.length) return "";
+  const zh = state.lang === "zh", ix = zh ? 0 : 1;
+  const sides = {target:["目标","Target"],relay:["中转站","Relay"],official:["官方对照","Official"],
+    repeat:["第二轮","Second round"]};
+  const lines = result.map(({scope, probe, code, count}) =>
+    `<li>${sides[scope][ix]} · ${escapeHtml(names.get(probe)[ix])} <code>${escapeHtml(probe)}</code> · ${labels.get(code)[ix]} × ${count}</li>`);
+  return `<details class="sibling-panel" ${lines.length <= 3 ? "open" : ""}><summary>${zh ? "未计入的短答" : "Excluded short answers"}</summary><ul>${lines.join("")}</ul></details>`;
+}
+
 function repeatPanel(report, compact = false) {
   const data = report.reference_info?.repeat_check;
   if (report.mode !== "registry" || !data || data.limit !== 193 ||
@@ -904,16 +976,78 @@ function repeatPanel(report, compact = false) {
     ["settings", ["请求设置发生变化", "Settings changed"]],
     ["replay", ["样本疑似重复，请排查缓存", "Possible replay. Check caching"]],
     ["shift", ["两轮回答分布不同", "The two rounds differ"]],
-    ["margin", ["删题后差异不稳定", "Sensitive to prompt removal"]],
+    ["margin", ["两轮之间的相似性优势不足", "Insufficient agreement between rounds"]],
   ]);
   let label;
   if (data.reason === "replicated" && data.triggered === true && data.extra_calls === 193 &&
       report.verdict === "FAKE_SPOOFED" && report.similarity_status === "sampling_mismatch" &&
       data.original_verdict === "INCONCLUSIVE") {
     label = zh ? "两轮均偏离基准" : "Shift reproduced in two rounds";
+  } else if (data.reason === "partial_retest") {
+    const key = data.omitted_probe, turn = data.missing_round;
+    const stats = report.probe_stats, extra = stats?.repeat_usage;
+    const rejected = (turn === 1 ? stats : extra)?.short_rejections;
+    if (data.triggered !== false || data.original_verdict !== "INCONCLUSIVE" ||
+        data.review_one_missing !== true || data.extra_calls !== 193 ||
+        report.verdict !== "INCONCLUSIVE" || report.confidence !== 0 ||
+        report.similarity_status !== "sampling_mismatch" || report.composite_similarity !== null ||
+        report.reference_info.library_version !== 3 || ![1, 2].includes(turn) ||
+        !["animal_en","color_en","fruit_en"].includes(key) || data.retained_prompts !== 17 ||
+        data.paired_answers !== 170 || extra?.total_calls !== 193 ||
+        !rejected || Object.keys(rejected).length !== 1 || rejected[key]?.multiple_words !== 1 ||
+        Object.keys(rejected[key]).length !== 1 || (turn === 1 ? extra : stats)?.short_rejections) return "";
+    label = zh ? "17 题仍有偏移，证据不足，建议对齐设置复测" : "Shift on 17 prompts. Inconclusive. Retest with aligned settings.";
+    if (!compact) label += zh
+      ? `。第 ${turn} 轮一条多词回复，两轮都排除 ${key}，每轮保留 170 条短答。`
+      : ` Round ${turn} had one multi-word reply. Excluded ${key} from both rounds, retaining 170 answers each.`;
   } else if (data.triggered === false && data.original_verdict === report.verdict && reasons.has(data.reason)) {
-    if (compact && !data.extra_calls) return "";
-    label = reasons.get(data.reason)[zh ? 0 : 1];
+    const firstMissing = report.verdict === "INCONCLUSIVE" && data.reason === "not_needed" &&
+      !data.extra_calls && data.detail === "first_incomplete";
+    const firstReceipt = report.verdict === "INCONCLUSIVE" && data.reason === "quality" &&
+      !data.extra_calls && data.detail === "first_missing_id";
+    if (compact && !data.extra_calls && !firstMissing && !firstReceipt) return "";
+    let message = reasons.get(data.reason);
+    if (firstReceipt) {
+      message = ["首轮缺少有效回执 ID，未启动第二轮", "Missing or invalid first-round response ID. No second round"];
+    } else if (firstMissing) {
+      message = ["首轮有效短答不足 180 条", "Fewer than 180 valid short answers in the first round"];
+    } else if (report.verdict === "INCONCLUSIVE" && data.reason === "margin" && data.extra_calls === 193) {
+      message = new Map([
+        ["round_distance", ["两轮短答分布的距离超出允许范围", "Distance between rounds outside the accepted range"]],
+        ["reference_data", ["签名参考数据不完整", "Incomplete signed reference data"]],
+        ["reference_gap", ["相对签名参考的相似性优势不足", "Insufficient distance advantage over a signed reference"]],
+        ["choices_omission", ["数字与选择题去掉两题后，相似性优势不足", "Insufficient agreement after removing two number or choice prompts"]],
+        ["other_omission", ["其他短答去掉两题后，相似性优势不足", "Insufficient agreement after removing two other short prompts"]],
+      ]).get(data.detail) || message;
+    } else if (report.verdict === "INCONCLUSIVE" && data.reason === "quality" && data.extra_calls) {
+      message = new Map([
+        ["truncated", ["第二轮输出被截断，已停止", "A truncated response stopped the second round"]],
+        ["request_error", ["第二轮请求出错，已停止", "A failed request stopped the second round"]],
+        ["empty", ["第二轮收到空回复，已停止", "An empty reply stopped the second round"]],
+        ["invalid_answer", ["第二轮短答无效，已停止", "An invalid short answer stopped the second round"]],
+        ["missing_id", ["第二轮缺少有效回执 ID，已停止", "A missing or invalid response ID stopped the second round"]],
+      ]).get(data.detail) || message;
+    }
+    label = message[zh ? 0 : 1];
+    if (report.verdict === "INCONCLUSIVE" && report.similarity_status === "sampling_mismatch" &&
+        report.composite_similarity === null && data.reason === "margin" && data.extra_calls === 193 &&
+        ["choices_omission", "other_omission"].includes(data.detail) && data.review === "aligned_retest") {
+      label += compact
+        ? (zh ? "，建议对齐设置复测" : ". Retest with aligned settings")
+        : (zh ? "。全卷去掉任意两题后仍有偏移，证据仍不足。建议对齐推理设置后另行复测，可能产生费用。"
+              : ". The full set still shows a shift after any two omissions. Evidence remains inconclusive. Consider a separate scan with aligned settings. It may incur charges.");
+      const prior = report.reference_info.settings_review;
+      if (prior?.reason === "priority" && prior.corroboration === "supported" &&
+          report.reference_info.library_version === 3 && report.confidence === 0) {
+        if (data.control_check === "supported") {
+          label += zh ? " 两轮均与同一份独立本地对照相符，无法确认实际型号。"
+            : " Both rounds agreed with the same independent local control. Identity remains unknown.";
+        } else if (data.control_check === "unconfirmed") {
+          label += zh ? " 独立本地对照未能同时印证两轮结果。"
+            : " The independent local control did not corroborate both rounds.";
+        }
+      }
+    }
   } else return "";
   if (compact) return '<small class="sibling-brief">' + label + '</small>';
   const note = zh ? `追加 ${data.extra_calls} 次请求。复核不能确认实际型号或平台行为。`
@@ -996,6 +1130,25 @@ function localControlPanel(report, compact = false) {
 
 function retestContrast(report, compact = false) {
   const info = report.reference_info, point = info?.retest_contrast;
+  const omitted = info?.retest_omissions;
+  if (omitted !== undefined) {
+    const n = omitted?.lead_changes, tied = omitted?.claim_comparison_changes;
+    if (point !== undefined || report.mode !== "registry" ||
+        report.verdict !== "SUSPICIOUS_MODIFIED" || report.similarity_status !== "measured" ||
+        info.library_version !== 3 || !info.direct_check || info.matched_settings !== true ||
+        info.sampling_mismatch !== false || info.direct_substitution?.retest_reference ||
+        info.task_routing?.status === "review" || omitted?.same_samples !== true ||
+        omitted.checks !== 153 || !Number.isInteger(n) || n < 1 || n > 153 ||
+        !Number.isInteger(tied) || tied < 0 || tied > n ||
+        typeof omitted.claim_nearest !== "boolean" || (omitted.claim_nearest && tied !== n)) return "";
+    const zh = state.lang === "zh";
+    const title = zh ? `最近参考不稳定 · ${n}/153` : `Unstable closest reference · ${n}/153`;
+    if (compact) return `<small class="sibling-brief">${title}</small>`;
+    const text = zh
+      ? "每次去掉两道短答题，统计原本最近的参考出现并列或被超过的次数。请用相同设置独立复测，不能据此确定实际型号。"
+      : "Each check omits two prompts. The count includes ties and reversals. Repeat independently with the same settings before drawing conclusions about model identity.";
+    return `<section class="sibling-panel retest-contrast"><strong>${title}</strong><p class="card-hint">${text}</p></section>`;
+  }
   if (report.mode !== "registry" || report.verdict !== "SUSPICIOUS_MODIFIED" ||
       report.similarity_status !== "measured" || info?.library_version !== 3 ||
       info.matched_settings !== true || info.sampling_mismatch !== false ||
@@ -1658,6 +1811,7 @@ function renderReport(report, containerId, jobId, scroll = true) {
     ${crossProviderPanel(report)}
     ${retestPanel(report)}
     ${retestContrast(report)}
+    ${rejectionPanel(report)}
     ${repeatPanel(report)}
     ${settingsReviewPanel(report)}
     ${localControlPanel(report)}
@@ -2462,6 +2616,9 @@ document.addEventListener("DOMContentLoaded", () => {
       adaptive: mode === "live_ab" && document.getElementById("vAdaptive").checked,
       repeat_check: mode === "registry" && depth.value === "standard" &&
         !!document.getElementById("vRepeatCheck")?.checked,
+      review_one_missing: mode === "registry" && depth.value === "standard" &&
+        !!document.getElementById("vRepeatCheck")?.checked &&
+        !!document.getElementById("vReviewOneMissing")?.checked,
       direct_check: mode === "registry" && depth.value === "standard" &&
         !!document.getElementById("vDirectCheck")?.checked,
       match_settings: mode === "registry" && depth.value === "standard" &&
