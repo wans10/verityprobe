@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import threading
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from pathlib import Path
@@ -41,6 +42,7 @@ from verityprobe.enrollment_batch import BatchError, EnrollmentBatch
 from verityprobe.enrollment_plan import parse_plan, plan_enrollment
 from verityprobe.history import DEFAULT_HISTORY_FILE, HistoryStore
 from verityprobe.library import LibraryError
+from verityprobe.library_audit import audit_library
 from verityprobe.models import (
     EndpointConfig,
     FingerprintProfile,
@@ -330,6 +332,20 @@ async def fetch_provider_models(req: ListProviderModelsRequest) -> dict[str, Any
     if models is None:
         return {"models": [], "warning": "未能自动拉取模型列表，请检查 Key 是否有效或手动输入模型 ID。"}
     return {"models": sorted(models), "count": len(models)}
+
+
+_AUDIT_LOCK = threading.Lock()
+
+
+@app.post("/api/audit-library")
+def check_library() -> dict[str, Any]:
+    """Run a user-requested, read-only audit in FastAPI's worker thread."""
+    if not _AUDIT_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Library audit already running")
+    try:
+        return audit_library(_get_registry().reference_profiles())
+    finally:
+        _AUDIT_LOCK.release()
 
 
 @app.get("/api/library")

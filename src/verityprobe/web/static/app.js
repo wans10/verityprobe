@@ -205,6 +205,7 @@ function applyLang() {
   renderProviderCards();
   syncPairHint();
   renderProbeQuality();
+  renderLibraryAudit();
   renderContrastProfiles();
   renderPlanResult();
   renderBatch();
@@ -411,6 +412,113 @@ async function loadPresets() {
   renderProviderCards();
 }
 
+let libraryAudit = null;
+let auditPending = false;
+let auditFailed = false;
+let libraryRevision = 0;
+
+function updateAuditSnapshot(profiles) {
+  // The picker sorts by vendor and tier. Ignore ordering on an unchanged refresh.
+  const snapshot = rows => JSON.stringify(rows.map(row => JSON.stringify(row)).sort());
+  if (snapshot(profiles) !== snapshot(state.profiles)) {
+    libraryRevision++;
+    libraryAudit = null;
+    auditFailed = false;
+  }
+  renderLibraryAudit();
+}
+
+async function runLibraryAudit() {
+  if (auditPending) return;
+  const revision = libraryRevision;
+  auditPending = true;
+  auditFailed = false;
+  libraryAudit = null;
+  renderLibraryAudit();
+  try {
+    const response = await fetch("/api/audit-library", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: "{}",
+    });
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (revision === libraryRevision) libraryAudit = data;
+  } catch {
+    auditFailed = revision === libraryRevision;
+  } finally {
+    auditPending = false;
+    renderLibraryAudit();
+  }
+}
+
+function renderLibraryAudit() {
+  const button = document.getElementById("auditLibraryBtn");
+  const box = document.getElementById("libraryAudit");
+  if (!button || !box) return;
+  const zh = state.lang === "zh";
+  button.disabled = auditPending;
+  button.textContent = auditPending ? (zh ? "自检中…" : "Checking…")
+    : (zh ? "指纹库自检" : "Check library");
+  const report = libraryAudit;
+  if (!report) {
+    box.textContent = auditFailed
+      ? (zh ? "自检未完成，请稍后重试。" : "Check incomplete. Try again later.")
+      : (zh ? "在本机模拟缺少正确型号或整个家族，查看容易误认的型号。无需 API Key。"
+            : "Hide each model or family in turn to find possible mix-ups. Runs locally without an API key.");
+    return;
+  }
+  const notes = [];
+  if (report.excluded_conflicts) notes.push(zh
+    ? `已排除 ${report.excluded_conflicts} 个跨家族同名 ID，请核对标签。`
+    : `Excluded ${report.excluded_conflicts} IDs shared across families. Check their labels.`);
+  if (report.unknown_settings) notes.push(zh
+    ? `${report.unknown_settings} 个型号缺少完整采样设置，结果需复核。`
+    : `${report.unknown_settings} models lack complete sampling settings. Review these results.`);
+  if (!report.models) {
+    notes.push(zh ? "暂无可用的真实指纹，请先录入不同家族的参考。" : "No usable references. Enroll models from different families first.");
+    box.textContent = notes.join(" ");
+    return;
+  }
+  const fields = ["without_id", "without_family"];
+  const hidden = zh ? ["隐藏型号", "隐藏家族"] : ["Hide ID", "Hide family"];
+  const heading = labels => labels.map(x => `<th scope="col">${escapeHtml(x)}</th>`).join("");
+  const summary = fields.map((field, i) => {
+    const s = report[field];
+    const cells = [hidden[i], s.tested, s.insufficient, s.tested ? s.wrong_families : "—",
+      s.id_compared, s.id_compared ? s.wrong_ids : "—"];
+    return `<tr>${cells.map(c => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`;
+  }).join("");
+  const risk = r => r.status === "wrong_id" || r.status === "wrong_family";
+  const flagged = row => fields.some(f => risk(row[f]));
+  const rows = [...report.rows].sort((a,b) => Number(flagged(b)) - Number(flagged(a)));
+  const result = r => {
+    if (risk(r)) {
+      const label = escapeHtml(r.called_id || r.called_family);
+      return `<strong class="chip chip-warn">${zh ? "误认" : "Mistaken for"} ${label}</strong>`;
+    }
+    if (r.status === "family_only") return zh ? "仅原家族" : "Original family only";
+    if (r.status === "abstained") return zh ? "未归因" : "No attribution";
+    return zh ? "证据不足" : "Insufficient data";
+  };
+  const stats = zh
+    ? ["模拟场景", "可测", "证据不足", "误认家族", "可比型号", "误认型号"]
+    : ["Scenario", "Tested", "Insufficient", "Wrong family", "ID comparisons", "Wrong ID"];
+  const title = zh ? `${report.models} 个型号 · ${report.families} 个家族`
+    : `${report.models} models · ${report.families} families`;
+  notes.push(zh
+    ? "隐藏后需保留两个可比家族。区分型号还需同族对照和至少 100 对短答。— 表示无法评估。自检仅复现库内混淆，不能推算线上准确率。"
+    : "Two comparable families must remain. ID comparisons also need a sibling and at least 100 paired replies. A dash means untested. These checks cannot estimate live accuracy.");
+  box.innerHTML = `
+    <p>${escapeHtml(title)}</p>
+    <div class="table-wrap"><table><thead><tr>${heading(stats)}</tr></thead><tbody>${summary}</tbody></table></div>
+    <p class="card-hint">${escapeHtml(notes.join(" "))}</p>
+    <details ${rows.some(flagged) ? "open" : ""}>
+      <summary>${zh ? "逐项结果" : "Individual results"}</summary>
+      <div class="table-wrap"><table><thead><tr>${heading([zh ? "原型号" : "Original ID", ...hidden])}</tr></thead>
+      <tbody>${rows.map(row => `<tr><td>${escapeHtml(row.model_id)}</td>${fields.map(f => `<td>${result(row[f])}</td>`).join("")}</tr>`).join("")}</tbody>
+      </table></div>
+    </details>`;
+}
+
 function renderProbeQuality() {
   const box = document.getElementById("probeQuality");
   if (!box) return;
@@ -579,6 +687,7 @@ async function loadProfiles() {
   document.getElementById("profileVersions").hidden = true;
   const res = await fetch("/api/profiles");
   const data = await res.json();
+  updateAuditSnapshot(data.profiles || []);
   state.profiles = data.profiles || [];
   if (typeof targetFields !== "undefined") {
     state.profiles.sort((a, b) => targetFields.rank(a.model_id) - targetFields.rank(b.model_id));
@@ -2477,6 +2586,8 @@ document.addEventListener("DOMContentLoaded", () => {
       resultBox.classList.remove("hidden");
     }
   });
+
+  document.getElementById("auditLibraryBtn").addEventListener("click", runLibraryAudit);
 
   // Registry refresh
   document.getElementById("refreshProfilesBtn").addEventListener("click", loadProfiles);
