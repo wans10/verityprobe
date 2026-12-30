@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from verityprobe.coded import CodedRow
 from verityprobe.models import PROBE_PACK_VERSION, FingerprintProfile
 from verityprobe.probe_quality import consistent_row
 from verityprobe.probes.single_token import (
@@ -14,6 +15,7 @@ from verityprobe.probes.single_token import (
 from verityprobe.routing import recorded_decoding
 from verityprobe.schedule import reference_guard
 from verityprobe.stats import compare_single_token_profiles
+from verityprobe.task_coverage import task_coverage
 
 REVIEW_DAYS = 30
 
@@ -59,7 +61,7 @@ def profile_health(profile: FingerprintProfile, *, now: datetime | None = None) 
         valid = {
             token: n
             for token, n in row.counts.items()
-            if normalize_single_token_answer(key, token) == token
+            if isinstance(row, CodedRow) or normalize_single_token_answer(key, token) == token
         }
         if valid != row.counts:
             malformed = True
@@ -90,6 +92,7 @@ def profile_health(profile: FingerprintProfile, *, now: datetime | None = None) 
     age = _age(profile, now or datetime.now(UTC))
     return {
         "usable": reason == "usable",
+        "tasks": task_coverage(profile),
         "reason": reason,
         "zh": REASONS[reason][0],
         "en": REASONS[reason][1],

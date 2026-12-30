@@ -1,5 +1,45 @@
 # VerityProbe 离线评测
 
+## P0 替换评测
+
+[评测计划与判定口径](../ROADMAP.md)将跨厂商直接替换、同厂商降级替换、新旧版本替换列为同等优先级。运行 `uv run python -m benchmarks.substitution_plan` 查看内置签名库的有向案例清单。加上 `--priority` 可按[12 款重点型号](../examples/p0-models.json)规划完整矩阵。`missing_models` 列出缺少基准的型号，`cases_with_both_references` 统计两端均在内置签名库中的组合。每个案例的 `missing_references` 分别列出缺口。同厂商关系未登记时标为 `unclassified`。输出仅表示可规划的组合，不代表实际网关测试结果。
+
+[独立样本盲测](holdout_identification.md)用两套独立基准比较默认归因与实验性筛选。移除正确型号或整个家族后重新计算，分开统计正确、错误和拒识。
+
+[合并两轮短答参考的盲测](pooled_identification.md)比较每题 10 条查询和 20 条参考的分布，并将仍需复测的线索单列。
+
+[同族复测提示](sibling_retest.md)说明如何在不追加请求的情况下选择复测对象，以及如何分开统计复测提示和正式检出。
+
+[跨厂商复测与计量分歧](family_review.md)说明如何使用合成对照测试计数误报和采样设置冲突。
+
+[分组短答复核](prompt_shift.md)对照精确计数与穷举结果，检查偏移是否涉及多道题、多个题型。
+
+[同厂商偏移方向复核](directional_shift.md)检查两组题是否指向同一份参考，并以排除重复回答、移除单题及多份参考对照限制误报。
+
+[同厂商多题偏移与版本对照](within_provider.md)使用固定声明下的精确计数检验，并单列 `--versions` 计划中声明侧与双侧的基准覆盖。
+
+[同厂商直接替换核验](direct_substitution.md)对比完整的四份同厂商参考，分别记录疑似换模和复测线索。
+
+[两次采样的方向一致性](within_provider.md#两次独立采样的一致性实验)用一轮回答检查另一轮的偏移方向，单列研究结果，不写回正式判定。
+
+[规则切换题与独立盲测](rule_pairs.md)用同一份输入考察两条规则，初筛后锁定方向，再用全新题目验证。可运行 `python -m benchmarks.rule_pair_audit` 独立复算题面和检查统计门槛。另可用 `verityprobe probe-lab --stops` 查看模拟停发计数。
+
+[短答偏好实验](lexical.md)用 16 道新题演示偏好能否重复出现。`python -m benchmarks.lexical_audit` 会独立复算计分，比较已有 V3 短答，并核对局部变化对照。
+
+[提示语言与输出格式对照](paired_format.md)在固定选项下检查截断。运行 `python -m benchmarks.paired_format_audit` 独立枚举配对状态与选项映射。
+
+[按声明厂商复查短答](answer_review.md)对比 V3 中同厂商四份参考，记录单独的复测线索。
+
+[英文选择题对照](choice.md)按正确率差异初筛，再在全新题目上复核方向。运行 `python -m benchmarks.choice_audit` 独立求解题面并枚举检验边界。
+
+## 已有离线实验
+
+[签名库同族型号双向复核与拆分实验](sibling_direction.md)
+
+[按题型检查长题分流与计数波动](task_routing.md)
+
+[第 2 版限定两款的短答实验](pair_id.md)
+
 这项实验检验短答分布能否区分不同的**请求标签**。数据来自 Tomáš Bruckner 发布的 [Zenodo 21278557](https://doi.org/10.5281/zenodo.21278557)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 授权。样本经过 OpenRouter，标签不代表可独立验证的后端权重。本项目对公开记录进行筛选、拆分和统计，没有把它们加入官方参考库。
 
 标准和深度核验的最新短答流程见[联合检查与低比例分流](joint_screen.md)。标准档实时对照另有可选的[无历史指纹集中采样实验](focused_sampling.md)，比较相同请求预算下的题数、重复次数、误报和漏检。下文原有实验均未开启该选项。

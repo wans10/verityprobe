@@ -14,11 +14,13 @@ from typer.testing import CliRunner
 import verityprobe.web.app as web
 from benchmarks.panel_simulation import draw, wrap
 from verityprobe import cli, library_audit
+from verityprobe.coded import CodedRow, answer_code
 from verityprobe.library_audit import audit_library
 from verityprobe.models import FingerprintProfile
 from verityprobe.probes.single_token import get_probes_for_depth
 from verityprobe.registry import FingerprintRegistry
 from verityprobe.stats import assess_identification, rank_candidate_models
+from verityprobe.web.security import AccessGuard
 
 
 def fixture(model, family, persona, depth="standard"):
@@ -234,6 +236,8 @@ const context=vm.createContext({
   fetch(url,options){
     assert.equal(url,"/api/audit-library");
     assert.equal(options.method,"POST");
+    assert.equal(options.headers["Content-Type"],"application/json");
+    assert.equal(options.body,"{}");
     calls++;
     return new Promise(r=>resolve=r);
   }
@@ -258,6 +262,8 @@ const box=el("libraryAudit"),button=el("auditLibraryBtn");
   run('state.lang="en";updateAuditSnapshot([])');
   assert.match(box.innerHTML,/Mistaken for/);
   assert.match(box.innerHTML,/—/);
+  run('state.profiles=[{model_id:"a"},{model_id:"b"}];updateAuditSnapshot([...state.profiles].reverse())');
+  assert.ok(run("libraryAudit"));
   const stale=run("runLibraryAudit()");
   run("updateAuditSnapshot([{model_id:'added'}])");
   resolve({ok:true,json:async()=>report});
@@ -280,3 +286,35 @@ const box=el("libraryAudit"),button=el("auditLibraryBtn");
         text=True,
         check=True,
     )
+
+def test_coded_query_keeps_known_collisions_in_a_mixed_library():
+    profiles = bank()
+    signed = profiles[0]
+    for key, row in signed.single_token.items():
+        coded_row = CodedRow(
+            probe_id=key,
+            total_trials=row.total_trials,
+            counts={answer_code(key, word): n for word, n in row.counts.items()},
+        )
+        coded_row._release_version = 3
+        signed.single_token[key] = coded_row
+    before = signed.model_dump_json()
+    report = audit_library(profiles)
+    outcome = next(row["without_id"] for row in report["rows"] if row["model_id"] == "a")
+    assert outcome["status"] == "wrong_id" and outcome["called_id"] == "b"
+    assert signed.model_dump_json() == before
+    assert "counts" not in json.dumps(report) and "~" not in json.dumps(report)
+
+
+async def test_server_audit_requires_json_and_runs_without_a_model_key(tmp_path, monkeypatch):
+    registry = FingerprintRegistry(tmp_path / "official", tmp_path / "user")
+    monkeypatch.setattr(web, "_get_registry", lambda: registry)
+    guard = AccessGuard(web.app, password="test-only")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=guard),
+        base_url="http://localhost",
+        auth=("admin", "test-only"),
+    ) as client:
+        assert (await client.post("/api/audit-library")).status_code == 415
+        result = await client.post("/api/audit-library", json={})
+        assert result.status_code == 200 and result.json()["models"] == 0

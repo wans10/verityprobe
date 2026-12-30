@@ -31,6 +31,7 @@ from verityprobe.profile_health import profile_health
 from verityprobe.registry import _compute_profile_sha256, enrollment_id
 from verityprobe.routing import recorded_decoding
 from verityprobe.stats import compute_self_split_half_jsd
+from verityprobe.task_coverage import MIN_BEHAVIOR, MIN_HARD, task_coverage
 
 MAX_BYTES = 512 * 1024
 FAMILIES = {p["family"]: p["provider"] for p in PROVIDER_PRESETS.values()}
@@ -281,6 +282,12 @@ def audit_public(root: Path) -> tuple[dict, list[FingerprintProfile]]:
         try:
             _require(path.suffix == ".json" and path.parent.parent == root, "unexpected_file")
             p = _read(path)
+            tasks = task_coverage(p)
+            _require(
+                tasks["behavior_completed"] >= MIN_BEHAVIOR
+                and tasks["hard_completed"] >= MIN_HARD and p.stylometry.features,
+                "insufficient_tasks",
+            )
             _require(
                 path.parent.name == p.family and path.name == p.profile_id + ".json",
                 "path_mismatch",

@@ -212,7 +212,7 @@ async def test_reasoning_and_error_reflections_are_not_answers():
             )
         return httpx.Response(401, json={"error": "Invalid credential " + secret})
 
-    ep = EndpointConfig(base_url="https://relay.invalid/v1", model="gpt-6.2-sol", api_key=secret)
+    ep = EndpointConfig(base_url="https://relay.invalid/v1", model="gpt-6.2-sol", api_key=secret, api_mode="chat_completions")
     async with UnifiedLLMClient(transport=httpx.MockTransport(handle)) as client:
         assert not (await client.preflight(ep))["ok"]
         pf = await client.preflight(ep)
@@ -242,8 +242,13 @@ async def test_live_alias_keeps_credentials_separate_and_interleaves_samples(tmp
             return httpx.Response(200, json={"data": [{"id": "different-model"}]})
         body = json.loads(request.content)
         assert body["model"] == ("alias" if host == "relay.invalid" else "gpt-6.2-sol")
-        assert "temperature" not in body and body["reasoning_effort"] == "low"
-        prompt = body["messages"][0]["content"]
+        assert "temperature" not in body
+        if host == "api.openai.com":
+            assert request.url.path == "/v1/responses" and body["reasoning"]["effort"] == "low"
+            prompt = body["input"]
+        else:
+            assert request.url.path == "/v1/chat/completions" and body["reasoning_effort"] == "low"
+            prompt = body["messages"][0]["content"]
         answer = "7"
         if prompt in by_prompt:
             pid = by_prompt[prompt]
@@ -254,6 +259,11 @@ async def test_live_alias_keeps_credentials_separate_and_interleaves_samples(tmp
             outstanding.remove((host, pid))
             options = list(MOCK_PERSONAS["sim-gpt-flagship"]["single_token"][pid])
             answer = options[seen[host].count(pid) % len(options)]
+        if host == "api.openai.com":
+            return httpx.Response(200, json={
+                "model": "gpt-6.2-sol", "output_text": answer,
+                "usage": {"input_tokens": 10 + len(prompt), "output_tokens": 1},
+            })
         return httpx.Response(
             200,
             json={

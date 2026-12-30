@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from verityprobe.config import PROVIDER_PRESETS, find_secret_value
-from verityprobe.models import EndpointConfig, FingerprintProfile, ScanDepth
+from verityprobe.models import EndpointConfig, FingerprintProfile, OpenAIAPIMode, ScanDepth
 from verityprobe.probes.behavioral import BEHAVIORAL_PROBES
 from verityprobe.probes.hard_probes import get_hard_probes_for_depth
 from verityprobe.probes.single_token import get_probes_for_depth
@@ -26,6 +26,7 @@ class PlanItem(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     provider: str
+    api_mode: OpenAIAPIMode = "auto"
     model: str = Field(min_length=1, max_length=200)
     depth: ScanDepth = "standard"
     input_per_million: Amount | None = None
@@ -53,6 +54,8 @@ class PlanItem(BaseModel):
 
     @model_validator(mode="after")
     def check_rates(self) -> PlanItem:
+        if self.api_mode != "auto" and self.provider != "openai":
+            raise ValueError("Explicit API mode requires the OpenAI preset")
         if (self.input_per_million is None) != (self.output_per_million is None):
             raise ValueError("Provide both rates or neither")
         return self
@@ -109,7 +112,7 @@ def scenario_price(item: PlanItem, input_bytes: int, output_limit: int) -> Decim
 def _usage(entry: PlanItem) -> dict:
     preset = PROVIDER_PRESETS[entry.provider]
     caps = initial_capabilities(
-        EndpointConfig(base_url=preset["base_url"], provider=preset["provider"], model=entry.model)
+        EndpointConfig(base_url=preset["base_url"], provider=preset["provider"], model=entry.model, api_mode=entry.api_mode)
     )
     short, repeats = get_probes_for_depth(entry.depth)
     hard = get_hard_probes_for_depth(entry.depth)
@@ -180,6 +183,7 @@ def plan_enrollment(plan: EnrollmentPlan, registry: FingerprintRegistry) -> dict
                 "provider": item.provider,
                 "family": family,
                 "depth": item.depth,
+                "api_mode": item.api_mode,
                 "refresh": refresh,
                 **usage,
                 "scenario_cost": _money(cost),

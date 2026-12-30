@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 
+from verityprobe.coded import align_rows, vocabulary
 from verityprobe.config import infer_family_from_model_name
 from verityprobe.models import (
     PROBE_PACK_VERSION,
@@ -292,6 +293,7 @@ def routing_test(
     n_permutations: int = 999,
     seed: int = 216,
     exploratory: bool = False,
+    registry: bool = False,
     pilot_reference: Answers | None = None,
     supplemental: bool = False,
     history: Answers | None = None,
@@ -336,6 +338,8 @@ def routing_test(
             history = None
     if n_permutations < 1:
         raise ValueError("n_permutations must be positive")
+    reference = align_rows(reference, target)
+    target = align_rows(target, reference)
     shared = [
         pid
         for pid in sorted(target.keys() & reference.keys())
@@ -374,7 +378,9 @@ def routing_test(
     used = 0
     for pid in shared:
         t, r = target[pid].counts, reference[pid].counts
-        keys = sorted(k for k in t.keys() | r.keys() if t.get(k, 0) + r.get(k, 0) > 0)
+        tokens = (k for k in t.keys() | r.keys() if t.get(k, 0) + r.get(k, 0) > 0)
+        # Live pilot/retest ordering predates distributed data. Preserve its budget decisions.
+        keys = vocabulary(pid, tokens) if registry else sorted(tokens)
         if len(keys) < 2:
             continue
         observed = np.array([t.get(k, 0) for k in keys])
@@ -490,6 +496,92 @@ def routing_test(
     return result
 
 
+def registry_precision(
+    target: FingerprintProfile,
+    reference: FingerprintProfile,
+    candidates: list[FingerprintProfile],
+    short: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Recheck a first-pass registry routing alert on the same observed answers.
+
+    This is a sensitivity diagnostic after selection, never another chance to
+    reject or accept a claim. Bound work to complete standard-size panels.
+    """
+    route = short.get("routing", {})
+    extra = route.get("supplement", {})
+    joint = extra.get("joint", {})
+    if (
+        not short.get("sufficient_data")
+        or short.get("within_scan", {}).get("suspect")
+        or not route.get("available")
+        or route.get("n_permutations") != 999
+        or route.get("seed") != 216
+        or extra.get("method") != "rare"
+        or not any(item.get("suspect") is True for item in (route, extra, joint))
+        or not all(
+            type(item.get("suspect")) is bool
+            and type(item.get("permutation_p")) in (float, int)
+            and 0 < item["permutation_p"] <= 1
+            for item in (route, extra, joint)
+        )
+        or joint.get("threshold") != JOINT_ALPHA
+        or "contrast" in route
+        or sampling_settings_differ(target.sampling_settings, reference.sampling_settings)
+        or target.single_token.keys() != reference.single_token.keys()
+        or len(target.single_token) != 18
+        or any(
+            p.depth != "standard"
+            or p.protocol_dna.constant_template_suspect
+            or p.protocol_dna.mixed_backend_suspect
+            or any(
+                d.total_trials != 10 or d.error_count or sum(d.counts.values()) != 10
+                or not usable_row(k, d)
+                for k, d in p.single_token.items()
+            )
+            for p in (target, reference)
+        )
+    ):
+        return None
+    rerun = routing_test(
+        target.single_token, reference.single_token, family_counts(reference, candidates),
+        n_permutations=49_999, seed=216, registry=True, supplemental=True,
+    )
+    second = rerun.get("supplement", {})
+    combined = second.get("joint")
+    if not rerun.get("available") or not combined:
+        return None
+    return {
+        "same_samples": True,
+        "initial_permutations": route["n_permutations"],
+        "initial_direction_p": route["permutation_p"],
+        "initial_supplement_p": extra["permutation_p"],
+        "initial_joint_p": joint["permutation_p"],
+        "n_permutations": rerun["n_permutations"],
+        "seed": rerun["seed"],
+        "direction_p": rerun["permutation_p"],
+        "supplement_p": second["permutation_p"],
+        "joint_p": combined["permutation_p"],
+        "threshold": combined["threshold"],
+        "alert_repeated": bool(rerun["suspect"] or second["suspect"] or combined["suspect"]),
+    }
+
+
+def precision_note(check: dict[str, Any]) -> tuple[str, str]:
+    """Explain numerical uncertainty without implying an independent sample."""
+    repeated = check["alert_repeated"]
+    before, after = check["initial_joint_p"], check["joint_p"]
+    start, end = check["initial_permutations"], check["n_permutations"]
+    return (
+        f" 同一批短答从 {start:,} 次置换增至 {end:,} 次后，"
+        + ("仍触发告警" if repeated else "未再次触发告警，结果对置换次数敏感")
+        + f"（联合 p 从 {before:.4g} 变为 {after:.4g}）。保留原提示，建议另采一批复测。",
+        f" On the same answers, increasing permutations from {start:,} to {end:,} "
+        + ("reproduced the alert" if repeated else "did not reproduce the alert")
+        + f" (joint p changed from {before:.4g} to {after:.4g}). "
+        "The original warning remains. Retest with independent samples.",
+    )
+
+
 def pooled_history_check(
     target: Answers,
     reference: Answers,
@@ -542,7 +634,7 @@ def pooled_history_check(
 
     # A cached or overconcentrated prior can make both live endpoints
     # appear unusually diverse. Check this direction on the controls alone.
-    control = routing_test(direct, prior, supplemental=True)
+    control = routing_test(direct, prior, supplemental=True, registry=True)
     control_p = control.get("supplement", {}).get("permutation_p")
     result["control_rare_p"] = control_p
     if control_p is not None and not result["drift_limit"] <= control_p <= 1:
@@ -567,6 +659,7 @@ def pooled_history_check(
         supplemental=True,
         seed=seed,
         n_permutations=4999,
+        registry=True,
     )
     if "supplement" not in trial:
         return {**result, "reason": "insufficient_variation"}

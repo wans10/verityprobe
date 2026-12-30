@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from urllib.parse import unquote
 
+from verityprobe.coded import align, coded
 from verityprobe.config import redact_secret_values
 from verityprobe.models import PROBE_PACK_VERSION, FingerprintProfile, IdentificationMatch
 from verityprobe.routing import recorded_decoding
@@ -90,6 +91,11 @@ def _summarize(rows: list[dict], key: str) -> dict:
 def audit_library(profiles: list[FingerprintProfile], *, pack: str = PROBE_PACK_VERSION) -> dict:
     """Use reference_profiles() for local data. Benchmarks supply a separate panel."""
     bank, conflicts = _eligible(profiles, pack)
+    # Signed profiles can also be the held-out query. Use the same symbols on
+    # both sides, without persisting joined rows or exposing any answers.
+    observed = [p for p in bank if not coded(p)]
+    if observed:
+        bank = [align(p, *observed) if coded(p) else p for p in bank]
     rows = []
     for p in bank:
         # One entry per normalized ID, no conflicts. Pair scores are independent

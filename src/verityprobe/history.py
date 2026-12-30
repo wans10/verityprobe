@@ -117,11 +117,28 @@ class HistoryStore:
                 layer.details["routing"].get("contrast") for layer in report.layers
                 if layer.name == "single_token" and isinstance(layer.details.get("routing"), dict)
             ), None)
+            task = report.reference_info.get("task_routing")
+            usage = report.reference_info.get("reasoning_check")
+            joint = report.reference_info.get("pair_consistency")
+            review = usage.get("review") if isinstance(usage, dict) else None
             summaries.append(
                 {
                     "report_id": item.get("report_id", ""),
                     "created_at": item.get("created_at", ""),
                     "mode": item.get("mode", ""),
+                    **({"task_status": task["status"]} if isinstance(task, dict)
+                       and task.get("status") in ("review", "clue", "limited") else {}),
+                    **({"pair_review": True} if report.reference_info.get("pair_review") else {}),
+                    **({"signed_pair": True} if report.reference_info.get("signed_pair") else {}),
+                    **({"task_usage_review": True} if isinstance(joint, dict)
+                       and joint.get("review") == "task_and_flat_usage"
+                       and joint.get("status") == "limited" else {}),
+                    **({"reasoning_check": True} if usage else {}),
+                    **({"total_output_check": True} if isinstance(usage, dict)
+                       and usage.get("metric") == "total_output" else {}),
+                    **({"reasoning_review": True} if isinstance(review, dict)
+                       and review.get("reason") == "single_opposite"
+                       and usage.get("status") == "consistent" and usage.get("opposite") == 1 else {}),
                     **({"focused": True} if focused else {}),
                     **({"contrast_applied": contrast.get("applied") is True}
                        if isinstance(contrast, dict) else {}),

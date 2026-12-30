@@ -3,12 +3,12 @@ set -e
 cd "$(dirname "$0")"
 
 echo "============================================"
-echo "  VerityProbe - LLM 模型真伪鉴定工具"
+echo "  VerityProbe - LLM 模型一致性核验工具"
 echo "  正在启动本地网页界面 (http://127.0.0.1:8765)..."
 echo "============================================"
 
 if command -v uv >/dev/null 2>&1; then
-    exec uv run verityprobe web
+    exec uv run --locked verityprobe web
 elif [ -x ".venv/bin/verityprobe" ]; then
     exec .venv/bin/verityprobe web
 else

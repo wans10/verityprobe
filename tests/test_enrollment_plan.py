@@ -56,6 +56,11 @@ async def test_payloads_match_preview_for_each_protocol_and_depth(reg, provider,
             result = {
                 "candidates": [{"content": {"parts": [{"text": "7"}]}, "finishReason": "STOP"}]
             }
+        elif provider == "openai":
+            assert request.url.path == "/v1/responses"
+            prompts.append(data["input"])
+            limits.append(data["max_output_tokens"])
+            result = {"output_text": "7"}
         else:
             prompts.append(data["messages"][0]["content"])
             limits.append(data.get("max_tokens", data.get("max_completion_tokens")))

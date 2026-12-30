@@ -6,8 +6,16 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
 
-from pydantic import BaseModel, Field, computed_field, field_serializer
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    computed_field,
+    field_serializer,
+    model_validator,
+)
 
+OpenAIAPIMode = Literal["auto", "chat_completions", "responses"]
 ProviderType = Literal["openai", "anthropic", "gemini", "xai", "openai_compat", "mock"]
 
 ModelFamily = Literal[
@@ -73,8 +81,15 @@ class EndpointConfig(BaseModel):
     api_key: str = Field(default="", repr=False)
     model: str
     provider: ProviderType = "openai_compat"
+    api_mode: OpenAIAPIMode = "auto"
     timeout_s: float = 30.0
     extra_headers: dict[str, str] = Field(default_factory=dict, repr=False)
+
+    @model_validator(mode="after")
+    def validate_api_mode(self) -> EndpointConfig:
+        if self.api_mode != "auto" and self.provider not in ("openai", "openai_compat"):
+            raise ValueError("Only OpenAI and compatible endpoints support an API mode")
+        return self
 
     @field_serializer("api_key")
     def _redact_api_key(self, value: str) -> str:
@@ -131,6 +146,8 @@ class LLMResponse(BaseModel):
     latency_ms: float = 0.0
     ttft_ms: float | None = None
     raw_error: str | None = None
+    # Only the signed tokenizer parser can mark an input count on a truncated reply.
+    _measured_tokenizer_input: int | None = PrivateAttr(default=None)
     supports_logprobs: bool | None = None
 
 
@@ -198,6 +215,9 @@ class ProtocolDNA(BaseModel):
 class FingerprintProfile(BaseModel):
     """Public, secret-free statistical fingerprint of a model."""
 
+    # Only the signed release loader attaches this. Personal JSON cannot supply it.
+    _task_panel: dict | None = PrivateAttr(default=None)
+
     schema_version: str = "1.0"
     profile_id: str
     provider: ProviderType
@@ -258,6 +278,8 @@ class IdentificationMatch(BaseModel):
     sufficient_data: bool = False
     compatible: bool = False
     sampling_mismatch: bool = False
+    # Missing fields must not raise the confidence level against signed data.
+    reference_gap: Literal["settings", "controls", "tokenizer", "tasks"] | None = None
 
 
 class IdentificationDecision(BaseModel):
@@ -265,6 +287,7 @@ class IdentificationDecision(BaseModel):
 
     level: Literal["unknown", "family", "model_candidate"] = "unknown"
     family: ModelFamily = "unknown"
+    family_hint: ModelFamily | None = None
     model_id: str | None = None
     reason: str = ""
     summary_zh: str = ""
@@ -339,9 +362,13 @@ class VerificationReport(BaseModel):
                 return "sampling_mismatch"
             if short and short.details.get("split", {}).get("sufficient_data") is False:
                 return "insufficient_windows"
-            if any(layer.details.get("insufficient_tasks") for layer in self.layers):
+            if self.reference_info.get("tasks", {}).get("limited") or any(
+                layer.details.get("insufficient_tasks") for layer in self.layers
+            ):
                 return "insufficient_tasks"
             return "unavailable"
+        elif self.mode == "registry" and self.reference_info.get("sampling_mismatch"):
+            return "sampling_mismatch"
         return "measured" if self.composite_similarity is not None else "unavailable"
 
     @field_serializer("composite_similarity")
