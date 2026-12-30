@@ -1,3 +1,20 @@
+# VerityProbe 0.6.0
+
+## 本版变化
+
+- 新增可公开部署的第三方模型核验工作台，支持单项核验、同址多模型和多址同模型。
+- 支持 OpenAI Responses、OpenAI Chat Completions、Anthropic Messages 和 Gemini generateContent 四种协议。
+- 支持访客自定义第三方 HTTPS 地址，拒绝本机、内网、官方直连域名和重定向目标。
+- API Key 在浏览器中加密，服务端只在内存中解密。访客可选择是否贡献匿名摘要，贡献记录最多保留 90 天。
+- 正式访客工作台源码位于 `deploy/visitor`，包含独立测试和部署说明。
+
+## English
+
+- Adds a public third-party verification workbench with single-target, same-origin multi-model, and multi-origin same-model modes.
+- Supports OpenAI Responses, OpenAI Chat Completions, Anthropic Messages, and Gemini generateContent.
+- Accepts custom public HTTPS origins while rejecting private, local, official-provider, and redirect targets.
+- Encrypts API keys in the browser and keeps optional aggregate contributions for up to 90 days.
+
 # VerityProbe 0.5.0
 
 ## 从 0.4.1 升级
