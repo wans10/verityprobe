@@ -1,4 +1,4 @@
-// VerityProbe 0.4.1 UI. Only rendering and form logic are shared with the installed app.
+// VerityProbe 0.5.0 UI. Only rendering and form logic are shared with the installed app.
 // All examples are simulated by this static page. No backend, credentials or persistence.
 "use strict";
 (() => {
@@ -301,6 +301,77 @@ function taskRoutingBadge(status) {
 
 // Keep translations available only for as long as the result remains on screen.
 
+function shortRejections(report) {
+  const stats = report?.probe_stats || {};
+  const sections = [
+    ["target", stats], ["relay", stats.target], ["official", stats.official], ["repeat", stats.repeat_usage],
+  ];
+  const names = new Map([
+    ["num_1_100_en", ["1-100 随机整数 (英)", "Random integer 1-100 (EN)"]],
+    ["num_1_100_zh", ["1-100 随机整数 (中)", "Random integer 1-100 (ZH)"]],
+    ["num_1_10_en", ["1-10 随机整数 (英)", "Random integer 1-10 (EN)"]],
+    ["coin_flip_en", ["抛硬币正反面 (英)", "Coin flip (EN)"]],
+    ["coin_flip_zh", ["抛硬币正反面 (中)", "Coin flip (ZH)"]],
+    ["rps_en", ["石头剪刀布 (英)", "Rock-Paper-Scissors (EN)"]],
+    ["rps_zh", ["石头剪刀布 (中)", "Rock-Paper-Scissors (ZH)"]],
+    ["color_en", ["首先想到的颜色 (英)", "First color (EN)"]],
+    ["color_zh", ["首先想到的颜色 (中)", "First color (ZH)"]],
+    ["city_world_en", ["随机世界城市 (英)", "Random world city (EN)"]],
+    ["city_cn_zh", ["随机中国城市 (中)", "Random Chinese city (ZH)"]],
+    ["surname_zh", ["随机中文姓氏 (中)", "Random Chinese surname (ZH)"]],
+    ["fruit_en", ["随机水果 (英)", "Random fruit (EN)"]],
+    ["animal_en", ["随机动物 (英)", "Random animal (EN)"]],
+    ["prog_lang_en", ["随机编程语言 (英)", "Random programming language (EN)"]],
+    ["letter_az_en", ["随机字母 A-Z (英)", "Random letter A-Z (EN)"]],
+    ["month_en", ["随机月份 (英)", "Random month (EN)"]],
+    ["planet_en", ["随机太阳系行星 (英)", "Random planet (EN)"]],
+    ["element_en", ["随机化学元素 (英)", "Random element (EN)"]],
+    ["sport_en", ["随机运动 (英)", "Random sport (EN)"]],
+    ["idiom_zh", ["随机四字成语 (中)", "Random Chinese idiom (ZH)"]],
+    ["dynasty_zh", ["随机中国朝代 (中)", "Random Chinese dynasty (ZH)"]],
+    ["card_suit_en", ["扑克花色 (英)", "Card suit (EN)"]],
+    ["word_random_en", ["完全随机英文名词", "Random English noun"]],
+  ]);
+  const labels = new Map([
+    ["request_error", ["请求失败", "Request failed"]],
+    ["truncated", ["输出截断", "Truncated response"]],
+    ["empty", ["空回复", "Empty reply"]],
+    ["reasoning", ["思考标签未闭合或无可见答案", "Unfinished reasoning or no visible answer"]],
+    ["service", ["疑似服务提示或拒答", "Possible service message or refusal"]],
+    ["template", ["跨题重复模板", "Repeated template across prompts"]],
+    ["multiple_words", ["要求单词，收到多个词", "Multiple words in a single-word response"]],
+    ["markup", ["词内格式标记", "Formatting inside a word"]],
+    ["script", ["包含非拉丁字母", "Non-Latin letters"]],
+    ["length", ["长度不符", "Invalid length"]],
+    ["choice", ["不在可选范围内", "Outside the allowed choices"]],
+    ["number", ["整数格式或范围不符", "Invalid integer or range"]],
+    ["format", ["格式不符", "Unsupported format"]],
+  ]);
+  const result = [];
+  for (const [scope, side] of sections) {
+    if (!side?.short_rejections) continue;
+    for (const [probe, values] of Object.entries(side.short_rejections)) {
+      if (!names.has(probe) || !values || typeof values !== "object") continue;
+      for (const [code, count] of Object.entries(values)) {
+        if (!labels.has(code) || !Number.isInteger(count) || count < 1 || count > 30) continue;
+        result.push({scope, probe, code, count});
+      }
+    }
+  }
+  return {result, names, labels};
+}
+
+function rejectionPanel(report) {
+  const {result, names, labels} = shortRejections(report);
+  if (!result.length) return "";
+  const zh = state.lang === "zh", ix = zh ? 0 : 1;
+  const sides = {target:["目标","Target"],relay:["中转站","Relay"],official:["官方对照","Official"],
+    repeat:["第二轮","Second round"]};
+  const lines = result.map(({scope, probe, code, count}) =>
+    `<li>${sides[scope][ix]} · ${escapeHtml(names.get(probe)[ix])} <code>${escapeHtml(probe)}</code> · ${labels.get(code)[ix]} × ${count}</li>`);
+  return `<details class="sibling-panel" ${lines.length <= 3 ? "open" : ""}><summary>${zh ? "未计入的短答" : "Excluded short answers"}</summary><ul>${lines.join("")}</ul></details>`;
+}
+
 function repeatPanel(report, compact = false) {
   const data = report.reference_info?.repeat_check;
   if (report.mode !== "registry" || !data || data.limit !== 193 ||
@@ -315,16 +386,78 @@ function repeatPanel(report, compact = false) {
     ["settings", ["请求设置发生变化", "Settings changed"]],
     ["replay", ["样本疑似重复，请排查缓存", "Possible replay. Check caching"]],
     ["shift", ["两轮回答分布不同", "The two rounds differ"]],
-    ["margin", ["删题后差异不稳定", "Sensitive to prompt removal"]],
+    ["margin", ["两轮之间的相似性优势不足", "Insufficient agreement between rounds"]],
   ]);
   let label;
   if (data.reason === "replicated" && data.triggered === true && data.extra_calls === 193 &&
       report.verdict === "FAKE_SPOOFED" && report.similarity_status === "sampling_mismatch" &&
       data.original_verdict === "INCONCLUSIVE") {
     label = zh ? "两轮均偏离基准" : "Shift reproduced in two rounds";
+  } else if (data.reason === "partial_retest") {
+    const key = data.omitted_probe, turn = data.missing_round;
+    const stats = report.probe_stats, extra = stats?.repeat_usage;
+    const rejected = (turn === 1 ? stats : extra)?.short_rejections;
+    if (data.triggered !== false || data.original_verdict !== "INCONCLUSIVE" ||
+        data.review_one_missing !== true || data.extra_calls !== 193 ||
+        report.verdict !== "INCONCLUSIVE" || report.confidence !== 0 ||
+        report.similarity_status !== "sampling_mismatch" || report.composite_similarity !== null ||
+        report.reference_info.library_version !== 3 || ![1, 2].includes(turn) ||
+        !["animal_en","color_en","fruit_en"].includes(key) || data.retained_prompts !== 17 ||
+        data.paired_answers !== 170 || extra?.total_calls !== 193 ||
+        !rejected || Object.keys(rejected).length !== 1 || rejected[key]?.multiple_words !== 1 ||
+        Object.keys(rejected[key]).length !== 1 || (turn === 1 ? extra : stats)?.short_rejections) return "";
+    label = zh ? "17 题仍有偏移，证据不足，建议对齐设置复测" : "Shift on 17 prompts. Inconclusive. Retest with aligned settings.";
+    if (!compact) label += zh
+      ? `。第 ${turn} 轮一条多词回复，两轮都排除 ${key}，每轮保留 170 条短答。`
+      : ` Round ${turn} had one multi-word reply. Excluded ${key} from both rounds, retaining 170 answers each.`;
   } else if (data.triggered === false && data.original_verdict === report.verdict && reasons.has(data.reason)) {
-    if (compact && !data.extra_calls) return "";
-    label = reasons.get(data.reason)[zh ? 0 : 1];
+    const firstMissing = report.verdict === "INCONCLUSIVE" && data.reason === "not_needed" &&
+      !data.extra_calls && data.detail === "first_incomplete";
+    const firstReceipt = report.verdict === "INCONCLUSIVE" && data.reason === "quality" &&
+      !data.extra_calls && data.detail === "first_missing_id";
+    if (compact && !data.extra_calls && !firstMissing && !firstReceipt) return "";
+    let message = reasons.get(data.reason);
+    if (firstReceipt) {
+      message = ["首轮缺少有效回执 ID，未启动第二轮", "Missing or invalid first-round response ID. No second round"];
+    } else if (firstMissing) {
+      message = ["首轮有效短答不足 180 条", "Fewer than 180 valid short answers in the first round"];
+    } else if (report.verdict === "INCONCLUSIVE" && data.reason === "margin" && data.extra_calls === 193) {
+      message = new Map([
+        ["round_distance", ["两轮短答分布的距离超出允许范围", "Distance between rounds outside the accepted range"]],
+        ["reference_data", ["签名参考数据不完整", "Incomplete signed reference data"]],
+        ["reference_gap", ["相对签名参考的相似性优势不足", "Insufficient distance advantage over a signed reference"]],
+        ["choices_omission", ["数字与选择题去掉两题后，相似性优势不足", "Insufficient agreement after removing two number or choice prompts"]],
+        ["other_omission", ["其他短答去掉两题后，相似性优势不足", "Insufficient agreement after removing two other short prompts"]],
+      ]).get(data.detail) || message;
+    } else if (report.verdict === "INCONCLUSIVE" && data.reason === "quality" && data.extra_calls) {
+      message = new Map([
+        ["truncated", ["第二轮输出被截断，已停止", "A truncated response stopped the second round"]],
+        ["request_error", ["第二轮请求出错，已停止", "A failed request stopped the second round"]],
+        ["empty", ["第二轮收到空回复，已停止", "An empty reply stopped the second round"]],
+        ["invalid_answer", ["第二轮短答无效，已停止", "An invalid short answer stopped the second round"]],
+        ["missing_id", ["第二轮缺少有效回执 ID，已停止", "A missing or invalid response ID stopped the second round"]],
+      ]).get(data.detail) || message;
+    }
+    label = message[zh ? 0 : 1];
+    if (report.verdict === "INCONCLUSIVE" && report.similarity_status === "sampling_mismatch" &&
+        report.composite_similarity === null && data.reason === "margin" && data.extra_calls === 193 &&
+        ["choices_omission", "other_omission"].includes(data.detail) && data.review === "aligned_retest") {
+      label += compact
+        ? (zh ? "，建议对齐设置复测" : ". Retest with aligned settings")
+        : (zh ? "。全卷去掉任意两题后仍有偏移，证据仍不足。建议对齐推理设置后另行复测，可能产生费用。"
+              : ". The full set still shows a shift after any two omissions. Evidence remains inconclusive. Consider a separate scan with aligned settings. It may incur charges.");
+      const prior = report.reference_info.settings_review;
+      if (prior?.reason === "priority" && prior.corroboration === "supported" &&
+          report.reference_info.library_version === 3 && report.confidence === 0) {
+        if (data.control_check === "supported") {
+          label += zh ? " 两轮均与同一份独立本地对照相符，无法确认实际型号。"
+            : " Both rounds agreed with the same independent local control. Identity remains unknown.";
+        } else if (data.control_check === "unconfirmed") {
+          label += zh ? " 独立本地对照未能同时印证两轮结果。"
+            : " The independent local control did not corroborate both rounds.";
+        }
+      }
+    }
   } else return "";
   if (compact) return '<small class="sibling-brief">' + label + '</small>';
   const note = zh ? `追加 ${data.extra_calls} 次请求。复核不能确认实际型号或平台行为。`
@@ -405,7 +538,56 @@ function localControlPanel(report, compact = false) {
     '</strong><p class="card-hint">' + text + '</p></section>';
 }
 
+function retestContrast(report, compact = false) {
+  const info = report.reference_info, point = info?.retest_contrast;
+  const omitted = info?.retest_omissions;
+  if (omitted !== undefined) {
+    const n = omitted?.lead_changes, tied = omitted?.claim_comparison_changes;
+    if (point !== undefined || report.mode !== "registry" ||
+        report.verdict !== "SUSPICIOUS_MODIFIED" || report.similarity_status !== "measured" ||
+        info.library_version !== 3 || !info.direct_check || info.matched_settings !== true ||
+        info.sampling_mismatch !== false || info.direct_substitution?.retest_reference ||
+        info.task_routing?.status === "review" || omitted?.same_samples !== true ||
+        omitted.checks !== 153 || !Number.isInteger(n) || n < 1 || n > 153 ||
+        !Number.isInteger(tied) || tied < 0 || tied > n ||
+        typeof omitted.claim_nearest !== "boolean" || (omitted.claim_nearest && tied !== n)) return "";
+    const zh = state.lang === "zh";
+    const title = zh ? `最近参考不稳定 · ${n}/153` : `Unstable closest reference · ${n}/153`;
+    if (compact) return `<small class="sibling-brief">${title}</small>`;
+    const text = zh
+      ? "每次去掉两道短答题，统计原本最近的参考出现并列或被超过的次数。请用相同设置独立复测，不能据此确定实际型号。"
+      : "Each check omits two prompts. The count includes ties and reversals. Repeat independently with the same settings before drawing conclusions about model identity.";
+    return `<section class="sibling-panel retest-contrast"><strong>${title}</strong><p class="card-hint">${text}</p></section>`;
+  }
+  if (report.mode !== "registry" || report.verdict !== "SUSPICIOUS_MODIFIED" ||
+      report.similarity_status !== "measured" || info?.library_version !== 3 ||
+      info.matched_settings !== true || info.sampling_mismatch !== false ||
+      !info.direct_check || point?.same_samples !== true ||
+      typeof point.reference !== "string" || !point.reference.trim() ||
+      typeof info.model_id !== "string" || !info.model_id.trim() ||
+      point.claim_nearest !== (point.reference === info.model_id)) return "";
+  const values = [point.overall_p, point.varying_p, point.nearest_p, point.claim_distance,
+    point.nearest_distance, point.min_two_omission_gap];
+  if (!values.every(v => Number.isFinite(v) && v > 0 && v <= 1) ||
+      point.overall_p > 0.0025 || point.varying_p > 0.01 || point.min_two_omission_gap <= 1e-12 ||
+      (point.claim_nearest
+        ? point.nearest_distance !== point.claim_distance || point.nearest_p !== point.overall_p
+        : point.nearest_distance > 0.15 || point.nearest_p < 0.01 ||
+          point.claim_distance - point.nearest_distance <= 1e-12)) return "";
+  const zh = state.lang === "zh", name = escapeHtml(point.reference);
+  const title = point.claim_nearest
+    ? (zh ? "声明型号仍最接近" : "Claim remains closest")
+    : (zh ? "复测参考 · " : "Retest against ") + name;
+  if (compact) return `<small class="sibling-brief">${title}</small>`;
+  const gap = point.min_two_omission_gap.toPrecision(3);
+  const text = zh
+    ? `在 18 道短答题中去掉任意两题，最接近的同厂商参考都没有改变。它与第二名的平均 JS 散度差最小为 ${gap}。复用同批回答，不能确认实际型号。`
+    : `The same reference stays closest after removing any two of 18 prompts. Its minimum mean JS divergence advantage is ${gap}. This reuses one sample and cannot establish identity.`;
+  return `<section class="sibling-panel retest-contrast"><strong>${title}</strong><p class="card-hint">${text}</p></section>`;
+}
+
 function exampleControls(r,compact=false) {
+  if(r.simulation && r.reference_info?.retest_omissions) return retestContrast({...r,mode:"registry"},compact);
   if(r.simulation && r.reference_info?.repeat_check) return repeatPanel({...r,mode:"registry"},compact);
   if(r.simulation && r.reference_info?.settings_review) return settingsReviewPanel({...r,mode:"registry"},compact);
   if(!r.simulation || !r.reference_info?.answer_review) return "";
@@ -556,7 +738,7 @@ function renderReport(report, containerId, jobId, scroll = true) {
         </div>
       </div>
     </div>
-    ${exampleControls(report)}
+    ${exampleControls(report)}${rejectionPanel(report)}
     ${redFlagsHtml}
     ${layersHtml}
     ${subgridHtml}
@@ -927,9 +1109,14 @@ function setupEnrollmentPlan() {
     shared_model: ["共享模型 ID", "Shared model ID"],
     baseline: ["对照基准", "Reference"],
     repeat_check: ["双轮复核（实验性，可能增加费用）", "Repeat check (experimental, may cost extra)"],
+    one_missing: ["允许一次已知多词名称后继续复核", "Continue after one recognized multi-word name"],
+    one_missing_detail: [
+      "仅限名单内的英文动物、水果或颜色名，如 red panda。仍可能追加最多 193 次收费请求。两轮都排除该题，只给复测建议。",
+      "Only listed English animal, fruit or color names, such as red panda. Up to 193 extra billable requests may still run. Exclude the prompt from both rounds for retest guidance only.",
+    ],
     repeat_detail: [
-      "仅用于 GPT、Gemini 普通标准档。推理设置不一致且短答和分词均明显偏离时，按当前设置最多追加 193 次请求。每个目标首轮 203 次探针，预检及首轮重试另计。不能确认替代来源。",
-      "Standard GPT or Gemini checks only. If reasoning settings differ and both answers and counts shift, repeat up to 193 requests with the current settings. Each initial scan uses 203 probes, plus preflight and initial retries. No substitute is identified.",
+      "仅用于 GPT、Gemini 普通标准档。推理设置不一致且短答和分词均明显偏离时，按当前设置最多追加 193 次请求。每个目标首轮 203 次探针，预检及首轮重试另计。两轮都需完整且不重复的回执 ID。不能确认替代来源。",
+      "Standard GPT or Gemini checks only. If reasoning settings differ and both answers and counts shift, repeat up to 193 requests with the current settings. Each initial scan uses 203 probes, plus preflight and initial retries. Both rounds require distinct response IDs for every probe. No substitute is identified.",
     ],
     direct_check: ["直接替换核验（V3 标准档）", "Direct substitution check (V3 standard)"],
     direct_detail: [
@@ -1032,12 +1219,117 @@ function setupEnrollmentPlan() {
     }
   }
 
+
+  const targetFields = (() => {
+  const groups = [
+    ["OpenAI", "openai", "responses", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]],
+    ["Anthropic", "anthropic", "anthropic", ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]],
+    ["Google", "gemini", "gemini", ["gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"]],
+  ];
+  const ids = groups.flatMap((group) => group[3]);
+  const rank = (name) => ids.includes(name) ? ids.indexOf(name) : ids.length;
+  const groupFor = (id) => groups.find((group) => group[3].includes(id));
+  function address(text) {
+    const raw = text.trim();
+    if (!raw || /[\s\\?#@<>"]/.test(raw) || /^https?:\/{3}/i.test(raw)) return null;
+    const complete = /^https?:\/\//i.test(raw);
+    if (!complete && raw.includes("://")) return null;
+    try {
+      const url = new URL(complete ? raw : "https://" + raw);
+      if (!url.hostname || url.port === "0" || url.username || url.password) return null;
+      if (!complete && !/[.:]/.test(url.hostname) && url.hostname !== "localhost") return null;
+      return url;
+    } catch {
+      return null;
+    }
+  }
+
+  function aliasReference(name, reference, protocol) {
+    if (!name || !reference || !document.querySelector('input[name="vMode"][value="registry"]').checked) return null;
+    const provider = ["responses", "openai_compat", "chat_completions"].includes(protocol)
+      ? "openai" : protocol;
+    return state.profiles.find(p => p.distributed && p.library_version === 3 &&
+      p.provider === provider && p.model_id !== name &&
+      p.model_id.toLowerCase() === reference.trim().toLowerCase());
+  }
+
+  // A shortcut may change a protocol selector, never a pasted resource or host.
+  function directRoute(reference, raw) {
+    const id = reference.toLowerCase(), group = groupFor(id);
+    const signed = state.profiles.filter(p => p.distributed && p.library_version === 3);
+    if (!group || signed.length !== ids.length || !ids.every(name =>
+      signed.some(p => p.model_id === name && p.provider === groupFor(name)[1] &&
+        p.depth === "standard" && p.health?.usable !== false))) return null;
+    const protocol = group[2], url = address(raw);
+    if (raw && !url) return null;
+    const path = (url?.pathname || "").replace(/\/+$/, "").toLowerCase();
+    const explicit = path.endsWith("/chat/completions") || path.endsWith("/completions") ? "chat_completions"
+      : path.endsWith("/responses") ? "responses" : path.endsWith("/messages") ? "anthropic"
+      : path.endsWith(":generatecontent") ? "gemini" : null;
+    return { id, protocol, conflict: !!explicit && explicit !== protocol };
+  }
+
+
+  return {directRoute,aliasReference};
+  })();
+  function directPlan() {
+    if (live() || value("vDepth") !== "standard" || $("vRepeatCheck").checked ||
+        $("vMatchSettings").checked) return null;
+    const kind = layout(), rows = kind === "single" ? [null] : rowsOf(kind);
+    const changes = [], conflicts = [], protocols = new Set();
+    let effort = false, claude = false;
+    for (const [i, row] of rows.entries()) {
+      const model = kind === "models" ? field(row, "model").value.trim()
+        : value(kind === "single" ? "vModel" : "sharedModelId");
+      const ref = (kind === "models" ? field(row, "ref").value.trim() : value("vOffModel")) || model;
+      const raw = kind === "endpoints" ? field(row, "url").value.trim() : value("vBaseUrl");
+      const select = row ? field(row, "protocol") : $("vProvider");
+      const route = targetFields.directRoute(ref, raw);
+      if (!model || !route || ![...select.options].some(o => o.value === route.protocol)) return null;
+      if (route.conflict) conflicts.push(i + 1);
+      if (select.value !== route.protocol && !(route.protocol === "responses" && select.value === "openai_compat"))
+        changes.push([select, route.protocol]);
+      protocols.add({responses: "Responses", anthropic: "Messages", gemini: "generateContent"}[route.protocol]);
+      if (["gpt-6-luna", "gpt-6.1-terra"].includes(route.id)) effort = true;
+      if (route.protocol === "anthropic") claude = true;
+    }
+    if (!rows.length || ($("vDirectCheck").checked && !changes.length && !conflicts.length)) return null;
+    return {changes, conflicts, protocols: [...protocols].join(" / "), effort, claude};
+  }
+
+  function directHint() {
+    const panel = $("directSetup"), apply = $("applyDirectSetup"), plan = directPlan();
+    panel.hidden = !plan;
+    apply.hidden = !plan || !!plan.conflicts.length;
+    const text = $("directSetupText");
+    text.textContent = "";
+    if (!plan) return;
+    if (plan.conflicts.length) {
+      const list = plan.conflicts.join(", ");
+      text.textContent = t(
+        `第 ${list} 项的地址指定了其他协议。直接替换核验需要对应的原生接口，请核对地址或填写服务根地址。`,
+        `The URL in row(s) ${list} specifies another protocol. Check the native route or use the service base URL for a direct check.`);
+      return;
+    }
+    const reasons = [];
+    if (plan.effort) reasons.push(t("Luna 和 Terra 按基准使用 low 推理。", "Use low reasoning for Luna and Terra."));
+    if (plan.claude) reasons.push(t("Claude 长题上限提高到 1,024 Token 可减少截断。", "Allow 1,024 tokens on Claude long tasks to reduce truncation."));
+    if (plan.changes.length) reasons.push(t(
+      `将调整 ${plan.changes.length} 项协议。本批使用 ${plan.protocols}。`,
+      `Change ${plan.changes.length} protocol selection(s). This set uses ${plan.protocols}.`));
+    if (!reasons.length) reasons.push(t("可按官方基准设置检查整批替换。", "Use reference settings to check whole-model substitution."));
+    reasons.push(t("正式版可能增加用量。本页只做模拟。", "Usage may increase in the installed app. Simulations only here."));
+    text.textContent = reasons.join(state.lang === "zh" ? "" : " ");
+    apply.textContent = t("应用直接替换核验设置", "Apply direct check settings");
+  }
+
+  // Read only the active layout. Editing a model must not recreate credential fields.
   function referenceHints() {
     const kind = layout();
     const signed = $("vMatchSettings").checked || $("vDirectCheck").checked;
     const matches = new Set();
     const opus = (id) => id.toLowerCase().replaceAll(".", "-") === "claude-opus-5-6";
-    let largerBudget = false;
+    let largerBudget = false, hasAlias = false;
     for (const row of kind === "single" ? [null] : rowsOf(kind)) {
       const model = kind === "models" ? field(row, "model").value.trim()
         : value(kind === "single" ? "vModel" : "sharedModelId");
@@ -1045,6 +1337,7 @@ function setupEnrollmentPlan() {
       const protocol = row ? field(row, "protocol").value : value("vProvider");
       const provider = kind === "models" ? field(row, "preset").value : value("vOffPreset");
       if (ref) matches.add(ref.toLowerCase());
+      if (!signed && targetFields.aliasReference(model, ref, protocol)) hasAlias = true;
       const nativeReference = live() ? provider === "anthropic"
         : state.profiles.some((p) => p.model_id.toLowerCase() === ref.toLowerCase() &&
             (!signed || p.distributed) && p.family === "anthropic");
@@ -1061,7 +1354,7 @@ function setupEnrollmentPlan() {
         limited.push(profiles[0].model_id);
     }
     $("registryNote").textContent = t(
-      `指纹库中有 ${state.profiles.length} 份记录。正式版只需待测端密钥，无需官方密钥。缺少同名基准时可能只提供候选线索。`,
+      `模拟指纹库中有 ${state.profiles.length} 份记录。正式版只需待测端密钥。缺少同名基准时可能只提供候选线索。`,
       `${state.profiles.length} profiles. Only the target key is needed in the installed app. Without an exact reference, only candidate evidence may be available.`,
     );
     if (limited.length) {
@@ -1070,12 +1363,19 @@ function setupEnrollmentPlan() {
         ` References with incomplete tasks can only screen for drift (${limited.join(", ")}). Consider live A/B.`,
       );
     }
-    if (!live() && value("vDepth") === "standard" && !signed &&
+    directHint();
+    if ($("directSetup").hidden && !live() && value("vDepth") === "standard" && !signed &&
         [...matches].some((id) => ["gpt-6-luna", "gpt-6.1-terra"].includes(id) &&
           state.profiles.some((p) => p.distributed && p.model_id.toLowerCase() === id))) {
       $("registryNote").textContent += t(
         " Luna 和 Terra 的默认推理设置可能与基准不同。建议选择直接替换核验或按签名基准发送请求。",
         " Luna and Terra defaults can differ from the reference. Consider a direct check or signed settings.",
+      );
+    }
+    if (hasAlias) {
+      $("registryNote").textContent += t(
+        " 仍请求网关别名，初始参数按对照型号的常规默认值设置。推理和输出用量可能变化。",
+        " The gateway receives the alias. Initial settings use the reference model’s ordinary defaults. Reasoning and output costs may change.",
       );
     }
     return largerBudget && !$("vDirectCheck").checked;
@@ -1170,7 +1470,9 @@ function setupEnrollmentPlan() {
     if (!canMatch || library !== 3) $("vRepeatCheck").checked=false;
     $("matchDetail").hidden = $("vDirectCheck").checked || $("vRepeatCheck").checked;
     $("repeatDetail").hidden = $("vDirectCheck").checked || $("vMatchSettings").checked;
-    $("repeatOption").hidden = !$("vRepeatCheck").checked;
+    $("oneMissingGroup").hidden = !$("vRepeatCheck").checked;
+    if (!$("vRepeatCheck").checked) $("vReviewOneMissing").checked = false;
+    $("repeatOption").hidden = !$("vRepeatCheck").checked || $("vReviewOneMissing").checked;
     $("repeatGuide").hidden = !$("vRepeatCheck").checked;
     $("vDirectCheck").disabled = library !== 3;
     if (library !== 3) $("vDirectCheck").checked = false;
@@ -1228,7 +1530,7 @@ function setupEnrollmentPlan() {
   const models = catalog.flatMap(({vendor, protocol, models: entries}) =>
     entries.map(entry => ({...entry, vendor, protocol}))
   ).map((entry, index) => ({...entry, index}));
-  const version = "0.4.1";
+  const version = "0.5.0";
   let library = 3;
   const available = () => models.filter(m => m.since <= library);
   const size = () => available().length;
@@ -1301,6 +1603,7 @@ function setupEnrollmentPlan() {
   }
 
   function reason(r) {
+    if(r.reference_info?.repeat_check?.reason==="partial_retest")return tr("排除一题后仍需复测","Retest after one omitted prompt");
     if(r.reference_info?.settings_review?.reason==="unconfirmed") return tr(
       "模拟短答和分词计数均偏离。配置不同，且没有同一份独立对照印证。仍然证据不足，本页不发送请求。",
       "Simulated answers and counts differ. Unmatched settings and lack of corroboration leave the result inconclusive. No network requests.");
@@ -1314,6 +1617,8 @@ function setupEnrollmentPlan() {
     ][r.signal];
   }
   function describeSample(r) {
+    if(r.reference_info?.repeat_check?.reason==="partial_retest")return tr(
+       "模拟首轮有一条多词答复。两轮排除同一题，均保留 170 条短答。结果仍为证据不足。","One simulated multi-word reply. Both rounds omit the same prompt and retain 170 answers. The result remains inconclusive.");
     if (r.reference_info?.repeat_check) return r.reference_info.repeat_check.triggered ?
       tr("模拟两轮短答与计数均出现偏移。无法确认实际来源。真实请求为零。","Simulated repeated shift. Source unconfirmed. Zero real requests.") :
       tr("模拟第二轮差异不稳定。保留证据不足。真实请求为零。","Simulated second sample was unstable. Inconclusive. Zero real requests.");
@@ -1369,7 +1674,7 @@ const extraLabels = {
   key:["API Key","API key"],
   temporary_key:["官方 API Key","Official API key"],
   intro: ["模拟预览 · 密钥框仅展示位置，不接收密钥，不访问所选接口。", "Preview only. Key fields are disabled. No API calls."],
-  notice: ["VerityProbe 0.4.1 · 所有结果均为模拟，刷新后清空。", "VerityProbe 0.4.1 · Simulated results reset on reload."],
+  notice: ["VerityProbe 0.5.0 · 所有结果均为模拟，刷新后清空。", "VerityProbe 0.5.0 · Simulated results reset on reload."],
   release: ["获取正式版 ↗", "Get the app ↗"],
   examples: ["模拟场景设置", "Simulation scenarios"],
   hist_desc: ["历史仅保留在当前页面。导出内容含模拟结果及地址，刷新后清空。", "Session history resets on reload. Exports include simulated results and addresses."],
@@ -1395,7 +1700,7 @@ for (const [name, pair] of Object.entries(extraLabels)) {
   I18N.zh[name]=pair[0];
   I18N.en[name]=pair[1];
 }
-const lookup = id => models.find(m => m.id === id);
+const lookup = id => models.find(m => m.id === String(id).trim().toLowerCase());
 const providerOf = id => vendors[lookup(id)?.protocol ?? 0];
 const native = id => nativeModes[lookup(id)?.protocol ?? 0];
 const byProvider = id => available().filter(m => vendors[m.protocol] === id);
@@ -1551,7 +1856,8 @@ function targetRows() {
     const reference=(multi?field(row,"ref").value:value("vOffModel")) || model;
     const mode=live() && preset==="openai" ? value(multi?"batchMode":"vOffApiMode") : null;
     return {row, input, base, model, protocol, reference, preset, mode,
-      url:route(base,protocol,model),id:row?.dataset.serial || "single",index};
+      url:route(base,protocol==="openai_compat" && targetFields.aliasReference(model,reference,protocol) &&
+          !/\/chat\/completions\/*$/i.test(input.value)?"responses":protocol,model),id:row?.dataset.serial || "single",index};
   });
 }
 function validateAddress(input, used=new Set()) {
@@ -1573,7 +1879,7 @@ function validateTargets() {
     if(!safeID(item.model) || !safeID(item.reference))valid=false;
     if($("vRepeatCheck").checked && (!lookup(item.reference) || providerOf(item.reference)==="anthropic" ||
         item.protocol==="anthropic" || (item.protocol==="gemini" && providerOf(item.reference)!=="gemini"))) valid=false;
-    if($("vDirectCheck").checked && (!lookup(item.reference) ||
+    if($("vDirectCheck").checked && (targetFields.directRoute(item.reference,item.input.value)?.conflict || !lookup(item.reference) ||
        ![native(item.reference),...(providerOf(item.reference)==="openai"?["openai_compat"]:[])].includes(item.protocol)))valid=false;
     if (!inputs.has(item.input)) {
       if (!validateAddress(item.input,used)) valid=false;
@@ -1705,12 +2011,28 @@ function sample(item, signal, identify=false) {
         summary_zh:"预设模拟分数，仅展示报告格式。",summary_en:"Simulated score for the report walkthrough."};
     }),
   };
+  if(direct && signal===1){
+    report.reference_info.retest_omissions={checks:153,lead_changes:2,claim_comparison_changes:1,
+      claim_nearest:false,same_samples:true};
+  }
   if(!identify && !live() && !direct && depth==="standard" && library===3 &&
      !report.reference_info.matched_settings && signal===3 && lookup(item.reference) &&
      ["openai","gemini"].includes(providerOf(item.reference))) {
     report.similarity_status="sampling_mismatch";
     report.reference_info.sampling_mismatch=true;
     if($("vRepeatCheck").checked){
+      if ($("vReviewOneMissing").checked) {
+        report.verdict="INCONCLUSIVE";
+        report.confidence=0;
+        report.composite_similarity=null;
+        report.reference_info.repeat_check={reason:"partial_retest",review_one_missing:true,
+          missing_round:1,omitted_probe:"animal_en",extra_calls:193,limit:193,
+          paired_answers:170,retained_prompts:17,original_verdict:"INCONCLUSIVE",triggered:false};
+        report.probe_stats.short_rejections={animal_en:{multiple_words:1}};
+        report.probe_stats.repeat_usage={total_calls:193};
+        report.probe_stats.total_calls+=193;
+        return report;
+      }
       const trigger=$("repeatAgrees").checked;
       report.verdict=trigger?"FAKE_SPOOFED":"INCONCLUSIVE";
       report.reference_info.repeat_check={reason:trigger?"replicated":"margin",extra_calls:193,limit:193,original_verdict:"INCONCLUSIVE",triggered:trigger};
@@ -1818,11 +2140,97 @@ function simulate(reports,identify=false) {
     } else compare();
   },140);
 }
+let libraryAudit=null, auditPending=false, auditFailed=false, auditedSet="";
+function renderLibraryAudit() {
+  const button = document.getElementById("auditLibraryBtn");
+  const box = document.getElementById("libraryAudit");
+  if (!button || !box) return;
+  const zh = state.lang === "zh";
+  button.disabled = auditPending;
+  button.textContent = auditPending ? (zh ? "自检中…" : "Checking…")
+    : (zh ? "指纹库自检" : "Check library");
+  const report = libraryAudit;
+  if (!report) {
+    box.textContent = auditFailed
+      ? (zh ? "自检未完成，请稍后重试。" : "Check incomplete. Try again later.")
+      : (zh ? "本页使用虚构统计展示隐藏型号或家族后的自检结果，不会读取任何指纹。"
+            : "This walkthrough uses simulated statistics only. It reads no fingerprints.");
+    return;
+  }
+  const notes = [];
+  if (report.excluded_conflicts) notes.push(zh
+    ? `已排除 ${report.excluded_conflicts} 个跨家族同名 ID，请核对标签。`
+    : `Excluded ${report.excluded_conflicts} IDs shared across families. Check their labels.`);
+  if (report.unknown_settings) notes.push(zh
+    ? `${report.unknown_settings} 个型号缺少完整采样设置，结果需复核。`
+    : `${report.unknown_settings} models lack complete sampling settings. Review these results.`);
+  if (!report.models) {
+    notes.push(zh ? "暂无可用的真实指纹，请先录入不同家族的参考。" : "No usable references. Enroll models from different families first.");
+    box.textContent = notes.join(" ");
+    return;
+  }
+  const fields = ["without_id", "without_family"];
+  const hidden = zh ? ["隐藏型号", "隐藏家族"] : ["Hide ID", "Hide family"];
+  const heading = labels => labels.map(x => `<th scope="col">${escapeHtml(x)}</th>`).join("");
+  const summary = fields.map((field, i) => {
+    const s = report[field];
+    const cells = [hidden[i], s.tested, s.insufficient, s.tested ? s.wrong_families : "—",
+      s.id_compared, s.id_compared ? s.wrong_ids : "—"];
+    return `<tr>${cells.map(c => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`;
+  }).join("");
+  const risk = r => r.status === "wrong_id" || r.status === "wrong_family";
+  const flagged = row => fields.some(f => risk(row[f]));
+  const rows = [...report.rows].sort((a,b) => Number(flagged(b)) - Number(flagged(a)));
+  const result = r => {
+    if (risk(r)) {
+      const label = escapeHtml(r.called_id || r.called_family);
+      return `<strong class="chip chip-warn">${zh ? "误认" : "Mistaken for"} ${label}</strong>`;
+    }
+    if (r.status === "family_only") return zh ? "仅原家族" : "Original family only";
+    if (r.status === "abstained") return zh ? "未归因" : "No attribution";
+    return zh ? "证据不足" : "Insufficient data";
+  };
+  const stats = zh
+    ? ["模拟场景", "可测", "证据不足", "误认家族", "可比型号", "误认型号"]
+    : ["Scenario", "Tested", "Insufficient", "Wrong family", "ID comparisons", "Wrong ID"];
+  const title = zh ? `${report.models} 个型号 · ${report.families} 个家族 · 模拟结果`
+    : `${report.models} models · ${report.families} families · Simulated`;
+  notes.push(zh
+    ? "隐藏后需保留两个可比家族。区分型号还需同族对照和至少 100 对短答。— 表示无法评估。自检仅复现库内混淆，不能推算线上准确率。"
+    : "Two comparable families must remain. ID comparisons also need a sibling and at least 100 paired replies. A dash means untested. These checks cannot estimate live accuracy.");
+  box.innerHTML = `
+    <p>${escapeHtml(title)}</p>
+    <div class="table-wrap"><table><thead><tr>${heading(stats)}</tr></thead><tbody>${summary}</tbody></table></div>
+    <p class="card-hint">${escapeHtml(notes.join(" "))}</p>
+    <details ${rows.some(flagged) ? "open" : ""}>
+      <summary>${zh ? "逐项结果" : "Individual results"}</summary>
+      <div class="table-wrap"><table><thead><tr>${heading([zh ? "原型号" : "Original ID", ...hidden])}</tr></thead>
+      <tbody>${rows.map(row => `<tr><td>${escapeHtml(row.model_id)}</td>${fields.map(f => `<td>${result(row[f])}</td>`).join("")}</tr>`).join("")}</tbody>
+      </table></div>
+    </details>`;
+}
+
+
+function simulateAudit(){
+  const entries=available(), n=entries.length;
+  const item=status=>({status,called_id:null,called_family:"unknown"});
+  libraryAudit={
+    models:n,families:3,unknown_settings:0,excluded_conflicts:0,
+    without_id:{tested:n,insufficient:0,wrong_families:0,id_compared:0,wrong_ids:0},
+    without_family:{tested:0,insufficient:n,wrong_families:0,id_compared:0,wrong_ids:0},
+    rows:entries.map((m,i)=>({model_id:m.id,without_id:item(i%2?"family_only":"abstained"),without_family:item("insufficient")}))
+  };
+  renderLibraryAudit();
+}
 function updateLibrary() {
+  const signature=JSON.stringify([library,[...personal.keys()]]);
+  if(signature!==auditedSet)libraryAudit=null;
+  auditedSet=signature;
+  renderLibraryAudit();
   const all=available();
   state.profiles=all.map(m=>({
     model_id:m.id, profile_id:m.id, provider:providerOf(m.id), family:["openai","anthropic","google"][m.protocol],
-    depth:"standard",distributed:true,pair_reference:m.since===1,
+    depth:"standard",distributed:true,library_version:library,pair_reference:m.since===1,
     health:{tasks:{limited:library===1 && m.id.includes("opus")}},
   }));
   for (const m of personal.values()) state.profiles.push({...m,distributed:false,source:"user"});
@@ -2020,6 +2428,20 @@ function language() {
   for (const [id,r] of activeReports)renderReport(r,id,null,false);
 }
 function init() {
+  $("auditLibraryBtn").onclick=simulateAudit;
+  // Avoid moving the shortcut between pointer down and up on an edited model.
+  $("applyDirectSetup").addEventListener("mousedown",event=>{
+    if(event.button===0)event.preventDefault();
+  });
+    $("applyDirectSetup").onclick = () => {
+      const plan = directPlan();
+      if (busy || !plan || plan.conflicts.length) return;
+      for (const [select, protocol] of plan.changes) select.value = protocol;
+      $("vDirectCheck").checked = true;
+      $("vDirectCheck").dispatchEvent(new Event("change", { bubbles: true }));
+      $("vDirectCheck").focus({ preventScroll: true });
+    };
+
   for(const id of ["vModel","sharedModelId","vOffModel","eModel","iModel"])modelControl(id,id==="vOffModel");
   for(const id of ["vBaseUrl","iBaseUrl"])address($(id),bases[0]);
   $("vProvider").value="responses";
@@ -2042,12 +2464,13 @@ function init() {
     if(input.matches(".model-entry")) {clearResults();syncForm();return;}
     if(!input.matches(".base-input"))return;
     if(input.id==="iBaseUrl")validateAddress(input);
-    else {clearResults();validateTargets();}
+    else {clearResults();estimate();validateTargets();}
   });
   document.addEventListener("change",e=>{
     const el=e.target;
     if (el.matches(".base-presets"))selectPreset(el);
-    if (el.matches(".base-input"))el.value=normalizeBase(el.value)||el.value;
+    if (el.matches(".base-input") && !/\/(?:chat\/completions|responses|messages|completions|models\/[^/]+:generateContent)\/*$/i.test(el.value.trim()))
+      el.value=normalizeBase(el.value)||el.value;
     if (el.closest("#identifyForm")) {
       if (el.id==="iModel")$("iProvider").value=native(el.value);
       validateAddress($("iBaseUrl"));syncIdentify();return;
@@ -2102,6 +2525,7 @@ function init() {
       verdict:r.verdict,reason:reason(r),guidance:describeSample(r),
       repeat_check:r.reference_info.repeat_check,settings_review:r.reference_info.settings_review,
       answer_review:r.reference_info.answer_review,direct_check:r.reference_info.direct_check,
+      short_rejections:shortRejections(r).result,retest_omissions:r.reference_info.retest_omissions,
       sample_library:r.reference_info.library_version?"V"+r.reference_info.library_version:null,
       example_similarity_percent:signals[r.signal].sim,estimated_probes:r.probe_stats.total_calls,
     }))});
