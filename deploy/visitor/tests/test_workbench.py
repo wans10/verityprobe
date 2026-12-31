@@ -129,7 +129,7 @@ async def test_private_consent(consent, monkeypatch, tmp_path):
             "answers": 179,
             "errors": 1,
             "library": 3,
-            "version": "0.6.0",
+            "version": portal.__version__,
         }
 
     monkeypatch.setattr(portal, "scan", scan)

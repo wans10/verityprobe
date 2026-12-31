@@ -15,6 +15,21 @@ RUN --mount=type=cache,id=verityprobe-uv-v1,target=/root/.cache/uv uv sync --loc
     verityprobe audit-public fingerprints/official --json && \
     VERITYPROBE_OFFLINE=1 verityprobe library status | python -c 'import json,sys; s=json.load(sys.stdin); sys.exit((s["version"],s["count"],s["error"])!=(3,12,""))'
 
+# Build with --target visitor. Keep the single-operator runtime as the default.
+FROM base AS visitor
+COPY --from=build /opt/venv /opt/venv
+WORKDIR /app
+COPY deploy/visitor/portal.py deploy/visitor/credential.py deploy/visitor/relay.py deploy/visitor/samples.py deploy/visitor/summary.py ./
+COPY deploy/visitor/assets/ ./assets/
+ENV HOME=/tmp VERITYPROBE_SERVER=1 VERITYPROBE_OFFLINE=1 VP_SAMPLE_DIR=/records OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+RUN chmod -R a=rX /app && install -d -o 10001 -g 10001 -m 0700 /records
+USER 10001:10001
+RUN VP_SITE_DOMAIN=check.example.org VP_SITE_IPS=192.0.2.1 python -c 'from portal import create_app; import summary; create_app()'
+EXPOSE 8765
+HEALTHCHECK --interval=10s --timeout=4s --start-period=8s --retries=3 \
+  CMD ["python", "-c", "import http.client as h,json; from verityprobe import __version__; c=h.HTTPConnection('127.0.0.1',8765,timeout=3); c.request('GET','/health'); r=c.getresponse(); raise SystemExit(r.status!=200 or json.load(r)!={'status':'ok','version':__version__})"]
+CMD ["uvicorn","portal:create_app","--factory","--workers","1","--host","0.0.0.0","--port","8765","--no-access-log","--no-proxy-headers","--no-server-header","--ws","none"]
+
 FROM base AS runtime
 RUN groupadd --gid 10001 verityprobe && \
     useradd --uid 10001 --gid 10001 --home-dir "$HOME" --no-create-home --shell /usr/sbin/nologin verityprobe && \

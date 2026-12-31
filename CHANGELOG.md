@@ -1,3 +1,13 @@
+# VerityProbe 0.6.1
+
+- 修复 v0.6.0 访客镜像缺少四个运行模块、Compose 缺少必要配置的问题。新版可独立运行，默认只绑定回环地址。首次安装和升级请阅读[访客站部署说明](deploy/visitor/README.md)。
+- 新增无源码挂载的断网容器测试，覆盖全新安装、重建、私有卷读写和过期清理。原有单管理员部署保持独立。
+- 更正中英文首页的在线入口和计费提示。核验算法和 12 份 V3 签名参考保持不变。
+
+## English
+
+The standalone visitor image now includes all four missing modules. Its Compose file supplies a private data volume and requires the site hostname and public IPs. CI checks a fresh install and recreation offline without host source mounts. The hosted workbench makes real, potentially billable requests after confirmation. Detection rules and V3 references are unchanged.
+
 # VerityProbe 0.6.0
 
 ## 本版变化

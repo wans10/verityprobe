@@ -15,7 +15,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --extra dev
       - name: Lint
-        run: uv run ruff check src tests benchmarks scripts
+        run: uv run ruff check src tests benchmarks scripts deploy/visitor
       - name: Audit public fingerprint submissions
         run: uv run verityprobe audit-public fingerprints/official --json
       - name: Check the staged experiment offline
@@ -122,3 +122,5 @@ jobs:
           persist-credentials: false
       - name: Verify authenticated private Compose deployment and persistence
         run: python3 scripts/smoke_compose.py
+      - name: Verify the standalone visitor image and its private volume offline
+        run: python3 scripts/smoke_visitor.py
