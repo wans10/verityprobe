@@ -2,9 +2,11 @@
 
 用可信直连接口核验中转站的模型声明，再与本地指纹库比较，寻找候选家族和模型 ID。
 
-**[在线预览](https://wans10.github.io/verityprobe/)** · 使用模拟数据体验批量核验，无需 API 密钥。
+**[在线核验工作台](https://verityprobe.llmhub.com.cn/)** · 使用真实中转站密钥，确认后会产生可能计费的请求。每项最多 204 次。贡献摘要默认关闭。仅体验流程可运行本地 `verityprobe demo`。
 
-[快速开始](#快速开始) · [0.6.0 版本说明](CHANGELOG.md) · [English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
+[公开访客站部署](deploy/visitor/README.md) · [单管理员部署](DEPLOYMENT_ZH.md)
+
+[快速开始](#快速开始) · [0.6.1 版本说明](CHANGELOG.md) · [English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
 
 感谢 [LLM Hub](https://www.llmhub.com.cn/) 为 VerityProbe 提供模型支持。
 

@@ -1,6 +1,18 @@
 # Only send the package sources, public reference tree, and build metadata.
 **
 !Dockerfile
+!deploy/
+!deploy/visitor/
+!deploy/visitor/portal.py
+!deploy/visitor/credential.py
+!deploy/visitor/relay.py
+!deploy/visitor/samples.py
+!deploy/visitor/summary.py
+!deploy/visitor/assets/
+!deploy/visitor/assets/index.html
+!deploy/visitor/assets/site.js
+!deploy/visitor/assets/site.css
+!deploy/visitor/assets/favicon.svg
 !pyproject.toml
 !uv.lock
 !README.md

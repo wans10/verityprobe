@@ -1,5 +1,7 @@
 # VerityProbe 单用户部署
 
+如需开放第三方自助核验，请使用[独立访客镜像及部署说明](deploy/visitor/README.md)。本页的默认容器只供管理员使用。
+
 已有 Python 环境并只在自己的电脑使用时，运行 `uv run verityprobe web`。macOS 也可双击 `start_mac.command`。本地模式默认只监听回环地址，保留原有数据目录和密钥管理。网页不会自动连接 GitHub 上的私有指纹库。
 
 需要在自己的 Linux 服务器、NAS 或电脑上用 Docker 运行时，使用下面的单用户方案。它通过浏览器内置登录框保护页面。每个实例只有一个管理员，能读写该实例所有指纹、历史及配置好的服务商额度。请勿把账号共享给其他人。
@@ -66,7 +68,7 @@ secrets:
 
 镜像内置维护者签名的官方直连统计。启用指纹库模式只需要待测凭据。容器的更新缓存和选择保存在命名卷中的 `library.sqlite3`，与个人指纹隔离。首次启动会从 `raw.githubusercontent.com` 的 `wans10/verityprobe` 仓库 `fingerprints` 分支获取 `library-expanded-v1.json`。服务每小时检查是否到期，间隔至少 24 小时。更新只下载签名数据，限制 2 MiB，禁止重定向。即使服务器不能访问 GitHub，已有基准仍可使用。
 
-0.6.0 镜像离线内置 V3 的 12 份基准，可依次回退到 V2 和 V1，各有 6 份。曾主动回退的实例会保留固定版本。旧客户端可继续使用 `library-v1.json`。文件名中的 v1 表示文件格式，版本以 `payload.version` 和界面显示为准。第 2 版已补齐 Opus 5.6 的 6 道行为题，并统一 Luna 与 Astra 的推理设置。第 1 版的 Opus 5.6 仅用于筛查差异。新签名包必须逐题记录状态，至少完整回答 3 道行为题和 2 道难题。任一型号未通过时，客户端会拒绝整包并继续使用原有版本。V3 新增六款的行为题、难题以及原生 Claude Messages 的 Opus 5.6 行为题每题输出上限为 1,024 Token，调用费用可能增加。
+0.6.1 镜像离线内置 V3 的 12 份基准，可依次回退到 V2 和 V1，各有 6 份。曾主动回退的实例会保留固定版本。旧客户端可继续使用 `library-v1.json`。文件名中的 v1 表示文件格式，版本以 `payload.version` 和界面显示为准。第 2 版已补齐 Opus 5.6 的 6 道行为题，并统一 Luna 与 Astra 的推理设置。第 1 版的 Opus 5.6 仅用于筛查差异。新签名包必须逐题记录状态，至少完整回答 3 道行为题和 2 道难题。任一型号未通过时，客户端会拒绝整包并继续使用原有版本。V3 新增六款的行为题、难题以及原生 Claude Messages 的 Opus 5.6 行为题每题输出上限为 1,024 Token，调用费用可能增加。
 
 希望禁止更新请求时，在 Compose 的 `.env` 中设置 `VERITYPROBE_OFFLINE=1`，然后执行 `docker compose up -d --wait`。这不会阻止用户主动发起模型调用。日常可在「指纹库」暂停或恢复自动检查。界面手动更新与 `docker compose exec verityprobe verityprobe library update` 等效。系统保留内置版本及最近两份下载。回退后自动检查暂停，手动更新成功或启用自动检查将取消回退。离线回退后可点击「恢复本机最新版」或运行 `docker compose exec verityprobe verityprobe library unpin`。这会解除回退并保持自动更新暂停。更新不会更改应用代码。
 
