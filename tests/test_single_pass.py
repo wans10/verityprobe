@@ -133,6 +133,8 @@ async def test_receipt_and_sampling_vetoes(monkeypatch):
         "no_control",
         "limited",
         "alias",
+        "coded_personal_clone",
+        "altered_official",
     ):
         report, sample, refs, order, obs = deepcopy(seen[0])
         key = next(iter(order))
@@ -167,6 +169,12 @@ async def test_receipt_and_sampling_vetoes(monkeypatch):
             sample.stylometry.sample_outputs.clear()
         elif fault == "alias":
             report.reference_info["model_id"] = "unknown"
+        elif fault == "coded_personal_clone":
+            clone = refs[0].model_copy(deep=True)
+            clone.source = "user"
+            refs.append(clone)
+        elif fault == "altered_official":
+            refs[0].model_id = "altered"
         single_pass.attach(report, sample, refs, order, obs)
         assert report.verdict == "INCONCLUSIVE" and "single_pass" not in report.reference_info, (
             fault

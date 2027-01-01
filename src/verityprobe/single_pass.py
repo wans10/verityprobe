@@ -6,7 +6,8 @@ from collections import Counter
 
 from verityprobe import answer_review, repeat_check
 from verityprobe.bursts import Rounds
-from verityprobe.coded import answer_code, signed_version
+from verityprobe.coded import answer_code, coded, signed_version
+from verityprobe.cross_provider import _original_panel
 from verityprobe.models import FingerprintProfile, VerificationReport
 from verityprobe.prompt_shift import CHOICES, OTHER
 from verityprobe.repeat_run import Observation
@@ -59,6 +60,25 @@ def _outside(left, right, refs):
     return True
 
 
+def _signed_refs(snapshot: list[FingerprintProfile]) -> list[FingerprintProfile]:
+    """Accept only the complete, official V3 panel.
+
+    Personal profiles are useful for ordinary comparisons, but they must not
+    become a local control for this stronger screen. A cloned or extra coded
+    row also invalidates the complete-panel check.
+    """
+    signed = [
+        p for p in snapshot if coded(p) and p.source == "official" and p.provider != "mock"
+    ]
+    if len(signed) != 12 or any(signed_version(p) != 3 for p in signed):
+        return []
+    for field in ("model_id", "profile_id"):
+        labels = Counter(getattr(p, field).strip().casefold() for p in snapshot)
+        if any(labels[getattr(p, field).strip().casefold()] != 1 for p in signed):
+            return []
+    return signed if _original_panel(signed) else []
+
+
 def attach(
     report: VerificationReport,
     sample: FingerprintProfile,
@@ -87,12 +107,6 @@ def attach(
         or info.get("task_routing", {}).get("status") == "review"
         or info.get("count_conflict")
         or info.get("metering_review")
-        or len(refs) != 12
-        or len({p.model_id for p in refs}) != 12
-        or any(signed_version(p) != 3 for p in refs)
-        or not any(
-            p.model_id == info.get("model_id") and p.family in ("openai", "google") for p in refs
-        )
         or observation.deltas is not None
         or observation.changed
         or observation.repeated
@@ -108,6 +122,11 @@ def attach(
             len(v) != 10 or not all(v) or Counter(v) != sample.single_token[k].counts
             for k, v in order.items()
         )
+    ):
+        return
+    refs = _signed_refs(refs)
+    if not any(
+        p.model_id == info.get("model_id") and p.family in ("openai", "google") for p in refs
     ):
         return
     tasks = task_coverage(sample)
