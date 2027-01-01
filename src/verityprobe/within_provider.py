@@ -25,18 +25,27 @@ from verityprobe.task_coverage import task_coverage
 
 
 @lru_cache(maxsize=1024)
-def _histogram(pooled: tuple[int, ...]) -> tuple[int, ...]:
-    """Multiplicity of each integer 10 × TV distance over all C(20, 10) allocations."""
-    if sum(pooled) != 2 * N or any(type(c) is not int or c <= 0 for c in pooled):
+def _histogram(pooled: tuple[int, ...], left: int = N, right: int = N) -> tuple[int, ...]:
+    """Multiplicity of 10 × TV over all allocations of these pooled counts."""
+    if (
+        type(left) is not int or type(right) is not int
+        or (left, right) not in ((10, 10), (5, 10), (5, 5))
+        or any(type(c) is not int or c <= 0 for c in pooled)
+        or sum(pooled) != left + right
+    ):
         raise ValueError("invalid pooled frequencies")
     ways = {(0, 0): 1}
     for total in pooled:
         nxt = Counter()
         for (used, score), mass in ways.items():
-            for draw in range(min(N - used, total) + 1):
-                nxt[used + draw, score + max(0, 2 * draw - total)] += mass * math.comb(total, draw)
+            for draw in range(min(left - used, total) + 1):
+                delta = (N // left) * draw - (N // right) * (total - draw)
+                nxt[used + draw, score + max(0, delta)] += mass * math.comb(total, draw)
         ways = nxt
-    return tuple(ways.get((N, s), 0) for s in range(N + 1))
+    hist = tuple(ways.get((left, s), 0) for s in range(N + 1))
+    if sum(hist) != (TOTAL if left == right == N else math.comb(left + right, left)):
+        raise ArithmeticError("missing allocations")
+    return hist
 
 
 def _tv_count(a: dict[str, int], b: dict[str, int]) -> int:
@@ -57,7 +66,7 @@ def _tail(records: dict[str, tuple[int, tuple[int, ...]]], keys: frozenset[str])
                 for pos, mass in enumerate(ways):
                     nxt[pos + shift] += mass * count
         ways = nxt
-    return sum(ways[observed:]) / TOTAL ** len(keys)
+    return sum(ways[observed:]) / sum(ways)
 
 
 def _records(

@@ -20,6 +20,9 @@ opener = urllib.request.build_opener(
 uid = None
 seen = []
 expected = 0
+answer = "7"
+challenge = ""
+sequence = 0
 
 
 def request(path, data=None, method=None, headers=None):
@@ -51,7 +54,7 @@ def api(path, data=None, method=None):
 
 
 def kind(model):
-    return 1 if model.startswith("gpt-") else 14 if model.startswith("claude-") else 24
+    return 1 if model.startswith(("gpt-", "sim-")) else 14 if model.startswith("claude-") else 24
 
 
 class Mock(BaseHTTPRequestHandler):
@@ -62,7 +65,6 @@ class Mock(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         path = self.path.split("?")[0]
         m = data.get("model", "")
-        answer = "7"
         if path.endswith("/responses"):
             protocol = "responses"
             body = {
@@ -136,6 +138,11 @@ class Mock(BaseHTTPRequestHandler):
                 body["usage"]["total_tokens"] = expected + 1
         else:
             body["usage"].update(prompt_tokens=expected, total_tokens=expected + 1)
+        if sequence:
+            if protocol == "generateContent":
+                body["responseId"] = f"local-{sequence}"
+            else:
+                body["id"] += f"-{sequence}"
         cfg = data.get("generationConfig", data)
         limit = cfg.get(
             "maxOutputTokens",
@@ -150,7 +157,7 @@ class Mock(BaseHTTPRequestHandler):
             (
                 m,
                 protocol,
-                challenge in json.dumps(data, ensure_ascii=False),
+                has_prompt(data, challenge),
                 limit == 256,
                 str(effort).lower() == "low",
                 "thinkingBudget" in cfg.get("thinkingConfig", {}),
@@ -226,7 +233,60 @@ def test(m, token, i):
     )
 
 
-def run():
+def has_prompt(payload, text):
+    if isinstance(payload, str):
+        return text in payload if not sequence else payload == text
+    if isinstance(payload, dict):
+        return any(has_prompt(v, text) for v in payload.values())
+    if isinstance(payload, list):
+        return any(has_prompt(v, text) for v in payload)
+    return False
+
+
+def relay(token):
+    """Bridge one ordered scan over stdin. The only destination is the isolated gateway."""
+    global expected, challenge, answer, sequence
+    print("ready", flush=True)
+    for line in sys.stdin:
+        sequence += 1
+        if sequence > 204:
+            raise ValueError("Unexpected extra request")
+        path, data, challenge, answer, expected = json.loads(line)
+        if path not in (
+            "/v1/responses",
+            "/v1/messages",
+            "/v1/chat/completions",
+            f"/v1beta/models/{models[0]}:generateContent",
+        ):
+            raise ValueError("Unexpected fixture route")
+        seen.clear()
+        headers = {"Authorization": "Bearer " + token}
+        if path.endswith("/messages"):
+            headers = {"x-api-key": token, "anthropic-version": "2023-06-01"}
+        elif path.endswith(":generateContent"):
+            headers = {"x-goog-api-key": token}
+        status, reply = request(path, data, headers=headers)
+        ok = len(seen) == 1 and seen[0][0] == actual and seen[0][2]
+        if status != 200 or not ok:
+            print(
+                json.dumps(
+                    {
+                        "error": status,
+                        "calls": len(seen),
+                        "routed": bool(seen and seen[0][0] == actual),
+                    }
+                ),
+                flush=True,
+            )
+            return
+        # Only expose the requested name. Clearing the echo also exercises aliases.
+        for key in ("model", "modelVersion"):
+            if key in reply:
+                reply[key] = models[0]
+        print(json.dumps({"reply": reply, "protocol": seen[0][1]}), flush=True)
+
+
+def run(*, bridge=False):
     ensure_isolation()
     global uid
     for _ in range(60):
@@ -263,6 +323,12 @@ def run():
     token = api(f"token/{tid}/key", {})["key"]
     if not token.startswith("sk-"):
         token = "sk-" + token
+    if bridge:
+        try:
+            relay(token)
+        finally:
+            server.shutdown()
+        return
     rows = []
     for m in models:
         batch = [test(m, token, i) for i in range(13)]
@@ -304,5 +370,9 @@ def ensure_isolation():
 
 if __name__ == "__main__":
     actual, models = sys.argv[1], sys.argv[2:]
-    assert actual in models
-    run()
+    if models[:1] == ["--bridge"] and len(models) == 2:
+        models = models[1:]
+        run(bridge=True)
+    else:
+        assert actual in models
+        run()

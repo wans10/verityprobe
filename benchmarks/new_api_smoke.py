@@ -4,6 +4,7 @@ import json
 import re
 import subprocess as sp
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from benchmarks.substitution_plan import priority_plan
@@ -15,12 +16,14 @@ RUNNER = "python@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41
 FIXTURE = Path(__file__).with_name("new_api_fixture.py")
 
 
-def one(m, models):
+@contextmanager
+def gateway(*, offline=False):
     name = "vp-local-" + uuid.uuid4().hex[:12]
     container = sp.check_output(
         [
             "docker",
             "run",
+            *(["--pull=never"] if offline else []),
             "--rm",
             "-d",
             "--name",
@@ -46,6 +49,13 @@ def one(m, models):
         text=True,
     ).strip()
     try:
+        yield container
+    finally:
+        sp.run(["docker", "stop", "--time", "2", container], stdout=sp.DEVNULL, check=True)
+
+
+def one(m, models):
+    with gateway() as container:
         x = sp.run(
             [
                 "docker",
@@ -83,8 +93,6 @@ def one(m, models):
         if row[0] != m or [r["claim"] for r in row[1]] != models:
             raise ValueError("Unexpected result or missing route")
         return row[1]
-    finally:
-        sp.run(["docker", "stop", "--time", "2", container], stdout=sp.DEVNULL, check=True)
 
 
 def passed(row):

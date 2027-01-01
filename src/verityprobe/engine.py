@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, TypeVar
 
-from verityprobe import native_usage, reasoning, repeat_run
+from verityprobe import native_usage, reasoning, repeat_run, single_pass
 from verityprobe.answer_review import attach_answer_review
 from verityprobe.bursts import Rounds, burst_test
 from verityprobe.coded import CodedRow, align, coded, signed_version
@@ -1300,15 +1300,26 @@ class VerityProbeEngine:
             def on_initial(event):
                 _emit(progress_cb, {**event, "total": event["total"] + reasoning.LIMIT})
 
+            # Keep receipts and the order of normalized answers in memory only.
+            check_windows = (
+                not repeat_check and not match_settings and depth == "standard"
+                and ref is not None and ref.family in ("openai", "google")
+                and signed_version(ref) == 3
+                and self.client.sampling_settings(scan_endpoint).get("reasoning_effort") in (None, "none")
+            )
+            order: Rounds = {}
             observation = (
                 repeat_run.Observation(
                     settings=self.client.sampling_settings(scan_endpoint),
                     review_one_missing=review_one_missing,
                 )
-                if repeat_check else None
+                if repeat_check or check_windows else None
             )
             target_fp, t_stats = await self.collect_fingerprint(
-                scan_endpoint, **({"observation": observation, "progress_total_override": 396} if repeat_check else {}), depth=depth, label="目标接口",
+                scan_endpoint, depth=depth, label="目标接口",
+                **({"observation": observation} if observation is not None else {}),
+                **({"progress_total_override": 396} if repeat_check else {}),
+                **({"ordered_answers": order} if check_windows else {}),
                 progress_cb=on_initial if ranges else progress_cb,
                 tokenizer_only=ref is None and len(families) < 2,
                 capture_panel=bool(pair and all(p._task_panel for p in pair)),
@@ -1644,6 +1655,10 @@ class VerityProbeEngine:
                 attach_settings_review(report, target_fp, ref, candidates, allow_repeat=True)
             else:
                 attach_settings_review(report, target_fp, ref, candidates)
+                if check_windows and observation is not None:
+                    await asyncio.to_thread(
+                        single_pass.attach, report, target_fp, snapshot, order, observation
+                    )
         if repeat_check:
             repeat_scope = (
                 self.client.use_capabilities(target_endpoint, alias_caps)

@@ -63,6 +63,7 @@ jobs:
               "verityprobe/probes/choice.py",
               "verityprobe/answer_review.py",
               "verityprobe/review_panel.py",
+              "verityprobe/single_pass.py",
               "verityprobe/settings_review.py",
               "verityprobe/repeat_check.py",
               "verityprobe/repeat_run.py",
