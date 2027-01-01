@@ -460,3 +460,39 @@ async def test_bad_protocol(bad):
     async with client() as c:
         r = await c.post("/check", json=await wire(c, {**GOOD, "protocol": bad}), headers=HEAD)
         assert r.status_code == 400
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gemini-4-carbon"])
+async def test_window_retest_is_visible_but_does_not_expand_consent(model, monkeypatch, tmp_path):
+    from benchmarks.relay_lab import Script, simulated
+
+    script = Script("sim-kimi-k2", 701)
+    calls = 0
+
+    async def serve(self, req):
+        nonlocal calls
+        calls += 1
+        assert req.url.path == "/v1/chat/completions" and req.url.host == GOOD["host"]
+        text, count = script.draw(json.loads(req.content)["messages"][0]["content"])
+        return httpx.Response(200, json=simulated(text, count, calls), request=req)
+
+    monkeypatch.setattr(portal.PublicTransport, "handle_async_request", serve)
+    async with client() as c:
+        payload = await wire(
+            c, {**GOOD, "model": model, "protocol": "chat_completions", "contribute": True}
+        )
+        result = records(await c.post("/check", headers=HEAD, json=payload))[-1]
+    assert result["verdict"] == "跨协议 · 建议复测"
+    assert result["window_review"] is True and result["answers"] == 180
+    assert calls == result["requests"] == 204 and result["contributed"]
+    [path] = list(tmp_path.iterdir())
+    assert set(json.loads(path.read_text())) == {
+        "domain",
+        "date",
+        "model",
+        "verdict",
+        "requests",
+        "answers",
+        "errors",
+        "rejected",
+    }

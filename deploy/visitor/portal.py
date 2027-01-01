@@ -147,6 +147,10 @@ def summarize(report, requests):
         return {"error": "preflight", "requests": requests}
     return {
         "verdict": label,
+        **({"window_review": True} if (
+            report.verdict == "SUSPICIOUS_MODIFIED"
+            and report.reference_info.get("single_pass", {}).get("action") == "retest"
+        ) else {}),
         "requests": requests,
         "answers": safe(stats.get("usable_answers")),
         "rejected": safe(stats.get("rejected_answers")),

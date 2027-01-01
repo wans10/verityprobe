@@ -165,6 +165,9 @@ function draw(panel,list){
   if(r.contributed===false)cnt.push("未能保存贡献");
   box.append(el("p",cnt.join(" · "),"tip"));
   box.append(el("p",meanings[r.verdict]||errors[r.error]||"","tip"));
+  if(r.window_review===true){
+   box.append(el("p","同一批采样的前后各 90 条短答均偏离 12 份基准，分词计数也不符。推理设置不同，仍无法确认换模。未追加请求。","tip"))
+  }
   panel.append(box)
  }
 }
@@ -229,7 +232,7 @@ $("check").onsubmit=async event=>{
    try{frame=await runJob(j,i,share,signal)}
    catch{frame={error:signal.aborted?"abort":"network"}}
    j.key="";
-   const row={host:j.host,model:j.model,protocol:j.protocol,verdict:frame.verdict,error:frame.error,requests:frame.requests,answers:frame.answers,rejected:frame.rejected,errors:frame.errors,contributed:frame.contributed,library:frame.library,version:frame.version};
+   const row={host:j.host,model:j.model,protocol:j.protocol,verdict:frame.verdict,window_review:frame.window_review===true,error:frame.error,requests:frame.requests,answers:frame.answers,rejected:frame.rejected,errors:frame.errors,contributed:frame.contributed,library:frame.library,version:frame.version};
    batch.push(row);records.unshift(row);records.length=Math.min(100,records.length);
    draw($("results"),batch);draw($("previous"),records);
    if(["busy","network","abort","origin","input","rate"].includes(row.error)||(mode==="models"&&row.error==="key"))break

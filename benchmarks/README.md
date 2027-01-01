@@ -1,5 +1,8 @@
 # VerityProbe 离线评测
 
+[隔离 New API 全流程模拟与单轮复核](relay_lab.md)覆盖跨厂商、降级、版本和同名对照，使用合成回答，无需模型凭据。
+
+
 ## P0 替换评测
 
 [评测计划与判定口径](../ROADMAP.md)将跨厂商直接替换、同厂商降级替换、新旧版本替换列为同等优先级。运行 `uv run python -m benchmarks.substitution_plan` 查看内置签名库的有向案例清单。加上 `--priority` 可按[12 款重点型号](../examples/p0-models.json)规划完整矩阵。`missing_models` 列出缺少基准的型号，`cases_with_both_references` 统计两端均在内置签名库中的组合。每个案例的 `missing_references` 分别列出缺口。同厂商关系未登记时标为 `unclassified`。输出仅表示可规划的组合，不代表实际网关测试结果。

@@ -89,6 +89,8 @@ The preset allows 256 output tokens per short answer and tokenizer probe, and 1,
 
 When reasoning settings make a standard GPT or Gemini scan inconclusive, the report can suggest how to repeat it. Optional local v2 and v3 controls pair 12 input-token deltas with the short answers from the same enrollment. The [private v3 format](benchmarks/answer_review.md) adds a separately collected Doubao control for evaluating claims about other models. Operators supply this file. Only agreement on one control after quality checks can prioritize a retest. The review sends no additional requests and leaves the verdict unchanged.
 
+**Single-pass retest screen.** For a standard GPT or Gemini scan with incompatible reasoning settings, the first and last 90 answers are checked separately. A shift against all 12 signed references in both windows can change an inconclusive result to a retest recommendation if receipts, metering and coverage also pass. This reuses one sample, adds no calls and leaves identity unknown. See [screening criteria and offline relay trials](benchmarks/relay_lab.md).
+
 ### Experimental repeat check
 
 This option is off by default. It cannot be combined with `--direct-check` or `--match-settings`. Use `--repeat-check` for ordinary standard GPT or Gemini registry checks. When reasoning settings differ and both short answers and token deltas shift, it may send up to 193 extra billable requests per target. Only reproducible shifts can add a warning. No private controls are required and no source is identified. See [conditions and limitations](benchmarks/answer_review.md).
