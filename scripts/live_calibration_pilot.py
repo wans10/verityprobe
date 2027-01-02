@@ -68,15 +68,28 @@ async def pilot_one(client: UnifiedLLMClient, model: str, provider: str, api_mod
 
 async def main() -> None:
     if not os.environ.get("LLMHUB_API_KEY"):
-        raise SystemExit("LLMHUB_API_KEY is required")
-    async with UnifiedLLMClient() as client:
-        rows = [await pilot_one(client, *target) for target in TARGETS]
+        rows = [{"status": "missing_secret", "secret_name": "LLMHUB_API_KEY"}]
+    else:
+        async with UnifiedLLMClient() as client:
+            rows = []
+            for target in TARGETS:
+                try:
+                    rows.append(await pilot_one(client, *target))
+                except Exception as exc:  # noqa: BLE001
+                    rows.append(
+                        {
+                            "model": target[0],
+                            "provider": target[1],
+                            "status": "runner_error",
+                            "error_type": type(exc).__name__,
+                        }
+                    )
     report = {
         "source": "llmhub",
         "stage": "pilot",
         "network_calls_max": len(TARGETS) * 4,
         "rows": rows,
-        "next_stage_allowed": all(row["status"] == "pilot_pass" for row in rows),
+        "next_stage_allowed": bool(rows) and all(row["status"] == "pilot_pass" for row in rows),
     }
     Path("calibration-report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8"
