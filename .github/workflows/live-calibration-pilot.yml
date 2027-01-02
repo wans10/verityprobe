@@ -1,0 +1,31 @@
+name: Live calibration pilot
+
+on:
+  push:
+    branches:
+      - "automation/live-calibration-*"
+
+permissions:
+  contents: read
+
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Run bounded LLM Hub pilot
+        env:
+          LLMHUB_API_KEY: ${{ secrets.LLMHUB_API_KEY }}
+        run: uv run python scripts/live_calibration_pilot.py
+      - name: Upload redacted pilot report
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-calibration-pilot
+          path: calibration-report.json
+          if-no-files-found: error
