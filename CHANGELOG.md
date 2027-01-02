@@ -1,3 +1,7 @@
+# VerityProbe 0.6.3
+
+- Allow the configured public relay presets in the visitor workbench. Official provider domains and the site’s own domain remain blocked.
+
 # VerityProbe 0.6.2
 
 - 标准档 GPT 和 Gemini 核验遇到推理设置差异时，可用同一批回答的前后两个时段复核。只有两段短答都明显偏离全部 12 份签名参考，且回执、计量和稳定性等检查通过，才会提示复测。不会追加请求或指定替代型号。
