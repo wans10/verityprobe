@@ -69,7 +69,7 @@ ORDER = [
 ]
 RELEASE = decode_release(V3.read_bytes())
 if (
-    __version__ != "0.6.2"
+    __version__ != "0.6.3"
     or RELEASE.version != 3
     or set(ORDER) != {r.model_id for r in RELEASE.profiles}
 ):
