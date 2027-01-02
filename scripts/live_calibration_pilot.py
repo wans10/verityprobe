@@ -14,7 +14,7 @@ from verityprobe.providers import UnifiedLLMClient
 
 TARGETS = (
     ("gpt-6.2-sol", "openai_compat", "responses"),
-    ("claude-sonnet-5-6", "anthropic", "messages"),
+    ("claude-sonnet-5-6", "anthropic", "auto"),
     ("gemini-4-neon", "gemini", "auto"),
 )
 
