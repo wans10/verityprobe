@@ -91,7 +91,7 @@ async def test_no_owner_surface_or_persistence():
 @pytest.mark.parametrize(
     "patch",
     [
-        {"host": "api.llmhub.com.cn"},
+        {"host": "check.example.org"},
         {"host": "http://api.example.org"},
         {"host": "api.example.org:443"},
         {"host": "api.example.org/path"},

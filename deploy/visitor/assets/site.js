@@ -77,7 +77,7 @@ function targetAddress(raw){
  if(!m)return "";
  const h=m[1].toLowerCase();
  if(!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(h)||h.split(".").some(s=>s.startsWith("xn--")))return "";
- const blocked=["llmhub.com.cn","omninodetech.com","openai.com","anthropic.com","googleapis.com","google.com","localhost","local","internal","invalid","arpa","test","example","onion","home","lan","localdomain","corp",location.hostname];
+ const blocked=["openai.com","anthropic.com","googleapis.com","google.com","localhost","local","internal","invalid","arpa","test","example","onion","home","lan","localdomain","corp",location.hostname];
  return blocked.some(x=>x===h||h.endsWith("."+x))?"":h
 }
 function apiGroup(){

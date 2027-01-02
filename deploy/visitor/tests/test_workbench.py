@@ -31,10 +31,6 @@ def isolated(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     "name",
     [
-        "api.llmhub.com.cn",
-        "llmhub.com.cn",
-        "api.omninodetech.com",
-        "omninodetech.com",
         "api.openai.com",
         "api.anthropic.com",
         "generativelanguage.googleapis.com",
@@ -59,6 +55,11 @@ def isolated(monkeypatch, tmp_path):
 )
 def test_not_relay(name):
     assert not relay.supported(name)
+
+
+@pytest.mark.parametrize("name", ["api.llmhub.com.cn", "llmhub.com.cn", "api.omninodetech.com", "omninodetech.com"])
+def test_preset_relays_are_allowed(name):
+    assert relay.supported(name)
 
 
 @pytest.mark.asyncio
