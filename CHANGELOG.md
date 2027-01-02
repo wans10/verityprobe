@@ -1,3 +1,13 @@
+# VerityProbe 0.6.2
+
+- 标准档 GPT 和 Gemini 核验遇到推理设置差异时，可用同一批回答的前后两个时段复核。只有两段短答都明显偏离全部 12 份签名参考，且回执、计量和稳定性等检查通过，才会提示复测。不会追加请求或指定替代型号。
+- 访客工作台显示复测依据。每项仍最多 204 次请求，贡献摘要的字段和保留期限不变。请使用同版本的镜像和 Compose，升级前保留原数据挂载并移除旧源码挂载。
+- 新增[隔离网关演练](benchmarks/relay_lab.md)，使用合成回答分别检查正常转发、跨厂商替换、降级和版本变化。V3 签名库保持不变。
+
+## English
+
+A standard GPT or Gemini scan can now recommend a retest when both halves of one batch differ from all 12 signed references and the receipt, metering and stability checks pass. This adds no calls and does not identify the upstream model. The visitor workbench explains the recommendation. Its request limit, opt-in contribution fields and retention period are unchanged. Use the matching visitor image and Compose file. The offline relay lab uses synthetic replies.
+
 # VerityProbe 0.6.1
 
 - 修复 v0.6.0 访客镜像缺少四个运行模块、Compose 缺少必要配置的问题。新版可独立运行，默认只绑定回环地址。首次安装和升级请阅读[访客站部署说明](deploy/visitor/README.md)。

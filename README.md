@@ -6,7 +6,7 @@ Compare an LLM relay with a direct provider endpoint, then look for candidate fa
 
 [Public visitor deployment](deploy/visitor/README.md) · [Single-operator deployment](DEPLOYMENT_ZH.md)
 
-[Get started](#quick-start) · [0.6.1 release notes](CHANGELOG.md) · [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
+[Get started](#quick-start) · [0.6.2 release notes](CHANGELOG.md) · [中文说明](README_ZH.md) · [Reproducible benchmark](benchmarks/README.md) · [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/wans10/verityprobe/issues)
 
 We thank [LLM Hub](https://www.llmhub.com.cn/) for providing access to language models.
 
