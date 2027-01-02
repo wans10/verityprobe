@@ -67,12 +67,16 @@ async def pilot_one(client: UnifiedLLMClient, model: str, provider: str, api_mod
 
 
 async def main() -> None:
+    requested = os.environ.get("PILOT_MODEL")
+    targets = tuple(target for target in TARGETS if not requested or target[0] == requested)
+    if not targets:
+        raise SystemExit("unknown PILOT_MODEL")
     if not os.environ.get("LLMHUB_API_KEY"):
         rows = [{"status": "missing_secret", "secret_name": "LLMHUB_API_KEY"}]
     else:
         async with UnifiedLLMClient() as client:
             rows = []
-            for target in TARGETS:
+            for target in targets:
                 try:
                     rows.append(await pilot_one(client, *target))
                 except Exception as exc:  # noqa: BLE001
@@ -87,7 +91,7 @@ async def main() -> None:
     report = {
         "source": "llmhub",
         "stage": "pilot",
-        "network_calls_max": len(TARGETS) * 4,
+        "network_calls_max": len(targets) * 4,
         "rows": rows,
         "next_stage_allowed": bool(rows) and all(row["status"] == "pilot_pass" for row in rows),
     }

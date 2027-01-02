@@ -10,6 +10,11 @@ permissions:
 
 jobs:
   pilot:
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [gpt-6.2-sol, claude-sonnet-5-6, gemini-4-neon]
+    name: pilot-${{ matrix.model }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -22,6 +27,7 @@ jobs:
       - name: Run bounded LLM Hub pilot
         env:
           LLMHUB_API_KEY: ${{ secrets.LLMHUB_API_KEY }}
+          PILOT_MODEL: ${{ matrix.model }}
         run: uv run python scripts/live_calibration_pilot.py
       - name: Upload redacted pilot report
         uses: actions/upload-artifact@v4
