@@ -6,7 +6,7 @@
 
 [公开访客站部署](deploy/visitor/README.md) · [单管理员部署](DEPLOYMENT_ZH.md)
 
-[快速开始](#快速开始) · [0.6.2 版本说明](CHANGELOG.md) · [English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
+[快速开始](#快速开始) · [0.6.5 版本说明](CHANGELOG.md) · [English](README.md) · [离线评测与复现](benchmarks/README.md) · [贡献指纹](CONTRIBUTING.md) · [反馈问题](https://github.com/wans10/verityprobe/issues)
 
 感谢 [LLM Hub](https://www.llmhub.com.cn/) 为 VerityProbe 提供模型支持。
 
