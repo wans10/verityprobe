@@ -1,7 +1,7 @@
 name: verityprobe-visitor
 services:
   portal:
-    image: verityprobe-visitor:0.6.3
+    image: verityprobe-visitor:0.6.4
     pull_policy: never
     init: true
     restart: unless-stopped

@@ -69,7 +69,7 @@ ORDER = [
 ]
 RELEASE = decode_release(V3.read_bytes())
 if (
-    __version__ != "0.6.3"
+    __version__ != "0.6.4"
     or RELEASE.version != 3
     or set(ORDER) != {r.model_id for r in RELEASE.profiles}
 ):
@@ -179,7 +179,10 @@ async def scan(host, model, key, on_progress, protocol="auto"):
     )
     try:
         async with asyncio.timeout(900), UnifiedLLMClient(transport=tx) as client:
-            engine = VerityProbeEngine(client=client, concurrency=2)
+            engine = VerityProbeEngine(client=client, concurrency=1)
+            client._get_caps(endpoint).min_request_interval_s = max(
+                client._get_caps(endpoint).min_request_interval_s, 1.1
+            )
 
             def progress(_):
                 on_progress(tx.count)
@@ -195,6 +198,7 @@ async def scan(host, model, key, on_progress, protocol="auto"):
                 caps.gemini_disable_thinking = False
                 caps.single_attempt = True
                 caps.pinned = True
+                caps.min_request_interval_s = 1.1
                 if MODELS[model] != "openai" or provider != "openai_compat":
                     caps.reasoning_effort = None
                 scope = client.use_capabilities(endpoint, caps)

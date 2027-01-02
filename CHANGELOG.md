@@ -1,3 +1,8 @@
+# VerityProbe 0.6.4
+
+- Pace visitor requests at one job and 1.1 seconds between requests to reduce upstream rate-limit failures.
+- Explain that a rate-limited job stops subsequent requests and that sent requests may still be billed.
+
 # VerityProbe 0.6.3
 
 - Allow the configured public relay presets in the visitor workbench. Official provider domains and the site’s own domain remain blocked.
