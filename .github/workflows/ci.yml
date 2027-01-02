@@ -27,6 +27,7 @@ jobs:
           uv run --locked --offline python -m benchmarks.paired_format_audit
           uv run --locked --offline verityprobe probe-lab --choice --examples --demo
           uv run --locked --offline python -m benchmarks.choice_audit
+          uv run --locked --offline python -m benchmarks.p0_holdout --rounds 20 --seed 20270102 --check
       - name: Run tests
         run: uv run pytest -v tests deploy/visitor/tests
       - name: Build sdist and wheel

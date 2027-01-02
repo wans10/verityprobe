@@ -5,6 +5,9 @@
 
 ## P0 替换评测
 
+[同厂商替换离线留出评测](p0_holdout.md)使用 V3 签名统计覆盖 18 个有向降级方向、同型号阴性对照和局部两题压力测试。它只调用本地数据，CI 以 `--check` 检查结构和安全不变量。
+
+
 [评测计划与判定口径](../ROADMAP.md)将跨厂商直接替换、同厂商降级替换、新旧版本替换列为同等优先级。运行 `uv run python -m benchmarks.substitution_plan` 查看内置签名库的有向案例清单。加上 `--priority` 可按[12 款重点型号](../examples/p0-models.json)规划完整矩阵。`missing_models` 列出缺少基准的型号，`cases_with_both_references` 统计两端均在内置签名库中的组合。每个案例的 `missing_references` 分别列出缺口。同厂商关系未登记时标为 `unclassified`。输出仅表示可规划的组合，不代表实际网关测试结果。
 
 [独立样本盲测](holdout_identification.md)用两套独立基准比较默认归因与实验性筛选。移除正确型号或整个家族后重新计算，分开统计正确、错误和拒识。
