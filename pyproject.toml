@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "verityprobe"
-version = "0.6.4"
+version = "0.6.5"
 description = "Open-source black-box LLM API fingerprinting, authenticity verification, family classification, and model ID identification."
 readme = "README.md"
 license = { text = "MIT" }

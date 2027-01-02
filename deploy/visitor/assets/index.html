@@ -111,7 +111,7 @@
                 </div>
 <div class="target-fields" id="targets"></div>
 <p class="tip" id="protocolTip" hidden>所选协议与官方指纹不同，可能影响短答和用量统计。跨协议结果只作参考，发现偏差时建议用原生协议复测。</p>
-<p class="tip" id="domainTip">填写第三方 HTTPS 根地址。修改地址后需要重新输入该站密钥。</p>
+<p class="tip" id="domainTip">填写第三方 HTTPS 根地址。更换已有目标地址后需要重新输入该站密钥。</p>
 <section class="baseline"><div class="section-head"><h2><svg class="ico" aria-hidden="true"><use href="#ic-db"/></svg> 对照基准</h2>
 <button type="button" class="quiet-btn" id="library">查看指纹库 <svg class="ico" aria-hidden="true"><use href="#ic-arrow"/></svg></button></div>
 <div class="reference"><span class="seal"><svg class="ico" aria-hidden="true"><use href="#ic-shield"/></svg></span><div><strong>本地指纹库</strong>
@@ -128,7 +128,7 @@
 <div class="estimate">
 <div>检测任务<strong id="tasks">1</strong></div>
 <div>请求上限<strong id="probeCount">204</strong></div></div>
-<p class="tip" id="costHint">含预检。按目标平台实际用量计费，任务依次执行。</p>
+<p class="tip" id="costHint">公开站使用标准档，因为当前 V3 指纹库提供标准档官方基准。按目标平台实际用量计费，任务依次执行。</p>
 <label class="choice fee"><input type="checkbox" id="confirm" required><span>我有权检测这些接口，已核对密钥所属域名并接受产生的费用。</span></label>
 <button id="verifySubmitBtn" class="btn btn-primary" type="submit"><svg class="ico" aria-hidden="true"><use href="#ic-scan"/></svg> 开始核验</button>
 <p id="issue" role="alert" hidden></p></div>

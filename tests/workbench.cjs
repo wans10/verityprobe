@@ -778,6 +778,10 @@ async function checkTargetFields(browser, width) {
   const bases = ["https://api.llmhub.com.cn", "https://api.omninodetech.com"];
   await p.waitForSelector('#singleTarget .model-presets');
   assert.equal(await p.inputValue("#vBaseUrl"), "");
+  await p.fill("#vApiKey", "pre-address-key");
+  await choose("vBaseUrl", bases[0]);
+  assert.equal(await p.inputValue("#vApiKey"), "pre-address-key");
+  await p.fill("#vApiKey", "fake-key");
   assert.deepEqual(await picker("vBaseUrl").locator("option").evaluateAll(
     list => list.map(o => o.value).filter(Boolean)), bases);
   const entries = JSON.parse(fs.readFileSync("examples/p0-models.json")).models;
@@ -786,7 +790,6 @@ async function checkTargetFields(browser, width) {
     [["OpenAI", "openai"], ["Anthropic", "anthropic"], ["Google", "gemini"]].map(
       ([title, vendor]) => [title, entries.filter(e => e.provider === vendor).map(e => e.model)]));
   await choose("vBaseUrl", bases[0]);
-  await p.fill("#vApiKey", "fake-key");
   await p.fill("#vBaseUrl", bases[0] + "/v1");
   assert.equal(await p.inputValue("#vApiKey"), "fake-key");
   await p.fill("#vOffKey", "fake-official");

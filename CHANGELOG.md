@@ -1,3 +1,8 @@
+# VerityProbe 0.6.5
+
+- Preserve a key entered before the API address is filled, while clearing it when an existing target host changes.
+- Explain why the public visitor workbench exposes the standard depth only.
+
 # VerityProbe 0.6.4
 
 - Pace visitor requests at one job and 1.1 seconds between requests to reduce upstream rate-limit failures.

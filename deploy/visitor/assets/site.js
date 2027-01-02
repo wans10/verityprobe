@@ -49,6 +49,7 @@ const errors={
 };
 for(const label of ["证据不足","建议复测","未见明显差异"])meanings["跨协议 · "+label]="本次协议与官方指纹不同，请优先使用原生协议复核。"+meanings[label];
 let cfg,mode="single",rows=0,next=0,controller=null,batch=[],records=[];
+const addressHosts=new WeakMap();
 const icon=name=>'<svg class="ico" aria-hidden="true"><use href="#ic-'+name+'"/></svg>';
 function el(tag,txt,cls=""){
  const a=document.createElement(tag);a.textContent=txt;a.className=cls;return a
@@ -250,11 +251,21 @@ $("save").onclick=()=>{
  const a=el("a","");a.href=url;a.download="VerityProbe-results.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1200)
 };
 $("stop").onclick=()=>controller?.abort();
+function updateAddressHost(input){
+ const row=input.closest(".api");
+ const key=row?.querySelector(".secret");
+ const previous=addressHosts.get(input);
+ const current=targetAddress(input.value);
+ if(key?.value&&previous&&previous!==current){
+  key.value="";key.type="password";key.nextElementSibling.setAttribute("aria-pressed","false")
+ }
+ if(current)addressHosts.set(input,current);
+ else if(!input.value.trim())addressHosts.delete(input);
+}
 $("targets").addEventListener("input",event=>{
  const t=event.target;
  if(t.classList.contains("address")){
-  const key=t.closest(".api").querySelector(".secret");key.value="";key.type="password";
-  key.nextElementSibling.setAttribute("aria-pressed","false")
+  updateAddressHost(t)
  }
  resetConsent();update()
 });
