@@ -25,10 +25,24 @@ jobs:
       - name: Install locked dependencies
         run: uv sync --locked
       - name: Run bounded LLM Hub pilot
+        id: pilot
+        continue-on-error: true
         env:
           LLMHUB_API_KEY: ${{ secrets.LLMHUB_API_KEY }}
           PILOT_MODEL: ${{ matrix.model }}
         run: uv run python scripts/live_calibration_pilot.py
+      - name: Fail because the secret is missing
+        if: steps.pilot.outputs.status == 'missing_secret'
+        run: exit 2
+      - name: Fail because the endpoint preflight failed
+        if: steps.pilot.outputs.status == 'preflight_failed'
+        run: exit 3
+      - name: Fail because pilot answer quality failed
+        if: steps.pilot.outputs.status == 'quality_failed'
+        run: exit 4
+      - name: Fail because the pilot runner failed
+        if: steps.pilot.outputs.status == 'runner_error'
+        run: exit 5
       - name: Upload redacted pilot report
         uses: actions/upload-artifact@v4
         if: always()

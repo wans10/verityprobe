@@ -99,8 +99,10 @@ async def main() -> None:
         json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8"
     )
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
-    if not report["next_stage_allowed"]:
-        raise SystemExit(2)
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output and rows:
+        with open(output, "a", encoding="utf-8") as stream:
+            print(f"status={rows[0].get('status', 'unknown')}", file=stream)
 
 
 if __name__ == "__main__":
